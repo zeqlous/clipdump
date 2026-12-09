@@ -1,18 +1,30 @@
-# clipdump: v0.1 decisions and what's next
+# clipdump: decisions and roadmap
+
+## Product direction
+
+clipdump is a **supplemental storage tracker and visualizer** plus targeted **clip prep and
+compression**. It is not a file mover. Typical uses:
+- One-off or periodic cleanups of a large library (scan, estimate, selectively compress).
+- On-demand single-clip work: trim, size-capped export (for example under 10 MB for Discord),
+  and compilations of selected clips.
+- Later: a GUI with storage visualization over the same core.
+
+Distribution and licensing (GPL-3.0-only today; a possible paid or packaged build later) are
+**deliberately deferred until the personal build is finished.** Revisit then, including the
+x265 and Steam licensing questions.
 
 ## Decisions made in v0.1
 
 **Architecture**
 - All logic lives in the UI-free `clipdump.core`; `cli.py` is a thin client that passes
   callbacks (`BatchHooks`) and renders with Rich. A GUI can reuse the core unchanged.
-- Every module that wraps a subprocess splits into a pure layer (parse JSON, build a command,
-  parse progress) and a thin runner, so most logic is unit-tested without ffmpeg.
-- `core/analyze.py` was added beyond the original layout so `scan` could stay a renderer.
+- Every module that wraps a subprocess splits into a pure layer and a thin runner.
+- `core/analyze.py` was added beyond the original layout so `scan` stays a renderer.
 
 **Safety**
 - Sources are only read. Encodes write `<name>.partial`; only `commit_output` renames, and
-  only after verification passes. "Final file exists" therefore means "verified", which makes
-  resume a plain existence check with no database.
+  only after verification passes. "Final file exists" means "verified", so resume is a plain
+  existence check.
 - Failure or Ctrl+C deletes the partial. ffmpeg runs in its own process group so Python alone
   handles Ctrl+C. One failed file never stops a batch.
 - An explicit `--encoder` is never silently downgraded; only `auto` falls back to CPU.
@@ -25,32 +37,69 @@
 - Hardware detection is two-stage: parse `ffmpeg -encoders`, then run a real test encode.
 
 **Verification**
-- Cheapest checks first, stop at the first failure: probe, duration (0.5 s), audio track count,
-  full decode with zero errors, frame count (within 1), then SSIM on 3 segments judged by the
-  worst one (default threshold 0.95).
-- The decode pass doubles as the exact output frame count. Source frame counts come from the
-  container or a packet count, never a decode.
+- Cheapest checks first, stop at the first failure: probe, duration (0.5 s), audio track
+  count, full decode with zero errors, frame count (within 1), then SSIM on 3 segments judged
+  by the worst one (default threshold 0.95).
 
-## v0.2 candidates
+## Safety rules for destructive features (decided, applies from v0.3)
 
-**Correctness and robustness**
-- Remember "output was larger than source" so those files aren't retried every run
-  (natural fit for the SQLite vault).
-- Better savings estimate: account for container overhead on tiny files, or calibrate the
-  per-preset ratios from real runs.
-- VFR sources: add `-fps_mode passthrough` if real OBS clips fail the frame check.
-- 10-bit/HDR sources: keep bit depth (`p010`/`main10`) instead of converting to 8-bit.
-- Keep subtitle/data streams and multiple video streams where present.
-- Optional copy of skipped files into the output tree so it is a complete library.
-- Hardware-encoder tests on NVENC and AMF (only QSV has been tested on real hardware).
-- Tune preset values against real clips using the SSIM data.
+Files are never deleted or replaced unless the user opts in. When they do:
+- **Asked every time.** A confirmation prompt on every run that would replace originals,
+  showing how many files and how much space. No config toggle, no default, no `--yes`.
+- **No terminal, no replace.** A run without an interactive terminal (script, scheduled task)
+  refuses to replace anything.
+- **Only after verification,** and only for outputs that passed every check and are recorded
+  in the vault.
+- **Quarantine, not deletion.** The original moves into an app-managed quarantine folder that
+  mirrors the folder structure. The vault logs the swap so it can be audited and undone.
+  The output keeps the source's mtime.
+- **Timed purge, user-controlled.** The user sets a retention period in days. Until they set
+  one, nothing is auto-deleted. Purge runs whenever a clipdump command runs (clipdump is not a
+  background service) and prints what it removed. `clipdump purge --dry-run` previews it.
+- **Design notes to settle when we get there:** quarantine should live on the same drive as the
+  source so moving is instant; `scan` must exclude it; `clipdump restore` puts originals back.
+- **Size-capped exports, trims and compilations never delete sources.** They produce new files.
 
-**Features (from the original plan)**
-- SQLite vault: per-clip records, resume state, tags, search.
-- PySide6 GUI over the same core.
-- libmpv trim UI and lossless trimming.
+## v0.2: foundation (current)
 
-**Housekeeping**
-- Parallel encodes for CPU/hardware combos, `--jobs`.
+1. **Real-clip calibration (author runs it, no code):** `scan`, `compress --dry-run`, then a
+   real compress on 5-10 real recordings. Record SSIM by preset, estimate vs actual size, and
+   any frame-count or VFR failures.
+2. **Fix what calibration exposes:** VFR (`-fps_mode passthrough`), 10-bit preservation
+   (`p010`/`main10`), preset values. Only if real clips show the problem.
+3. **`core/vault.py`:** stdlib `sqlite3`, schema versioning and migrations. Stores probe
+   results keyed by path + size + mtime, per-file outcomes (compressed / larger / skipped /
+   failed, with preset, encoder, SSIM), and storage snapshots over time.
+4. **Wire the vault into `batch.py`:** record outcomes, remember "larger" so unshrinkable files
+   are not retried unless the preset changes, cache probes.
+5. **`clipdump stats`:** storage by game and over time (CLI precursor to the visualizer).
+6. **Docs, version 0.2.0, release tag.**
+
+Vault location (decision): inside the output folder (`<out>/.clipdump/vault.db`) with a
+`--vault` override, since it describes that library. The agent should confirm this in plan mode.
+
+## v0.3: single-clip workflows
+
+- `clipdump trim`: by time range; lossless (stream copy, keyframe-snapped) or re-encoded.
+- `clipdump export --max-size 10MB`: target-size encode (bitrate budget from duration minus
+  audio, two-pass x265 or capped hardware encode, verify the final size).
+- Compilations: concat of selected clips (stream copy when parameters match, else re-encode).
+- Opt-in replace-original with quarantine and purge, per the safety rules above.
+
+## v0.4+: UI
+
+- PySide6 GUI (library view, storage visualization, queue) over the same core.
+- libmpv trim UI.
+
+## Later / out of scope for now
+
+- Folder watcher for the OBS output folder: opt-in only, with file-stability detection (size
+  unchanged, file not locked) so it never touches a recording in progress. Needs the vault first.
+- Parallel jobs (`--jobs`): benchmark single-stream throughput first; hardware encoders,
+  disk I/O and thermals limit the gains.
+- Keep subtitle/data streams and multiple video streams.
+- Optional copy of skipped files into the output tree.
+- Better savings estimate (container overhead on tiny files).
+- NVENC and AMF hardware tests (only QSV has been tested on real hardware).
 - Config file for default preset/encoder/threshold.
-- Release workflow and PyPI/winget packaging.
+- Auto-update, packaging, Steam, and the licensing review.

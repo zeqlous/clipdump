@@ -1,24 +1,29 @@
-# clipdump: project context
+# clipdump: project context for Claude Code
 
 Open-source (GPLv3) Windows tool that compresses, trims, and organizes large libraries of
-gameplay clips. Author: zeqlous (SWE student; this is a learning project, so keep code
-readable and explainable).
+gameplay clips. Author: zeqlous (amateur SWE; learning project, so keep code readable and
+explain non-obvious decisions in 2-3 sentences when you report back).
+
+Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 
 ## Scope
-- **v0.1 (done):** core library + CLI for batch HEVC compression with verification.
-- **Later (do not block, do not build yet):** SQLite vault, PySide6 GUI, libmpv trim UI.
-  See ROADMAP.md for decisions made in v0.1 and the v0.2 candidate list.
+- **v0.1 (done, tagged):** core library + CLI for batch HEVC compression with verification.
+- **v0.2 (current):** SQLite vault, "larger" memory, `stats`, real-clip calibration fixes.
+- **v0.3:** trim, size-capped export, compilations, opt-in replace-original with quarantine.
+- **v0.4+:** PySide6 GUI, libmpv trim UI.
 - All logic lives in the UI-free core (`clipdump.core`). `cli.py` is a thin client.
 
 ## Environment
-- Windows 10/11, Python 3.12, venv at `.venv`, FFmpeg/ffprobe on PATH (tested with 9.1).
+- Windows 10/11, PowerShell, Python 3.12, venv at `.venv` (activate before running anything),
+  FFmpeg/ffprobe on PATH (tested with 9.1).
 - Author's machine: Lenovo Yoga 7i, integrated Intel graphics. QSV works; NVENC/AMF are
-  compiled into ffmpeg but fail the real test encode.
+  compiled into ffmpeg but fail the real test encode. Only QSV is hardware-tested.
 - Library: ~350 GB, 50+ games, clips mostly 1-10 min (some 45-60 min), 20-35 Mbps sources.
 
 ## Stack
-Python 3.12, hatchling, src layout, Typer + Rich, pytest, ruff, pyright. Subprocess calls
-to ffmpeg/ffprobe only (no ffmpeg wrappers). Ask before adding any dependency.
+Python 3.12, hatchling, src layout, Typer + Rich, pytest, ruff, pyright. Stdlib `sqlite3` for
+the vault. Subprocess calls to ffmpeg/ffprobe only (no ffmpeg wrappers). **Ask before adding
+any dependency.**
 
 ## Layout
 ```
@@ -34,32 +39,63 @@ src/clipdump/
   core/batch.py      per-file pipeline, resume, failure isolation, hooks for UIs
 tests/               conftest.py generates fixture clips with ffmpeg (testsrc2 + sine)
 ```
+Pattern used everywhere: a pure layer (parse / build / decide) plus a thin subprocess or I/O
+runner, so most logic is unit-tested without ffmpeg.
 
-## Invariants (do not break)
-1. Sources are never modified or deleted.
+## Invariants (do not break; ask before changing any of these)
+1. Sources are never modified or deleted by default.
 2. Encodes write `<name>.partial`; only `commit_output` renames to the final name, and only
-   after verification passed. So "final file exists" means "verified" (this is the resume check).
+   after verification passed. So "final file exists" means "verified" (the resume check).
 3. Failure or Ctrl+C removes the partial; one failed file never stops a batch.
 4. An explicit `--encoder` is never silently downgraded; only `auto` falls back.
 5. Output extension is always lowercase; non-MP4/MKV/MOV/M4V sources are written as `.mkv`.
 6. Output is HEVC tagged `hvc1` (MP4/MOV), audio copied, metadata and chapters mapped,
    output mtime set to the source's.
+7. **Originals are only ever replaced or deleted when the user opts in, and is asked, on
+   every run.** There is no config toggle, no default, and no flag (such as `--yes`) that
+   skips the question. A run without an interactive terminal refuses to replace anything.
+8. Replacement never deletes immediately: the original moves into an app-managed quarantine
+   folder first. Auto-purge only happens if the user explicitly set a retention period (days);
+   with none set, nothing is ever auto-deleted. Purge runs when a clipdump command runs, and
+   it reports what it removed.
+9. Size-capped exports, trims, and compilations create new files. They never delete or replace
+   their sources.
+10. The vault is a ledger and cache, not the source of truth. The filesystem stays
+    authoritative; deleting the vault must never corrupt anything or change what counts as
+    "verified".
+11. **Tests and agent runs never touch the user's real library.** Use pytest `tmp_path` and
+    generated fixtures only. Never run clipdump against paths outside this repo or temp dirs
+    unless the user explicitly gives you the path in that conversation.
+
+## Workflow rules for the agent
+- Work on a git branch per feature (`git switch -c v0.2-vault`). Never commit to `main`
+  directly. Commit small, logical steps with clear messages.
+- Before every commit run, and fix until clean:
+  `ruff format . ; ruff check . ; pyright ; pytest`
+- Write tests alongside code, not afterwards. Hardware tests must skip when no encoder works.
+- For anything that touches an invariant, the CLI's public behavior, or the vault schema:
+  propose the design first (plan mode) and wait for approval.
+- When a feature is done, end your report with a **"Needs human testing"** list: the exact
+  PowerShell commands the author should run on real clips and what output to expect. Automated
+  tests cannot press Ctrl+C or prove QSV output on real hardware.
+- Keep README.md, ROADMAP.md and this file in sync with what you change.
 
 ## Commands
 ```powershell
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-ruff check . ; ruff format --check . ; pyright ; pytest
+ruff format . ; ruff check . ; pyright ; pytest
 clipdump scan <path>
 clipdump compress <path> --out <dir> --preset archive --dry-run
 ```
-Run the ruff/pyright/pytest line before every commit.
 
 ## Known limits (v0.1)
-- A file whose output is larger than the source is re-encoded on every run (no memory yet).
+- A file whose output is larger than the source is re-encoded on every run (v0.2 fixes this).
 - Skipped files are not copied to the output folder.
 - Subtitle/data streams dropped; only the first video stream is mapped; 10-bit sources are
   converted to 8-bit; VFR sources may need `-fps_mode passthrough` if frame checks fail.
 - Savings estimates are rough and over-optimistic on tiny files (container overhead).
 - Presets are starting values; tune against real clips (QSV balanced scored SSIM 0.996 on
   a synthetic clip).
+- CI note: Typer forces colored output on GitHub Actions, so CLI tests that read help text
+  strip ANSI codes first (`plain()` helper in tests/test_cli.py).

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
+from typing import Protocol
 
 import pytest
 from typer.testing import CliRunner
@@ -17,8 +19,27 @@ from clipdump.core.probe import probe
 runner = CliRunner()
 FAST = ["--preset", "archive", "--encoder", "cpu", "--ssim-threshold", "0.9"]
 
+# Typer forces colored output when GITHUB_ACTIONS is set, which splits option names like
+# "--out" into separately styled pieces. Strip the codes before looking for text.
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
-def invoke(*args: object):
+
+class InvokeResult(Protocol):
+    """The part of the CliRunner result these tests use (avoids importing click directly)."""
+
+    @property
+    def exit_code(self) -> int: ...
+
+    @property
+    def output(self) -> str: ...
+
+
+def plain(result: InvokeResult) -> str:
+    """The command's output with any ANSI escape codes removed."""
+    return _ANSI.sub("", result.output)
+
+
+def invoke(*args: object) -> InvokeResult:
     # Wide terminal so Rich tables never wrap the text the tests look for.
     return runner.invoke(app, [str(a) for a in args], env={"COLUMNS": "200"})
 
@@ -78,21 +99,22 @@ def test_format_saving() -> None:
 def test_help_lists_both_commands() -> None:
     result = invoke("--help")
     assert result.exit_code == 0
-    assert "scan" in result.output
-    assert "compress" in result.output
+    assert "scan" in plain(result)
+    assert "compress" in plain(result)
 
 
 def test_compress_help_lists_the_options() -> None:
     result = invoke("compress", "--help")
     assert result.exit_code == 0
+    text = plain(result)
     for option in ("--out", "--preset", "--encoder", "--keep-audio-tracks", "--dry-run"):
-        assert option in result.output
+        assert option in text
 
 
 def test_version() -> None:
     result = invoke("--version")
     assert result.exit_code == 0
-    assert f"clipdump {__version__}" in result.output
+    assert f"clipdump {__version__}" in plain(result)
 
 
 # --- scan ---------------------------------------------------------------------------------

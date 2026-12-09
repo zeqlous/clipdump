@@ -1,0 +1,160 @@
+"""Quality presets and the per-encoder ffmpeg flags that implement them.
+
+Everything here is pure data and pure functions: no subprocesses. `encoder.py` calls
+`video_args` to build commands, `scan` calls `estimate_output_size`, and `batch` calls
+`skip_reason` to decide what not to touch.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+from clipdump.core.probe import MediaInfo
+
+
+class Encoder(StrEnum):
+    CPU = "cpu"
+    NVENC = "nvenc"
+    AMF = "amf"
+    QSV = "qsv"
+
+    @property
+    def ffmpeg_name(self) -> str:
+        return _FFMPEG_NAMES[self]
+
+
+_FFMPEG_NAMES: dict[Encoder, str] = {
+    Encoder.CPU: "libx265",
+    Encoder.NVENC: "hevc_nvenc",
+    Encoder.AMF: "hevc_amf",
+    Encoder.QSV: "hevc_qsv",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Preset:
+    name: str
+    description: str
+    cpu_crf: int  # libx265 CRF: lower = better quality, bigger file
+    cpu_preset: str  # x265 speed preset
+    nvenc_cq: int
+    nvenc_preset: str  # p1 (fastest) .. p7 (slowest, best)
+    amf_qp: int
+    qsv_quality: int  # global_quality (ICQ)
+    skip_bitrate: int  # HEVC/AV1 sources at or below this (bits/s) are left alone
+    estimated_ratio: float  # rough output/input video size; only used for `scan` estimates
+
+
+# Starting values. Hardware encoders need a slightly higher number than x265 for similar
+# visual quality. Tune against real clips later; SSIM verification catches too-aggressive picks.
+PRESETS: dict[str, Preset] = {
+    "archive": Preset(
+        name="archive",
+        description="Smallest files; fine for clips you rarely rewatch.",
+        cpu_crf=28,
+        cpu_preset="medium",
+        nvenc_cq=30,
+        nvenc_preset="p7",
+        amf_qp=30,
+        qsv_quality=30,
+        skip_bitrate=8_000_000,
+        estimated_ratio=0.25,
+    ),
+    "balanced": Preset(
+        name="balanced",
+        description="Good quality at a big saving. The default.",
+        cpu_crf=24,
+        cpu_preset="medium",
+        nvenc_cq=27,
+        nvenc_preset="p5",
+        amf_qp=27,
+        qsv_quality=26,
+        skip_bitrate=10_000_000,
+        estimated_ratio=0.40,
+    ),
+    "quality": Preset(
+        name="quality",
+        description="Near-transparent; smaller savings.",
+        cpu_crf=20,
+        cpu_preset="slow",
+        nvenc_cq=23,
+        nvenc_preset="p6",
+        amf_qp=23,
+        qsv_quality=22,
+        skip_bitrate=14_000_000,
+        estimated_ratio=0.55,
+    ),
+}
+
+DEFAULT_PRESET = "balanced"
+
+_ALREADY_EFFICIENT = frozenset({"hevc", "av1"})
+
+
+def get_preset(name: str) -> Preset:
+    """Look up a preset by name (case-insensitive). Raises ValueError if unknown."""
+    try:
+        return PRESETS[name.strip().lower()]
+    except KeyError:
+        choices = ", ".join(PRESETS)
+        raise ValueError(f"unknown preset {name!r}; choose one of: {choices}") from None
+
+
+def video_args(preset: Preset, encoder: Encoder) -> list[str]:
+    """The ffmpeg video-encoding arguments for this preset on this encoder.
+
+    All variants emit HEVC tagged `hvc1` (so MP4s play in Windows/Apple players) and use
+    quality-based rate control rather than a target bitrate.
+    """
+    tag = ["-tag:v", "hvc1"]
+    match encoder:
+        case Encoder.CPU:
+            return [
+                "-c:v", "libx265", "-preset", preset.cpu_preset,
+                "-crf", str(preset.cpu_crf), "-pix_fmt", "yuv420p", *tag,
+                "-x265-params", "log-level=error",
+            ]  # fmt: skip
+        case Encoder.NVENC:
+            # `-b:v 0` stops NVENC applying a default bitrate cap on top of -cq.
+            return [
+                "-c:v", "hevc_nvenc", "-preset", preset.nvenc_preset, "-tune", "hq",
+                "-rc", "vbr", "-cq", str(preset.nvenc_cq), "-b:v", "0",
+                "-pix_fmt", "yuv420p", *tag,
+            ]  # fmt: skip
+        case Encoder.AMF:
+            qp = str(preset.amf_qp)
+            return [
+                "-c:v", "hevc_amf", "-quality", "quality", "-rc", "cqp",
+                "-qp_i", qp, "-qp_p", qp, "-pix_fmt", "yuv420p", *tag,
+            ]  # fmt: skip
+        case Encoder.QSV:
+            return [
+                "-c:v", "hevc_qsv", "-preset", "slow",
+                "-global_quality", str(preset.qsv_quality), "-pix_fmt", "nv12", *tag,
+            ]  # fmt: skip
+
+
+def skip_reason(info: MediaInfo, preset: Preset) -> str | None:
+    """Why this file should not be re-encoded, or None if it should be.
+
+    Re-encoding something that is already HEVC/AV1 at a low bitrate usually makes it
+    bigger or visibly worse, so we leave those alone.
+    """
+    codec = info.video.codec_name
+    if codec in _ALREADY_EFFICIENT:
+        bitrate = info.estimated_video_bitrate
+        if bitrate <= preset.skip_bitrate:
+            return f"already {codec} at {bitrate / 1_000_000:.1f} Mbps"
+    return None
+
+
+def estimate_output_size(info: MediaInfo, preset: Preset) -> int:
+    """Rough output size in bytes. Only the video share shrinks; audio is copied as-is."""
+    if skip_reason(info, preset) is not None:
+        return info.size_bytes
+    if info.bit_rate <= 0:
+        return info.size_bytes
+    video_share = min(info.estimated_video_bitrate / info.bit_rate, 1.0)
+    factor = (1.0 - video_share) + video_share * preset.estimated_ratio
+    return int(info.size_bytes * factor)

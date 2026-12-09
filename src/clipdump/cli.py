@@ -1,0 +1,554 @@
+"""Command-line interface: a thin client over `clipdump.core`.
+
+This module parses arguments, calls the core library, and renders results with Rich.
+Anything that decides something (what to skip, what counts as verified) lives in the core.
+
+Exit codes: 0 success, 1 some files failed, 2 bad arguments or setup, 130 interrupted.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import sys
+from enum import StrEnum
+from pathlib import Path
+from typing import Annotated, NoReturn
+
+import typer
+from rich.console import Console
+from rich.markup import escape
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    ProgressColumn,
+    SpinnerColumn,
+    Task,
+    TaskID,
+    TaskProgressColumn,
+    TextColumn,
+    TimeElapsedColumn,
+)
+from rich.progress import Progress as RichProgress
+from rich.table import Column, Table
+from rich.text import Text
+
+from clipdump import __version__
+from clipdump.core.analyze import FileAnalysis, analyze_library, summarize_by_game
+from clipdump.core.batch import (
+    BatchError,
+    BatchHooks,
+    BatchOptions,
+    BatchResult,
+    FileResult,
+    Status,
+    run_batch,
+)
+from clipdump.core.encoder import AudioMode, EncodeOptions
+from clipdump.core.encoder import Progress as EncodeProgress
+from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, resolve_encoder
+from clipdump.core.presets import DEFAULT_PRESET, PRESETS, Encoder, Preset, get_preset
+from clipdump.core.probe import MediaInfo
+from clipdump.core.scan import ScanError, VideoFile
+from clipdump.core.verify import VerifyOptions
+
+
+class EncoderChoice(StrEnum):
+    AUTO = "auto"
+    NVENC = "nvenc"
+    AMF = "amf"
+    QSV = "qsv"
+    CPU = "cpu"
+
+
+class AudioChoice(StrEnum):
+    ALL = "all"
+    FIRST = "first"
+
+
+DEFAULT_SSIM = VerifyOptions().ssim_threshold
+PRESET_HELP = f"Quality preset: {', '.join(PRESETS)}."
+
+app = typer.Typer(
+    name="clipdump",
+    help="Compress, verify, and organize large libraries of gameplay clips.",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_show_locals=False,
+)
+
+
+# --- Formatting helpers (pure) --------------------------------------------------------------
+
+
+def format_size(size: float) -> str:
+    """Human size using 1024 steps, the way Windows Explorer shows it."""
+    value = float(size)
+    units = ("B", "KB", "MB", "GB")
+    for unit in units:
+        if abs(value) < 1024:
+            return f"{value:.0f} B" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} TB"
+
+
+def format_bitrate(bits_per_second: float) -> str:
+    if bits_per_second >= 1_000_000:
+        return f"{bits_per_second / 1_000_000:.1f} Mbps"
+    return f"{bits_per_second / 1000:.0f} kbps"
+
+
+def format_duration(seconds: float | None) -> str:
+    """`1:15` or `1:02:05`; `--:--` when unknown."""
+    if seconds is None:
+        return "--:--"
+    total = max(round(seconds), 0)
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def format_saving(saved: int, original: int) -> str:
+    """`1.2 GB (61%)`, or `-` when nothing is saved."""
+    if saved <= 0 or original <= 0:
+        return "-"
+    return f"{format_size(saved)} ({saved / original:.0%})"
+
+
+def _file_label(video: VideoFile) -> str:
+    """Path within the game folder (the game itself has its own column)."""
+    parts = video.relative.parts
+    # `.name` rather than `parts[0]`: it is always a str, so type checkers need no proof
+    # that the tuple is non-empty.
+    return "/".join(parts[1:]) if len(parts) > 1 else video.relative.name
+
+
+# --- Shared plumbing ------------------------------------------------------------------------
+
+
+def _force_utf8() -> None:
+    """Never crash on a file name the console's code page can't show (redirected output)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            with contextlib.suppress(ValueError, OSError):
+                reconfigure(encoding="utf-8", errors="replace")
+
+
+def _fail(message: str) -> NoReturn:
+    Console(stderr=True).print(f"[bold red]error:[/] {escape(message)}")
+    raise typer.Exit(2)
+
+
+def _load_preset(name: str) -> Preset:
+    try:
+        return get_preset(name)
+    except ValueError as exc:
+        _fail(str(exc))
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"clipdump {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version", callback=_version_callback, is_eager=True, help="Show the version."
+        ),
+    ] = False,
+) -> None:
+    """Compress, verify, and organize large libraries of gameplay clips."""
+    _force_utf8()
+
+
+# --- scan -----------------------------------------------------------------------------------
+
+
+def _file_table(analyses: list[FileAnalysis], preset_name: str) -> Table:
+    table = Table(
+        title=f"{len(analyses)} video file(s), preset: {preset_name}", header_style="bold"
+    )
+    table.add_column("Game", overflow="fold")
+    table.add_column("File", overflow="fold")
+    table.add_column("Size", justify="right")
+    table.add_column("Codec")
+    table.add_column("Video bitrate", justify="right")
+    table.add_column("Est. saving", justify="right")
+    table.add_column("Note", overflow="fold")
+
+    previous: str | None = None
+    for analysis in analyses:
+        video = analysis.video
+        game = video.game
+        if previous is not None and game != previous:
+            table.add_section()
+        first_of_game = game != previous
+        previous = game
+
+        if analysis.info is None:
+            codec, bitrate, saving = "?", "?", "-"
+            note = f"[red]{escape(analysis.error or 'unreadable')}[/]"
+        else:
+            codec = analysis.info.video.codec_name
+            bitrate = format_bitrate(analysis.info.estimated_video_bitrate)
+            saving = format_saving(analysis.estimated_saving, video.size_bytes)
+            note = f"[dim]{escape(analysis.skip)}[/]" if analysis.skip else ""
+        table.add_row(
+            escape(game) if first_of_game else "",
+            escape(_file_label(video)),
+            format_size(video.size_bytes),
+            codec,
+            bitrate,
+            saving,
+            note,
+        )
+    return table
+
+
+def _game_table(analyses: list[FileAnalysis]) -> Table:
+    table = Table(title="By game", header_style="bold")
+    table.add_column("Game", overflow="fold")
+    table.add_column("Files", justify="right")
+    table.add_column("Size", justify="right")
+    table.add_column("To compress", justify="right")
+    table.add_column("Skipped", justify="right")
+    table.add_column("Unreadable", justify="right")
+    table.add_column("Est. saving", justify="right")
+    for summary in summarize_by_game(analyses):
+        table.add_row(
+            escape(summary.game),
+            str(summary.files),
+            format_size(summary.size_bytes),
+            str(summary.to_compress),
+            str(summary.skipped),
+            str(summary.unreadable),
+            format_saving(summary.estimated_saving, summary.size_bytes),
+        )
+    return table
+
+
+def _print_scan(
+    console: Console, analyses: list[FileAnalysis], preset_name: str, *, summary_only: bool
+) -> None:
+    if not analyses:
+        console.print("No video files found.")
+        return
+    if not summary_only:
+        console.print(_file_table(analyses, preset_name))
+    console.print(_game_table(analyses))
+
+    total = sum(a.video.size_bytes for a in analyses)
+    saving = sum(a.estimated_saving for a in analyses)
+    to_compress = sum(1 for a in analyses if a.will_compress)
+    skipped = sum(1 for a in analyses if a.skip is not None)
+    unreadable = sum(1 for a in analyses if a.error is not None)
+    console.print(
+        f"\n{len(analyses)} file(s), {format_size(total)} in total: "
+        f"{to_compress} to compress, {skipped} skipped, {unreadable} unreadable."
+    )
+    console.print(
+        f"Estimated saving: [bold green]{format_saving(saving, total)}[/] "
+        "(a rough estimate; `compress --dry-run` shows the per-file plan)."
+    )
+
+
+@app.command("scan")
+def scan_cmd(
+    path: Annotated[
+        Path, typer.Argument(exists=True, help="Folder of clips (or one video file) to scan.")
+    ],
+    preset: Annotated[str, typer.Option("--preset", "-p", help=PRESET_HELP)] = DEFAULT_PRESET,
+    summary: Annotated[
+        bool, typer.Option("--summary", help="Only show the per-game summary.")
+    ] = False,
+) -> None:
+    """List videos with codec, bitrate and estimated savings. Read-only."""
+    console = Console()
+    preset_obj = _load_preset(preset)
+    progress = RichProgress(
+        SpinnerColumn(),
+        TextColumn("Probing files"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TimeElapsedColumn(),
+        console=console,
+        transient=True,
+    )
+    with progress:
+        task = progress.add_task("probe", total=None)
+
+        def on_file(index: int, total: int, video: VideoFile) -> None:
+            progress.update(task, total=total, completed=index - 1)
+
+        try:
+            analyses = analyze_library(path, preset_obj, on_file=on_file)
+        except ScanError as exc:
+            _fail(str(exc))
+    _print_scan(console, analyses, preset_obj.name, summary_only=summary)
+
+
+# --- compress -------------------------------------------------------------------------------
+
+
+class EtaColumn(ProgressColumn):
+    """ETA from ffmpeg's own speed readout, which settles faster than extrapolating the bar."""
+
+    def render(self, task: Task) -> Text:
+        eta = task.fields.get("eta")
+        return Text(f"ETA {format_duration(eta)}", style="progress.remaining")
+
+
+def _encode_progress(console: Console) -> RichProgress:
+    return RichProgress(
+        TextColumn(
+            "{task.description}",
+            table_column=Column(ratio=1, no_wrap=True, overflow="ellipsis"),
+        ),
+        BarColumn(bar_width=30),
+        TaskProgressColumn(),
+        TextColumn("{task.fields[speed]}"),
+        TimeElapsedColumn(),
+        EtaColumn(),
+        console=console,
+        transient=True,
+    )
+
+
+def _result_line(result: FileResult) -> str | None:
+    """One log line for outcomes worth interrupting the progress bar for."""
+    name = escape(result.video.relative.as_posix())
+    size = result.video.size_bytes
+    match result.status:
+        case Status.COMPRESSED:
+            return (
+                f"[green]done[/]    {name}: {format_size(size)} -> "
+                f"{format_size(result.output_bytes or 0)}, saved "
+                f"{format_saving(result.saved_bytes, size)} in {format_duration(result.elapsed)}"
+            )
+        case Status.LARGER:
+            return f"[yellow]kept[/]    {name}: {escape(result.detail)}"
+        case Status.FAILED:
+            return f"[bold red]FAILED[/]  {name}: {escape(result.detail)}"
+        case _:
+            return None
+
+
+class _BatchView:
+    """Turns batch events into a progress bar for the current file plus one line per outcome."""
+
+    def __init__(self, progress: RichProgress) -> None:
+        self._progress = progress
+        self._label = ""
+        self._task: TaskID | None = None
+        self._duration = 0.0
+
+    def on_file(self, index: int, total: int, video: VideoFile) -> None:
+        self._label = escape(f"({index}/{total}) {video.relative.as_posix()}")
+
+    def on_encode(self, video: VideoFile, info: MediaInfo) -> None:
+        self._duration = info.duration
+        self._task = self._progress.add_task(self._label, total=info.duration, eta=None, speed="")
+
+    def on_progress(self, update: EncodeProgress) -> None:
+        if self._task is None:
+            return
+        speed = f"{update.speed:.1f}x" if update.speed is not None else ""
+        self._progress.update(
+            self._task,
+            completed=min(update.out_time, self._duration),
+            eta=update.eta(self._duration),
+            speed=speed,
+        )
+
+    def on_verify(self, video: VideoFile) -> None:
+        if self._task is None:
+            return
+        self._progress.update(
+            self._task,
+            description=f"{self._label} [dim]verifying[/]",
+            completed=self._duration,
+            eta=None,
+            speed="",
+        )
+
+    def on_result(self, result: FileResult) -> None:
+        if self._task is not None:
+            self._progress.remove_task(self._task)
+            self._task = None
+        line = _result_line(result)
+        if line is not None:
+            self._progress.console.print(line)
+
+
+def _choose_encoder(console: Console, requested: EncoderChoice) -> Encoder:
+    with console.status("Checking available encoders..."):
+        try:
+            return resolve_encoder(requested.value, detect_encoders())
+        except (EncoderUnavailableError, ValueError) as exc:
+            _fail(str(exc))
+
+
+def _execute(path: Path, out: Path, options: BatchOptions, hooks: BatchHooks) -> BatchResult:
+    try:
+        return run_batch(path, out, options, hooks)
+    except (BatchError, ScanError) as exc:
+        _fail(str(exc))
+
+
+def _print_plan(console: Console, result: BatchResult) -> None:
+    if not result.results:
+        return
+    table = Table(title="Dry run: nothing was written", header_style="bold")
+    table.add_column("File", overflow="fold")
+    table.add_column("Size", justify="right")
+    table.add_column("Est. output", justify="right")
+    table.add_column("Est. saving", justify="right")
+    table.add_column("Plan", overflow="fold")
+    for r in result.results:
+        size = r.video.size_bytes
+        name = escape(r.video.relative.as_posix())
+        match r.status:
+            case Status.PLANNED:
+                estimate = size if r.output_bytes is None else r.output_bytes
+                table.add_row(
+                    name,
+                    format_size(size),
+                    format_size(estimate),
+                    format_saving(r.saved_bytes, size),
+                    "compress",
+                )
+            case Status.SKIPPED:
+                table.add_row(
+                    name, format_size(size), "-", "-", f"[dim]skip: {escape(r.detail)}[/]"
+                )
+            case Status.RESUMED:
+                table.add_row(name, format_size(size), "-", "-", "[dim]already done[/]")
+            case _:
+                table.add_row(name, format_size(size), "-", "-", f"[red]{escape(r.detail)}[/]")
+    console.print(table)
+
+
+def print_summary(console: Console, result: BatchResult) -> None:
+    labels = (
+        (Status.COMPRESSED, "compressed"),
+        (Status.PLANNED, "would compress"),
+        (Status.SKIPPED, "skipped (already efficient)"),
+        (Status.RESUMED, "already done"),
+        (Status.LARGER, "kept original (output was not smaller)"),
+        (Status.FAILED, "failed"),
+    )
+    console.print()
+    if not result.results:
+        console.print("No video files found.")
+    for status, label in labels:
+        count = result.count(status)
+        if count:
+            console.print(f"  {count:>5}  {label}")
+
+    if result.processed_bytes:
+        title = "Estimated space saved" if result.dry_run else "Space saved"
+        console.print(
+            f"{title}: [bold green]"
+            f"{format_saving(result.saved_bytes, result.processed_bytes)}[/] "
+            f"of {format_size(result.processed_bytes)} processed"
+        )
+    if result.failures:
+        console.print("[bold red]Failures:[/]")
+        for failure in result.failures:
+            console.print(
+                f"  {escape(failure.video.relative.as_posix())}: {escape(failure.detail)}"
+            )
+    if result.interrupted:
+        console.print(
+            "[yellow]Interrupted. Finished files are kept; the partial file was removed.[/]"
+        )
+
+
+@app.command("compress")
+def compress_cmd(
+    path: Annotated[
+        Path, typer.Argument(exists=True, help="Folder of clips (or one video file) to compress.")
+    ],
+    out: Annotated[
+        Path,
+        typer.Option(
+            "--out",
+            "-o",
+            help="Output directory (mirrors the per-game folders). Sources are never modified.",
+        ),
+    ],
+    preset: Annotated[str, typer.Option("--preset", "-p", help=PRESET_HELP)] = DEFAULT_PRESET,
+    encoder: Annotated[
+        EncoderChoice,
+        typer.Option("--encoder", "-e", case_sensitive=False, help="Video encoder to use."),
+    ] = EncoderChoice.AUTO,
+    keep_audio_tracks: Annotated[
+        AudioChoice,
+        typer.Option("--keep-audio-tracks", case_sensitive=False, help="Audio tracks to keep."),
+    ] = AudioChoice.ALL,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show the plan and estimates; write nothing.")
+    ] = False,
+    ssim_threshold: Annotated[
+        float,
+        typer.Option(
+            "--ssim-threshold",
+            min=0.01,
+            max=1.0,
+            help="Minimum SSIM (worst of 3 sampled segments) for an output to be kept.",
+        ),
+    ] = DEFAULT_SSIM,
+) -> None:
+    """Compress to HEVC, verify each output, and keep it only if verification passes."""
+    console = Console()
+    preset_obj = _load_preset(preset)
+    chosen = _choose_encoder(console, encoder)
+    audio: AudioMode = "first" if keep_audio_tracks is AudioChoice.FIRST else "all"
+    options = BatchOptions(
+        encode=EncodeOptions(preset_obj, chosen, audio),
+        verify=VerifyOptions(ssim_threshold=ssim_threshold),
+        dry_run=dry_run,
+    )
+
+    track_text = "all tracks" if audio == "all" else "first track"
+    console.print(
+        f"[bold]Preset:[/] {preset_obj.name}   "
+        f"[bold]Encoder:[/] {chosen.value} ({chosen.ffmpeg_name})   "
+        f"[bold]Audio:[/] {track_text}"
+    )
+    note = "   [yellow](dry run: nothing will be written)[/]" if dry_run else ""
+    console.print(f"[bold]Output:[/] {escape(str(out))}{note}")
+
+    if dry_run:
+        with console.status("Analyzing...") as status:
+
+            def on_file(index: int, total: int, video: VideoFile) -> None:
+                label = escape(video.relative.as_posix())
+                status.update(f"Analyzing ({index}/{total}) {label}")
+
+            result = _execute(path, out, options, BatchHooks(on_file=on_file))
+        _print_plan(console, result)
+    else:
+        progress = _encode_progress(console)
+        view = _BatchView(progress)
+        hooks = BatchHooks(
+            on_file=view.on_file,
+            on_encode=view.on_encode,
+            on_progress=view.on_progress,
+            on_verify=view.on_verify,
+            on_result=view.on_result,
+        )
+        with progress:
+            result = _execute(path, out, options, hooks)
+
+    print_summary(console, result)
+    if result.interrupted:
+        raise typer.Exit(130)
+    if result.failures:
+        raise typer.Exit(1)

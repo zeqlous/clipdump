@@ -1,0 +1,307 @@
+"""Tests for clipdump.core.encoder: pure logic first, then real ffmpeg encodes (CPU path)."""
+
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+
+import pytest
+
+from clipdump.core.encoder import (
+    EncodeError,
+    EncodeOptions,
+    EncodeResult,
+    Progress,
+    ProgressParser,
+    build_command,
+    commit_output,
+    encode,
+    partial_path,
+)
+from clipdump.core.hwdetect import HARDWARE_PRIORITY, detect_encoders
+from clipdump.core.presets import Encoder, get_preset
+from clipdump.core.probe import probe
+
+CPU = EncodeOptions(get_preset("balanced"), Encoder.CPU)
+
+
+def arg_after(args: list[str], flag: str) -> str:
+    return args[args.index(flag) + 1]
+
+
+def parse_all(text: str) -> list[Progress]:
+    parser = ProgressParser()
+    return [p for line in text.splitlines() if (p := parser.feed(line)) is not None]
+
+
+CONTINUE_BLOCK = """\
+frame=45
+fps=88.2
+stream_0_0_q=-0.0
+bitrate=N/A
+total_size=1048576
+out_time_us=1500000
+out_time_ms=1500000
+out_time=00:00:01.500000
+dup_frames=0
+drop_frames=0
+speed=3.0x
+progress=continue
+"""
+
+END_BLOCK = """\
+frame=120
+fps=60.0
+total_size=2000000
+out_time_us=4000000
+speed=2.5x
+progress=end
+"""
+
+
+# --- Progress parsing (pure) -------------------------------------------------------------
+
+
+def test_parser_reads_a_progress_block() -> None:
+    (p,) = parse_all(CONTINUE_BLOCK)
+    assert (p.frame, p.out_time, p.fps, p.speed, p.total_size) == (45, 1.5, 88.2, 3.0, 1_048_576)
+    assert p.done is False
+    assert p.fraction(10.0) == pytest.approx(0.15)
+    assert p.eta(10.0) == pytest.approx(8.5 / 3.0)
+
+
+def test_parser_marks_the_final_block_done() -> None:
+    first, last = parse_all(CONTINUE_BLOCK + END_BLOCK)
+    assert not first.done
+    assert last.done
+    assert last.frame == 120
+    assert last.fraction(4.0) == 1.0
+    assert last.eta(4.0) == 0.0
+
+
+def test_parser_handles_na_values() -> None:
+    (p,) = parse_all(
+        "out_time_us=N/A\nout_time=N/A\nspeed=N/A\ntotal_size=N/A\nprogress=continue\n"
+    )
+    assert p.out_time == 0.0
+    assert p.speed is None
+    assert p.total_size is None
+    assert p.eta(10.0) is None
+
+
+def test_parser_falls_back_to_clock_time() -> None:
+    (p,) = parse_all("out_time=00:01:02.500000\nprogress=continue\n")
+    assert p.out_time == pytest.approx(62.5)
+
+
+def test_parser_ignores_noise() -> None:
+    noise = "garbage\n\n=\nno equals sign here\n"
+    (p,) = parse_all(noise + CONTINUE_BLOCK)
+    assert p.frame == 45
+
+
+def test_fraction_and_eta_are_clamped() -> None:
+    p = Progress(frame=0, out_time=12.0, fps=None, speed=2.0, total_size=None, done=False)
+    assert p.fraction(10.0) == 1.0
+    assert p.eta(10.0) == 0.0
+    assert p.fraction(0.0) == 0.0
+
+
+# --- Command building (pure) -------------------------------------------------------------
+
+
+def test_partial_path_keeps_the_full_name() -> None:
+    assert partial_path(Path("out/Game/clip a.mp4")) == Path("out/Game/clip a.mp4.partial")
+
+
+def test_command_for_mp4() -> None:
+    src, final = Path("in dir/clip a.mp4"), Path("out dir/clip a.mp4")
+    cmd = build_command(src, final, CPU)
+    maps = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-map"]
+
+    assert cmd[0] == "ffmpeg"
+    assert "-nostdin" in cmd
+    assert cmd.count(str(src)) == 1 and arg_after(cmd, "-i") == str(src)
+    assert cmd[-1] == str(partial_path(final))  # never writes straight to the final name
+    assert maps == ["0:v:0", "0:a?"]
+    assert arg_after(cmd, "-c:a") == "copy"
+    assert arg_after(cmd, "-map_metadata") == "0"
+    assert arg_after(cmd, "-f") == "mp4"
+    assert arg_after(cmd, "-movflags") == "+faststart"
+    assert arg_after(cmd, "-progress") == "pipe:1"
+    assert arg_after(cmd, "-tag:v") == "hvc1"
+    assert arg_after(cmd, "-c:v") == "libx265"
+
+
+def test_command_audio_first_maps_only_one_track() -> None:
+    options = dataclasses.replace(CPU, audio="first")
+    cmd = build_command(Path("a.mp4"), Path("b.mp4"), options)
+    maps = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-map"]
+    assert maps == ["0:v:0", "0:a:0?"]
+
+
+def test_command_for_matroska_has_no_mp4_flags() -> None:
+    cmd = build_command(Path("a.avi"), Path("b.mkv"), CPU)
+    assert arg_after(cmd, "-f") == "matroska"
+    assert "-movflags" not in cmd
+    assert "-tag:v" not in cmd
+
+
+def test_command_uses_the_requested_encoder() -> None:
+    options = EncodeOptions(get_preset("archive"), Encoder.QSV)
+    cmd = build_command(Path("a.mp4"), Path("b.mp4"), options)
+    assert arg_after(cmd, "-c:v") == "hevc_qsv"
+    assert arg_after(cmd, "-global_quality") == "30"
+
+
+def test_unsupported_output_container_raises() -> None:
+    with pytest.raises(EncodeError, match="unsupported output container"):
+        build_command(Path("a.mp4"), Path("b.avi"), CPU)
+
+
+# --- Real encodes (CPU path always runs) --------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def two_audio_encode(
+    tmp_path_factory: pytest.TempPathFactory, clip_two_audio: Path
+) -> tuple[Path, EncodeResult, list[Progress]]:
+    """Encode the two-track clip once; several tests inspect the result."""
+    final = tmp_path_factory.mktemp("encoded") / "Game One" / "two audio.mp4"
+    updates: list[Progress] = []
+    result = encode(clip_two_audio, final, CPU, on_progress=updates.append)
+    return final, result, updates
+
+
+def test_encode_leaves_a_partial_and_no_final(
+    two_audio_encode: tuple[Path, EncodeResult, list[Progress]],
+) -> None:
+    final, result, _ = two_audio_encode
+    assert result.partial == partial_path(final)
+    assert result.partial.is_file()
+    assert result.size_bytes == result.partial.stat().st_size > 0
+    assert not final.exists()
+
+
+def test_output_is_hevc_with_every_frame(
+    two_audio_encode: tuple[Path, EncodeResult, list[Progress]],
+) -> None:
+    info = probe(two_audio_encode[1].partial)
+    assert info.video.codec_name == "hevc"
+    assert info.video.nb_frames == 120
+    assert info.duration == pytest.approx(4.0, abs=0.25)
+
+
+def test_audio_tracks_and_metadata_are_preserved(
+    two_audio_encode: tuple[Path, EncodeResult, list[Progress]],
+) -> None:
+    info = probe(two_audio_encode[1].partial)
+    assert [a.language for a in info.audio_streams] == ["eng", "jpn"]
+    assert {a.codec_name for a in info.audio_streams} == {"aac"}  # copied, not re-encoded
+    assert info.tags.get("title") == "clipdump fixture"
+
+
+def test_progress_reaches_the_end(
+    two_audio_encode: tuple[Path, EncodeResult, list[Progress]],
+) -> None:
+    updates = two_audio_encode[2]
+    assert updates
+    last = updates[-1]
+    assert last.done
+    assert last.frame == 120
+    assert last.out_time == pytest.approx(4.0, abs=0.3)
+    assert last.fraction(4.0) == 1.0
+
+
+def test_audio_first_keeps_one_track(clip_two_audio: Path, tmp_path: Path) -> None:
+    options = dataclasses.replace(CPU, audio="first")
+    result = encode(clip_two_audio, tmp_path / "a.mp4", options)
+    info = probe(result.partial)
+    assert [a.language for a in info.audio_streams] == ["eng"]
+
+
+def test_mkv_output(clip_single_audio: Path, tmp_path: Path) -> None:
+    result = encode(clip_single_audio, tmp_path / "a.mkv", CPU)
+    info = probe(result.partial)
+    assert "matroska" in info.format_name
+    assert info.video.codec_name == "hevc"
+
+
+def test_commit_sets_mtime_and_renames(
+    clip_single_audio: Path, tmp_path: Path, fixture_mtime: float
+) -> None:
+    final = tmp_path / "G" / "a.mp4"
+    result = encode(clip_single_audio, final, CPU)
+    commit_output(result.partial, final, clip_single_audio)
+
+    assert final.is_file()
+    assert not result.partial.exists()
+    assert final.stat().st_mtime == pytest.approx(fixture_mtime, abs=1.0)
+    assert clip_single_audio.stat().st_mtime == pytest.approx(fixture_mtime, abs=1.0)
+
+
+def test_unicode_and_space_paths(library: Path, tmp_path: Path) -> None:
+    source = library / "Ünïcode Game" / "клип 剪辑.mp4"
+    final = tmp_path / "Out Dir" / "Ünïcode Game" / "клип 剪辑.mp4"
+    result = encode(source, final, CPU)
+    info = probe(result.partial)
+    assert info.video.codec_name == "hevc"
+    assert info.video.nb_frames == 90
+
+
+def test_failed_encode_leaves_no_partial(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.mp4"
+    bad.write_bytes(b"this is not a video file" * 100)
+    final = tmp_path / "out" / "bad.mp4"
+    with pytest.raises(EncodeError, match="ffmpeg exited"):
+        encode(bad, final, CPU)
+    assert not final.exists()
+    assert not partial_path(final).exists()
+    assert bad.read_bytes() == b"this is not a video file" * 100
+
+
+def test_keyboard_interrupt_cleans_up(clip_single_audio: Path, tmp_path: Path) -> None:
+    final = tmp_path / "out" / "a.mp4"
+
+    def interrupt(_: Progress) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        encode(clip_single_audio, final, CPU, on_progress=interrupt)
+    assert not final.exists()
+    assert not partial_path(final).exists()
+
+
+def test_refuses_to_overwrite_the_source(clip_single_audio: Path, tmp_path: Path) -> None:
+    copy = tmp_path / "copy.mp4"
+    copy.write_bytes(clip_single_audio.read_bytes())
+    before = copy.stat().st_size
+    with pytest.raises(EncodeError, match="source"):
+        encode(copy, copy, CPU)
+    assert copy.stat().st_size == before
+    assert probe(copy).video.codec_name == "h264"
+
+
+def test_stale_partial_is_replaced(clip_single_audio: Path, tmp_path: Path) -> None:
+    final = tmp_path / "a.mp4"
+    partial_path(final).write_bytes(b"junk from a crashed run")
+    result = encode(clip_single_audio, final, CPU)
+    assert probe(result.partial).video.codec_name == "hevc"
+
+
+def test_missing_source_raises(tmp_path: Path) -> None:
+    with pytest.raises(EncodeError, match="not found"):
+        encode(tmp_path / "nope.mp4", tmp_path / "out.mp4", CPU)
+
+
+@pytest.mark.hardware
+def test_hardware_encode(clip_single_audio: Path, tmp_path: Path) -> None:
+    working = detect_encoders().working
+    hardware = [e for e in HARDWARE_PRIORITY if e in working]
+    if not hardware:
+        pytest.skip("no working hardware encoder on this machine")
+    options = EncodeOptions(get_preset("balanced"), hardware[0])
+    result = encode(clip_single_audio, tmp_path / "hw.mp4", options)
+    info = probe(result.partial)
+    assert info.video.codec_name == "hevc"
+    assert info.video.nb_frames == 90

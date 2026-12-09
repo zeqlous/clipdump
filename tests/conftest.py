@@ -1,0 +1,141 @@
+"""Shared pytest fixtures: tiny synthetic clips generated with FFmpeg.
+
+Nothing here is checked into git. Clips are generated once per test session into
+pytest's temp directory, so the repo stays small and every run is reproducible.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+import pytest
+
+# 2024-01-15 12:00:00 UTC. Deliberately old, so tests can tell "mtime preserved"
+# apart from "mtime is now".
+FIXTURE_MTIME = 1_705_320_000.0
+
+# Typical "gameplay source" stand-in: H.264, high quality (CRF 18).
+H264_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"]
+
+# Already-compressed HEVC at a low bitrate, for the skip-smart tests.
+HEVC_LOW_ARGS = [
+    "-c:v", "libx265", "-preset", "ultrafast", "-crf", "38", "-pix_fmt", "yuv420p",
+    "-x265-params", "log-level=error",
+]  # fmt: skip
+
+# Distinct language tags per audio track, so tests can prove stream order and
+# metadata survived an encode.
+AUDIO_LANGUAGES = ["eng", "jpn", "fra"]
+
+
+def require_tool(name: str) -> str:
+    """Return the full path of an executable, or fail loudly if it is missing."""
+    path = shutil.which(name)
+    if path is None:
+        raise RuntimeError(f"{name} was not found on PATH; the clipdump tests need FFmpeg.")
+    return path
+
+
+def _make_clip(
+    path: Path,
+    *,
+    duration: float = 3.0,
+    video_args: Sequence[str] = H264_ARGS,
+    audio_tracks: int = 1,
+    size: str = "640x360",
+    fps: int = 30,
+) -> Path:
+    """Generate a synthetic clip (testsrc2 video + sine-wave audio) at `path`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    cmd = [require_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y"]
+    cmd.extend(["-f", "lavfi", "-i", f"testsrc2=size={size}:rate={fps}:duration={duration}"])
+    for i in range(audio_tracks):
+        tone = f"sine=frequency={440 * (i + 1)}:sample_rate=48000:duration={duration}"
+        cmd.extend(["-f", "lavfi", "-i", tone])
+
+    cmd.extend(["-map", "0:v"])
+    for i in range(audio_tracks):
+        cmd.extend(["-map", f"{i + 1}:a"])
+
+    cmd.extend(video_args)
+    cmd.extend(["-c:a", "aac", "-b:a", "96k"])
+    for i in range(audio_tracks):
+        cmd.extend([f"-metadata:s:a:{i}", f"language={AUDIO_LANGUAGES[i]}"])
+    cmd.extend(["-metadata", "title=clipdump fixture"])
+    cmd.append(str(path))
+
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=False)
+    if result.returncode != 0:
+        raise RuntimeError(f"Fixture generation failed:\n{' '.join(cmd)}\n{result.stderr}")
+
+    os.utime(path, (FIXTURE_MTIME, FIXTURE_MTIME))
+    return path
+
+
+@pytest.fixture(scope="session")
+def fixture_mtime() -> float:
+    """The mtime every generated fixture clip is stamped with."""
+    return FIXTURE_MTIME
+
+
+@pytest.fixture(scope="session")
+def make_clip() -> Callable[..., Path]:
+    """Factory for tests that need a custom clip: make_clip(path, duration=2, ...)."""
+    return _make_clip
+
+
+@pytest.fixture(scope="session")
+def clip_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-wide scratch directory holding the generated master clips."""
+    return tmp_path_factory.mktemp("clips")
+
+
+@pytest.fixture(scope="session")
+def clip_single_audio(clip_dir: Path) -> Path:
+    """3 s H.264 clip with one audio track (90 frames at 30 fps)."""
+    return _make_clip(clip_dir / "single_audio.mp4", duration=3.0)
+
+
+@pytest.fixture(scope="session")
+def clip_two_audio(clip_dir: Path) -> Path:
+    """4 s H.264 clip with two audio tracks (game + mic, as OBS records them)."""
+    return _make_clip(clip_dir / "two_audio.mp4", duration=4.0, audio_tracks=2)
+
+
+@pytest.fixture(scope="session")
+def clip_hevc_low(clip_dir: Path) -> Path:
+    """2 s HEVC clip at a low bitrate: should be skipped by skip-smart logic."""
+    return _make_clip(clip_dir / "hevc_low.mp4", duration=2.0, video_args=HEVC_LOW_ARGS)
+
+
+@pytest.fixture
+def library(
+    tmp_path: Path,
+    clip_single_audio: Path,
+    clip_two_audio: Path,
+    clip_hevc_low: Path,
+) -> Path:
+    """A small fake clip library, rebuilt fresh for every test that asks for it.
+
+    Includes spaces, non-ASCII folder and file names, and a non-video file, since
+    Windows paths like these are exactly where subprocess code tends to break.
+    """
+    root = tmp_path / "Clips Library"
+    layout = {
+        "Game One/clip a.mp4": clip_single_audio,
+        "Game One/clip b.mp4": clip_two_audio,
+        "Ünïcode Game/клип 剪辑.mp4": clip_single_audio,
+        "Already Small/tiny hevc.mp4": clip_hevc_low,
+    }
+    for relative, master in layout.items():
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(master, target)  # copy2 keeps the fixed mtime
+
+    (root / "Game One" / "notes.txt").write_text("not a video\n", encoding="utf-8")
+    return root

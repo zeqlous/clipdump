@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +89,35 @@ def test_fps_falls_back_to_r_frame_rate() -> None:
     data["streams"][0]["avg_frame_rate"] = "0/0"
     data["streams"][0]["r_frame_rate"] = "30000/1001"
     assert parse_probe_output(data, FAKE_PATH).video.fps == pytest.approx(29.97, abs=0.01)
+
+
+def test_exact_rates_and_start_times_are_parsed() -> None:
+    data = sample()
+    data["streams"][0].update(
+        r_frame_rate="120/1",
+        avg_frame_rate="15968256/138265",  # a real ReLive clip that dropped frames
+        start_time="0.066667",
+        duration="45.008138",
+    )
+    data["format"]["start_time"] = "0.000000"
+    info = parse_probe_output(data, FAKE_PATH)
+    assert info.video.r_frame_rate == Fraction(120)
+    assert info.video.avg_frame_rate == Fraction(15968256, 138265)
+    assert info.video.start_time == pytest.approx(0.066667)
+    assert info.video.duration == pytest.approx(45.008138)
+    assert info.start_time == 0.0
+
+
+def test_missing_rates_and_start_times_are_none_or_zero() -> None:
+    data = sample()
+    data["streams"][0]["r_frame_rate"] = "0/0"
+    del data["streams"][0]["avg_frame_rate"]
+    info = parse_probe_output(data, FAKE_PATH)
+    assert info.video.r_frame_rate is None
+    assert info.video.avg_frame_rate is None
+    assert info.video.start_time is None
+    assert info.video.duration is None
+    assert info.start_time == 0.0
 
 
 def test_video_bitrate_estimated_when_stream_lacks_it() -> None:

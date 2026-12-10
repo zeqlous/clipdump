@@ -182,6 +182,8 @@ source's timing.
   output into a conflict.
 - Compressing only part of a library takes no `stats` snapshot.
 - Skipped files are not copied to the output folder.
+- MPEG-TS sources with a start offset, and MKVs written with a timestamp offset, currently
+  fail verification (the output is not kept; the source is untouched).
 - Subtitle and data streams are dropped, only the first video stream is kept, and 10-bit
   sources are converted to 8-bit.
 

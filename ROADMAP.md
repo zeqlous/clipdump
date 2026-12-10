@@ -43,7 +43,9 @@ x265 and Steam licensing questions.
 - Cheapest checks first, stop at the first failure: probe, duration (0.5 s), audio track
   count, full decode with zero errors, frame count (within 1), then SSIM on 3 segments judged
   by the worst one. The threshold is per preset (archive 0.94, balanced 0.95, quality 0.96);
-  `--ssim-threshold` overrides it. SSIM pairs frames by their real timestamps.
+  `--ssim-threshold` overrides it. SSIM pairs frames by their real timestamps: each output
+  frame with the nearest source frame (MKV's millisecond timestamps broke "latest at or
+  before"), except constant-rate outputs, whose fill frames copy the latest source frame.
 - On `hevc_qsv` only, a VFR source (average rate more than 0.1% below nominal, nominal 1-240
   fps, average at least half of it) is converted to its nominal rate. Reason: QSV with B-frames
   mis-orders frames next to gaps of 3+ dropped frames, which the decode check rightly fails;
@@ -77,8 +79,15 @@ Files are never deleted or replaced unless the user opts in. When they do:
    - (done) QSV + VFR: constant-rate conversion on QSV, verified against the converted count.
    - (done) Per-preset SSIM thresholds.
    - (done) QSV values: quality 25, balanced 26, archive 28.
-   - **AMF values: open.** Measured QP 30/31/33 miss their thresholds on the HEVC clip; needs
-     a decision (lower QPs, or per-source-codec values).
+   - (done) AMF values: quality 29, balanced 30, archive 32 (highest QP clearing each
+     threshold on all three test sources; one set of values for every source codec).
+   - (done) SSIM pairing fixed for MKV sources and sources whose video starts late.
+   - Found, not fixed: an MPEG-TS source with a start offset fails SSIM measurement on
+     mid-file segments, and an MKV written with `-output_ts_offset` fails the duration check
+     (its reported duration includes the offset). Both fail safe (output not kept).
+   - On machines with both AMF and QSV, QSV gives better SSIM per size on this content (QSV
+     balanced 26 vs AMF QP 32 at the same size on the excerpt: 0.9665 vs 0.9614), but `auto`
+     tries AMF first. Consider a config default for the encoder (see "Config file" below).
    - `estimated_ratio` is optimistic for these sources (balanced estimates 0.40x; QSV gave
      0.40-0.72x). 10-bit preservation: not seen in real clips yet.
 3. **(done) `core/vault.py`:** stdlib `sqlite3`, schema versioned with `PRAGMA user_version`.

@@ -121,8 +121,13 @@ clipdump stats --out <dir>
   nominal rate is implausible is left as is, so QSV may still fail verification on it.
 - Savings estimates are rough: over-optimistic on tiny files (container overhead) and on
   120 fps game footage (`estimated_ratio` not calibrated yet).
-- QSV presets are calibrated on real clips (see the comment in `presets.py`); AMF values are
-  not (they make outputs as big as the source) and are waiting on a decision.
+- QSV and AMF presets are calibrated on real clips (see the comment in `presets.py`); CPU and
+  NVENC values are still starting values.
+- SSIM pairing (`measure_ssim`): nearest timestamp for normal encodes, latest-at-or-before for
+  constant-rate outputs. Don't go back to `setpts=PTS-STARTPTS`: it misaligns MP4s whose video
+  starts a fraction of a frame late. `tests/test_verify.py` covers both.
+- MPEG-TS sources with a start offset fail SSIM measurement mid-file; MKVs written with
+  `-output_ts_offset` fail the duration check. Both fail safe; not fixed yet.
 - A synthetic file that reproduces QSV's out-of-order timestamps is hard to make: ffmpeg's
   best-effort timestamp guess hides a lone inversion in a short clip. The decode check's
   message is unit-tested instead; the real case is the QSV hardware test on the VFR fixture.

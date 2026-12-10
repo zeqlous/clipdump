@@ -7,7 +7,7 @@ output before keeping it**, and never touches your originals. It is built for bi
 (hundreds of GB, dozens of games) and long clips: video is streamed through FFmpeg, never loaded
 into memory.
 
-> Status: v0.2 in progress. Core library and CLI only. A GUI and a trim editor are planned.
+> Status: v0.2.0. Core library and CLI only. A GUI and a trim editor are planned.
 
 ## Requirements
 

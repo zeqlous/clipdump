@@ -7,9 +7,11 @@ explain non-obvious decisions in 2-3 sentences when you report back).
 Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 
 ## Scope
-- **v0.1 (done, tagged):** core library + CLI for batch HEVC compression with verification.
-- **v0.2 (current):** SQLite vault, "larger" memory, `stats`, real-clip calibration fixes.
-- **v0.3:** trim, size-capped export, compilations, opt-in replace-original with quarantine.
+- **v0.1 (done):** core library + CLI for batch HEVC compression with verification.
+- **v0.2 (done, 0.2.0):** SQLite vault, "larger" memory, `stats`, library root and conflict
+  rules, real-clip calibration (QSV VFR fix, per-preset SSIM thresholds, QSV/AMF values).
+- **v0.3 (next):** trim, size-capped export, compilations, opt-in replace-original with
+  quarantine.
 - **v0.4+:** PySide6 GUI, libmpv trim UI.
 - All logic lives in the UI-free core (`clipdump.core`). `cli.py` is a thin client.
 

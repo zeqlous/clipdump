@@ -71,24 +71,24 @@ Files are never deleted or replaced unless the user opts in. When they do:
   source so moving is instant; `scan` must exclude it; `clipdump restore` puts originals back.
 - **Size-capped exports, trims and compilations never delete sources.** They produce new files.
 
-## v0.2: foundation (current)
+## v0.2: foundation (done, released as 0.2.0)
 
 1. **(done) Real-clip calibration** on AMD ReLive Apex Legends recordings (120 fps H.264 VFR,
    60 fps HEVC). Found: QSV out-of-order frames on VFR sources; AMF values far too high-quality.
-2. **Fix what calibration exposes:**
+2. **(done) Fix what calibration exposes.** Open items below carry over to v0.3 or later:
    - (done) QSV + VFR: constant-rate conversion on QSV, verified against the converted count.
    - (done) Per-preset SSIM thresholds.
    - (done) QSV values: quality 25, balanced 26, archive 28.
    - (done) AMF values: quality 29, balanced 30, archive 32 (highest QP clearing each
      threshold on all three test sources; one set of values for every source codec).
    - (done) SSIM pairing fixed for MKV sources and sources whose video starts late.
-   - Found, not fixed: an MPEG-TS source with a start offset fails SSIM measurement on
+   - Open: an MPEG-TS source with a start offset fails SSIM measurement on
      mid-file segments, and an MKV written with `-output_ts_offset` fails the duration check
      (its reported duration includes the offset). Both fail safe (output not kept).
-   - On machines with both AMF and QSV, QSV gives better SSIM per size on this content (QSV
+   - Open: on machines with both AMF and QSV, QSV gives better SSIM per size on this content (QSV
      balanced 26 vs AMF QP 32 at the same size on the excerpt: 0.9665 vs 0.9614), but `auto`
      tries AMF first. Consider a config default for the encoder (see "Config file" below).
-   - `estimated_ratio` is optimistic for these sources (balanced estimates 0.40x; QSV gave
+   - Open: `estimated_ratio` is optimistic for these sources (balanced estimates 0.40x; QSV gave
      0.40-0.72x). 10-bit preservation: not seen in real clips yet.
 3. **(done) `core/vault.py`:** stdlib `sqlite3`, schema versioned with `PRAGMA user_version`.
    Probe cache keyed by path + size + mtime_ns (raw ffprobe JSON, so parser fixes apply to
@@ -99,12 +99,12 @@ Files are never deleted or replaced unless the user opts in. When they do:
    calibration changes retry it) or `--retry-larger`. Resume never consults the vault. A
    vault error turns the vault off for that run; it never fails a file.
 5. **(done) `clipdump stats`:** storage by game and over time (CLI precursor to the visualizer).
-6. **Docs, version 0.2.0, release tag.**
+6. **(done) Docs, version 0.2.0, release tag `v0.2.0`.**
 
 Vault location (decision): inside the output folder (`<out>/.clipdump/vault.db`) with a
 `--vault` override, since it describes that library. Confirmed.
 
-## v0.3: single-clip workflows
+## v0.3: single-clip workflows (next)
 
 - `clipdump trim`: by time range; lossless (stream copy, keyframe-snapped) or re-encoded.
 - `clipdump export --max-size 10MB`: target-size encode (bitrate budget from duration minus

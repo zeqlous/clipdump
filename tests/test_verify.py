@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
 from clipdump.core.encoder import EncodeOptions, encode
 from clipdump.core.presets import Encoder, get_preset
-from clipdump.core.probe import probe
+from clipdump.core.probe import MediaInfo, VideoStream, probe
 from clipdump.core.verify import (
     VerifyOptions,
     check_audio,
@@ -18,12 +19,15 @@ from clipdump.core.verify import (
     check_frames,
     check_ssim,
     decode_video,
+    expected_cfr_frames,
+    explain_decode,
     parse_packet_count,
     parse_ssim,
     plan_segments,
     source_frame_count,
     verify_output,
 )
+from conftest import VFR_CFR_FRAMES
 
 ARCHIVE_CPU = EncodeOptions(get_preset("archive"), Encoder.CPU)
 # Lenient threshold: these tests check the verification machinery, not encoder quality.
@@ -84,6 +88,59 @@ def test_check_frames() -> None:
     unknown = check_frames(None, 100, 1)
     assert unknown.passed
     assert "not compared" in unknown.detail
+
+
+def test_check_frames_names_its_basis() -> None:
+    check = check_frames(5401, 5401, 1, basis="constant 120/1 fps")
+    assert check.passed
+    assert check.detail.startswith("constant 120/1 fps 5401 frames")
+
+
+def cfr_source(
+    duration: float, video_start: float | None, video_duration: float | None, start: float = 0.0
+) -> MediaInfo:
+    video = VideoStream(
+        0, "h264", 1920, 1080, None, None, "yuv420p", None,
+        start_time=video_start, duration=video_duration,
+    )  # fmt: skip
+    return MediaInfo(Path("x.mp4"), "mp4", duration, 1, 1, (video,), (), {}, start_time=start)
+
+
+def test_expected_cfr_frames_for_a_real_relive_clip() -> None:
+    # 07.21-19.37: 5198 frames over 45.008138 s at a nominal 120 fps; ffmpeg made 5401.
+    source = cfr_source(45.008138, 0.0, 45.008138)
+    assert expected_cfr_frames(source, Fraction(120)) == 5401
+
+
+def test_expected_cfr_frames_counts_a_late_video_start() -> None:
+    # Video starts 4 frames (60 fps) after the audio: ffmpeg fills those frames too.
+    source = cfr_source(1.0, 4 / 60, 52 / 60)
+    assert expected_cfr_frames(source, Fraction(60)) == 56
+
+
+def test_expected_cfr_frames_when_the_video_starts_the_file() -> None:
+    # No audio: the file starts where the video starts, so nothing is filled at the front.
+    source = cfr_source(51 / 60, 4 / 60, 51 / 60, start=4 / 60)
+    assert expected_cfr_frames(source, Fraction(60)) == 51
+
+
+def test_expected_cfr_frames_falls_back_to_the_container_duration() -> None:
+    assert expected_cfr_frames(cfr_source(2.0, None, None), Fraction(30000, 1001)) == 60
+
+
+def test_out_of_order_decode_is_explained_in_plain_english() -> None:
+    messages = (
+        "[null @ 0000027f] Application provided invalid, non monotonically increasing dts "
+        "to muxer in stream 0: 966 >= 966",
+    )
+    detail = explain_decode(messages)
+    assert detail.startswith("frames decode with out-of-order timestamps")
+    assert "966 >= 966" in detail  # ffmpeg's own words are kept
+
+
+def test_other_decode_errors_are_shown_as_is() -> None:
+    detail = explain_decode(("error while decoding MB 3 4", "concealing 10 errors"))
+    assert detail == "2 message(s): error while decoding MB 3 4 | concealing 10 errors"
 
 
 def test_check_ssim_uses_the_worst_segment() -> None:
@@ -172,6 +229,36 @@ def test_decode_video_counts_frames(good_output: Path) -> None:
     decoded = decode_video(good_output)
     assert decoded.ok, decoded.messages
     assert decoded.frames == 120
+
+
+@pytest.fixture(scope="module")
+def vfr_cfr_output(tmp_path_factory: pytest.TempPathFactory, clip_vfr_gaps: Path) -> Path:
+    """The VFR fixture converted to constant 60 fps (55 frames from the source's 43)."""
+    final = tmp_path_factory.mktemp("verify_vfr") / "vfr.mp4"
+    return encode(clip_vfr_gaps, final, ARCHIVE_CPU, cfr=Fraction(60)).partial
+
+
+def test_cfr_output_passes_with_the_converted_frame_count(
+    clip_vfr_gaps: Path, vfr_cfr_output: Path
+) -> None:
+    report = verify_output(probe(clip_vfr_gaps), vfr_cfr_output, OPTIONS, cfr_rate=Fraction(60))
+    assert report.passed, report.summary()
+    frames = next(c for c in report.checks if c.name == "frames")
+    assert frames.detail.startswith(f"constant 60/1 fps {VFR_CFR_FRAMES} frames")
+
+
+def test_cfr_output_still_fails_against_the_source_count(
+    clip_vfr_gaps: Path, vfr_cfr_output: Path
+) -> None:
+    """Without the rate, the frame check compares against the source's 43 and fails: the
+    conversion is accepted only when the caller says it asked for it."""
+    report = verify_output(probe(clip_vfr_gaps), vfr_cfr_output, OPTIONS)
+    assert [c.name for c in report.failures] == ["frames"]
+
+
+def test_cfr_output_fails_against_the_wrong_rate(clip_vfr_gaps: Path, vfr_cfr_output: Path) -> None:
+    report = verify_output(probe(clip_vfr_gaps), vfr_cfr_output, OPTIONS, cfr_rate=Fraction(50))
+    assert [c.name for c in report.failures] == ["frames"]
 
 
 def test_source_frame_count_for_mp4_and_mkv(

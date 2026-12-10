@@ -266,6 +266,7 @@ def bloat_encodes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         *,
         on_progress: object = None,
         ffmpeg: str = "ffmpeg",
+        cfr: object = None,
     ) -> EncodeResult:
         calls.append(Path(source).name)
         partial = partial_path(Path(final))

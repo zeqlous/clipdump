@@ -25,6 +25,7 @@ from clipdump.core.encoder import (
     EncodeError,
     EncodeOptions,
     Progress,
+    cfr_rate,
     commit_output,
     discard_partial,
     encode,
@@ -296,9 +297,16 @@ def process_file(
 
     started = time.monotonic()
     partial = partial_path(final)
+    # Decided once and handed to both encode and verify, so they always agree on it.
+    cfr = cfr_rate(info, options.encode.encoder)
     try:
         encoded = encode(
-            video.path, final, options.encode, on_progress=hooks.on_progress, ffmpeg=ffmpeg
+            video.path,
+            final,
+            options.encode,
+            on_progress=hooks.on_progress,
+            ffmpeg=ffmpeg,
+            cfr=cfr,
         )
 
         if encoded.size_bytes >= video.size_bytes:
@@ -324,6 +332,7 @@ def process_file(
             audio=options.encode.audio,
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,
+            cfr_rate=cfr,
         )
         if not report.passed:
             discard_partial(partial)

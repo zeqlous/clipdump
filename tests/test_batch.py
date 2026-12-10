@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import shutil
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -12,9 +13,11 @@ import pytest
 from clipdump.core import batch
 from clipdump.core.batch import BatchError, BatchHooks, BatchOptions, Status, run_batch
 from clipdump.core.encoder import EncodeOptions, EncodeResult, Progress, partial_path
+from clipdump.core.hwdetect import detect_encoders
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.probe import probe
 from clipdump.core.verify import VerifyOptions
+from conftest import VFR_CFR_FRAMES
 
 OPTIONS = BatchOptions(
     encode=EncodeOptions(get_preset("archive"), Encoder.CPU),
@@ -134,6 +137,7 @@ def test_output_larger_than_source_is_discarded(
         *,
         on_progress: object = None,
         ffmpeg: str = "ffmpeg",
+        cfr: Fraction | None = None,
     ) -> EncodeResult:
         partial = partial_path(Path(final))
         partial.parent.mkdir(parents=True, exist_ok=True)
@@ -200,3 +204,29 @@ def test_hooks_see_each_stage(tmp_path: Path, clip_single_audio: Path) -> None:
     assert events == ["file 1/1", "encode 3s", "verify", "compressed"]
     assert updates
     assert updates[-1].done
+
+
+def test_batch_hands_the_same_cfr_rate_to_encode_and_verify(
+    tmp_path: Path, clip_vfr_gaps: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Force the constant-rate decision on the CPU path: the output has 55 frames to the
+    source's 43, so it only verifies if verify was told the same rate as encode."""
+    monkeypatch.setattr(batch, "cfr_rate", lambda info, encoder: Fraction(60))
+    src = one_clip_tree(tmp_path, clip_vfr_gaps)
+    result = run_batch(src, tmp_path / "out", OPTIONS)
+    (only,) = result.results
+    assert only.status is Status.COMPRESSED, only.detail
+    assert probe(tmp_path / "out" / "Game" / "clip.mp4").video.nb_frames == VFR_CFR_FRAMES
+
+
+@pytest.mark.hardware
+def test_qsv_compresses_a_vfr_source(tmp_path: Path, clip_vfr_gaps: Path) -> None:
+    if Encoder.QSV not in detect_encoders().working:
+        pytest.skip("hevc_qsv does not work on this machine")
+    options = dataclasses.replace(
+        OPTIONS, encode=EncodeOptions(get_preset("balanced"), Encoder.QSV)
+    )
+    src = one_clip_tree(tmp_path, clip_vfr_gaps)
+    result = run_batch(src, tmp_path / "out", options)
+    (only,) = result.results
+    assert only.status in (Status.COMPRESSED, Status.LARGER), only.detail

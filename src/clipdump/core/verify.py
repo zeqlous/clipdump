@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 from clipdump.core.encoder import AudioMode, ProgressParser
@@ -106,6 +107,43 @@ def parse_packet_count(text: str) -> int | None:
         return None
 
 
+def expected_cfr_frames(source: MediaInfo, rate: Fraction) -> int:
+    """Frames in an output converted to constant `rate` (see `encoder.cfr_rate`).
+
+    ffmpeg measures from the file's start (the earliest stream, often audio) and fills every
+    gap with a repeat of the previous frame, through the end of the last video frame. So a
+    source whose video starts late gets extra frames at the front, and the count is the span
+    from the file's start to the video's end times the rate.
+    """
+    video = source.video
+    if video.duration is None:
+        span = source.duration  # container duration: also measured from the file's start
+    else:
+        start = video.start_time if video.start_time is not None else source.start_time
+        span = start - source.start_time + video.duration
+    return round(span * rate)
+
+
+# ffmpeg's null muxer says this when decoded frames arrive with timestamps that do not
+# increase: the encoder stamped two neighbouring frames in the wrong order.
+_OUT_OF_ORDER = "non monotonically increasing dts"
+
+
+def explain_decode(messages: tuple[str, ...]) -> str:
+    """Failed-decode detail: a plain-English cause when we recognise one, then ffmpeg's own
+    first messages."""
+    shown = " | ".join(messages[:3])
+    detail = f"{len(messages)} message(s): {shown}"
+    if any(_OUT_OF_ORDER in m for m in messages):
+        cause = (
+            "frames decode with out-of-order timestamps, so players may show two frames "
+            "swapped or stutter (an encoder timestamp bug, seen with hevc_qsv on "
+            "variable-frame-rate sources)"
+        )
+        detail = f"{cause}; {detail}"
+    return detail
+
+
 def check_duration(expected: float, actual: float, tolerance: float) -> Check:
     diff = abs(actual - expected)
     detail = f"source {expected:.2f}s, output {actual:.2f}s (off by {diff:.2f}s)"
@@ -117,11 +155,14 @@ def check_audio(expected: int, actual: int) -> Check:
     return Check("audio_tracks", expected == actual, detail)
 
 
-def check_frames(expected: int | None, actual: int, tolerance: int) -> Check:
+def check_frames(
+    expected: int | None, actual: int, tolerance: int, *, basis: str = "source"
+) -> Check:
+    """`basis` says where `expected` came from, for the message."""
     if expected is None:
         return Check("frames", True, f"{actual} frames (source count unavailable, not compared)")
     diff = abs(actual - expected)
-    detail = f"source {expected} frames, output {actual} (off by {diff})"
+    detail = f"{basis} {expected} frames, output {actual} (off by {diff})"
     return Check("frames", diff <= tolerance, detail)
 
 
@@ -197,9 +238,14 @@ def decode_video(path: Path, *, ffmpeg: str = "ffmpeg") -> DecodeResult:
 def measure_ssim(
     source: Path, output: Path, start: float, length: float, *, ffmpeg: str = "ffmpeg"
 ) -> float:
-    """SSIM of one `length`-second segment of `output` against the same span of `source`."""
+    """SSIM of one `length`-second segment of `output` against the same span of `source`.
+
+    Frames are paired by their real timestamps, which ffmpeg already counts from each file's
+    start. (Shifting each input to start at 0 instead would misalign a constant-rate output
+    against a source whose video starts late: the output's first frame is a fill frame.)
+    """
     seek = ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"]
-    graph = "[0:v:0]setpts=PTS-STARTPTS[o];[1:v:0]setpts=PTS-STARTPTS[s];[o][s]ssim"
+    graph = "[0:v:0][1:v:0]ssim"
     cmd = [
         _find(ffmpeg), "-hide_banner", "-nostdin", "-nostats", "-loglevel", "info",
         *seek, "-i", str(output), *seek, "-i", str(source),
@@ -224,11 +270,14 @@ def verify_output(
     audio: AudioMode = "all",
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
+    cfr_rate: Fraction | None = None,
 ) -> VerifyReport:
     """Decide whether `output` is a faithful, playable version of `source`.
 
     Never raises for a bad output: problems become failed checks in the report. The output
     path may be a `.partial` file; ffprobe/ffmpeg identify the format from its contents.
+    Pass `cfr_rate` when the encode converted to a constant frame rate: the frame check then
+    expects the converted count, exactly as strictly as it compares a source's own count.
     """
     options = options or VerifyOptions()
     checks: list[Check] = []
@@ -253,18 +302,24 @@ def verify_output(
         return report()  # don't spend minutes decoding a file that is already wrong
 
     try:
-        try:
-            expected_frames = source_frame_count(source, ffprobe=ffprobe)
-        except VerifyError:
-            expected_frames = None
+        basis = "source"
+        if cfr_rate is not None:
+            expected_frames: int | None = expected_cfr_frames(source, cfr_rate)
+            basis = f"constant {cfr_rate.numerator}/{cfr_rate.denominator} fps"
+        else:
+            try:
+                expected_frames = source_frame_count(source, ffprobe=ffprobe)
+            except VerifyError:
+                expected_frames = None
 
         decoded = decode_video(output, ffmpeg=ffmpeg)
         if decoded.ok:
             checks.append(Check("decode", True, "decoded without errors"))
         else:
-            shown = " | ".join(decoded.messages[:3])
-            checks.append(Check("decode", False, f"{len(decoded.messages)} message(s): {shown}"))
-        checks.append(check_frames(expected_frames, decoded.frames, options.frame_tolerance))
+            checks.append(Check("decode", False, explain_decode(decoded.messages)))
+        checks.append(
+            check_frames(expected_frames, decoded.frames, options.frame_tolerance, basis=basis)
+        )
         if not all(c.passed for c in checks):
             return report()
 

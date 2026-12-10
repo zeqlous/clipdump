@@ -1,0 +1,155 @@
+"""Tests for clipdump.core.vault. No ffmpeg needed: every vault lives in pytest's tmp_path."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from clipdump.core.scan import VideoFile
+from clipdump.core.vault import (
+    SCHEMA_VERSION,
+    Fingerprint,
+    Vault,
+    VaultError,
+    default_vault_path,
+    fingerprint,
+    path_key,
+)
+
+FP = Fingerprint(path_key="d:\\clips\\game\\a.mp4", size_bytes=1000, mtime_ns=123)
+PROBE = {"format": {"duration": "3.0"}, "streams": [{"codec_type": "video"}]}
+
+
+@pytest.fixture
+def vault_path(tmp_path: Path) -> Path:
+    return default_vault_path(tmp_path / "out")
+
+
+@pytest.fixture
+def vault(vault_path: Path) -> Iterator[Vault]:
+    with Vault.open(vault_path) as v:
+        yield v
+
+
+# --- Opening, versioning ---
+
+
+def test_open_creates_folder_and_schema(vault_path: Path) -> None:
+    assert vault_path == vault_path.parent.parent / ".clipdump" / "vault.db"
+    with Vault.open(vault_path) as v:
+        assert v.schema_version == SCHEMA_VERSION == 1
+        assert not v.readonly
+    assert vault_path.is_file()
+
+
+def test_reopening_keeps_data(vault_path: Path) -> None:
+    with Vault.open(vault_path) as v:
+        v.store_probe(FP, PROBE)
+    with Vault.open(vault_path) as v:
+        assert v.schema_version == SCHEMA_VERSION
+        assert v.cached_probe(FP) == PROBE
+
+
+def test_newer_schema_is_refused(vault_path: Path) -> None:
+    Vault.open(vault_path).close()
+    conn = sqlite3.connect(vault_path)
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    conn.close()
+    with pytest.raises(VaultError, match="newer clipdump"):
+        Vault.open(vault_path)
+    with pytest.raises(VaultError, match="newer clipdump"):
+        Vault.open_readonly(vault_path)
+
+
+def test_garbage_file_is_refused(vault_path: Path) -> None:
+    vault_path.parent.mkdir(parents=True)
+    vault_path.write_bytes(b"definitely not sqlite" * 100)
+    with pytest.raises(VaultError, match="not a usable vault"):
+        Vault.open(vault_path)
+    with pytest.raises(VaultError, match="not a usable vault"):
+        Vault.open_readonly(vault_path)
+
+
+def test_readonly_on_missing_vault_creates_nothing(tmp_path: Path) -> None:
+    path = default_vault_path(tmp_path / "out")
+    assert Vault.open_readonly(path) is None
+    assert not (tmp_path / "out").exists()
+
+
+def test_readonly_reads_but_refuses_writes(vault_path: Path) -> None:
+    with Vault.open(vault_path) as v:
+        v.store_probe(FP, PROBE)
+    before = vault_path.read_bytes()
+    ro = Vault.open_readonly(vault_path)
+    assert ro is not None
+    with ro:
+        assert ro.readonly
+        assert ro.cached_probe(FP) == PROBE
+        with pytest.raises(VaultError, match="read-only"):
+            ro.store_probe(FP, PROBE)
+    assert vault_path.read_bytes() == before
+
+
+def test_readonly_handles_awkward_path_characters(tmp_path: Path) -> None:
+    path = default_vault_path(tmp_path / "out #1 50% Ünï")
+    Vault.open(path).close()
+    ro = Vault.open_readonly(path)
+    assert ro is not None
+    ro.close()
+
+
+# --- Fingerprints ---
+
+
+def test_fingerprint_from_video(tmp_path: Path) -> None:
+    clip = tmp_path / "Game" / "a.mp4"
+    video = VideoFile(clip, tmp_path, size_bytes=10, mtime_ns=99)
+    assert fingerprint(video) == Fingerprint(path_key(clip), 10, 99)
+
+
+def test_path_key_is_absolute_and_case_normalised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert path_key("Game/A.mp4") == path_key(tmp_path / "Game" / "A.mp4")
+    if os.name == "nt":
+        assert path_key(tmp_path / "GAME" / "a.MP4") == path_key(tmp_path / "game" / "A.mp4")
+
+
+# --- Probe cache ---
+
+
+def test_probe_cache_hit_and_miss_on_changed_fingerprint(vault: Vault) -> None:
+    assert vault.cached_probe(FP) is None
+    vault.store_probe(FP, PROBE)
+    assert vault.cached_probe(FP) == PROBE
+
+    resized = Fingerprint(FP.path_key, FP.size_bytes + 1, FP.mtime_ns)
+    touched = Fingerprint(FP.path_key, FP.size_bytes, FP.mtime_ns + 1)
+    assert vault.cached_probe(resized) is None
+    assert vault.cached_probe(touched) is None
+
+
+def test_storing_a_new_version_replaces_the_old_row(vault: Vault, vault_path: Path) -> None:
+    vault.store_probe(FP, PROBE)
+    touched = Fingerprint(FP.path_key, FP.size_bytes, FP.mtime_ns + 1)
+    vault.store_probe(touched, {"format": {}, "streams": []})
+
+    assert vault.cached_probe(FP) is None
+    assert vault.cached_probe(touched) == {"format": {}, "streams": []}
+    conn = sqlite3.connect(vault_path)
+    assert conn.execute("SELECT COUNT(*) FROM probes").fetchone()[0] == 1
+    conn.close()
+
+
+def test_damaged_cache_entry_is_a_miss(vault: Vault, vault_path: Path) -> None:
+    vault.store_probe(FP, PROBE)
+    conn = sqlite3.connect(vault_path)
+    conn.execute("UPDATE probes SET ffprobe_json = '{not json'")
+    conn.commit()
+    conn.close()
+    assert vault.cached_probe(FP) is None

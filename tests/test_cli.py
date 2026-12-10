@@ -763,8 +763,76 @@ def test_any_library_command_purges_expired_originals_and_says_so(
     assert (q_root / "Game" / "clip.mp4").is_file()
     assert "purged" not in plain(still_off).replace("0 purged", "")
 
-    result = invoke("quarantine", "--out", out, "--retention-days", "7")
+    # Setting the period lists what is due but, with no terminal to confirm, deletes nothing.
+    setting = invoke("quarantine", "--out", out, "--retention-days", "7")
+    assert setting.exit_code == 0
+    assert "due now" in plain(setting) and "nothing was purged" in plain(setting)
+    assert (q_root / "Game" / "clip.mp4").is_file()
+
+    result = invoke("quarantine", "--out", out)  # a later command: automatic purge, as designed
     assert result.exit_code == 0
     assert "purged" in plain(result) and "clip.mp4" in plain(result)
     assert not (q_root / "Game" / "clip.mp4").exists()
     assert source.is_file()  # the replacement stays
+
+
+def _expired_replacement(
+    tmp_path: Path, clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path]:
+    """Replace one file and backdate it. Returns (quarantined original, out dir)."""
+    import json
+
+    from clipdump import cli
+
+    _source, out = compressed_tree(tmp_path, clip)
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    runner.invoke(app, ["replace", "--out", str(out)], input="replace\n")
+    manifest = tmp_path / "src" / ".clipdump-quarantine" / "manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["entries"][0]["replaced_at"] = "2020-01-01T00:00:00+00:00"
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    return tmp_path / "src" / ".clipdump-quarantine" / "Game" / "clip.mp4", out
+
+
+def test_setting_retention_purges_only_after_typing_purge(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quarantined, out = _expired_replacement(tmp_path, clip_single_audio, monkeypatch)
+    result = runner.invoke(
+        app, ["quarantine", "--out", str(out), "--retention-days", "7"], input="purge\n",
+        env={"COLUMNS": "200"},
+    )  # fmt: skip
+    text = plain(result)
+    assert result.exit_code == 0, text
+    assert "due now" in text and "Type 'purge'" in text
+    assert not quarantined.exists()
+
+
+@pytest.mark.parametrize("answer", ["", "yes", "PURGE", "replace"])
+def test_setting_retention_wrong_answer_purges_nothing(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    quarantined, out = _expired_replacement(tmp_path, clip_single_audio, monkeypatch)
+    result = runner.invoke(
+        app, ["quarantine", "--out", str(out), "--retention-days", "7"], input=f"{answer}\n",
+        env={"COLUMNS": "200"},
+    )  # fmt: skip
+    text = plain(result)
+    assert result.exit_code == 0, text
+    assert "did not type 'purge'" in text
+    assert "Retention: 7 day(s)" in text  # the setting itself is saved
+    assert quarantined.is_file()
+
+
+def test_setting_retention_with_nothing_due_asks_nothing(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump import cli
+
+    _source, out = compressed_tree(tmp_path, clip_single_audio)
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    runner.invoke(app, ["replace", "--out", str(out)], input="replace\n")
+    result = invoke("quarantine", "--out", out, "--retention-days", "7")
+    assert result.exit_code == 0
+    assert "Type 'purge'" not in plain(result)
+    assert (tmp_path / "src" / ".clipdump-quarantine" / "Game" / "clip.mp4").is_file()

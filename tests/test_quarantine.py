@@ -24,10 +24,12 @@ from clipdump.core.encoder import EncodeOptions
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.quarantine import (
     MANIFEST_NAME,
+    PurgeRefused,
     QuarantineError,
     ReplacePlan,
     ReplaceRefused,
     State,
+    confirm_and_purge,
     confirm_and_replace,
     load_manifest,
     load_retention,
@@ -381,3 +383,47 @@ def test_damaged_manifest_stops_compress_and_replace(lib: Library) -> None:
 
     with pytest.raises(BatchError, match="damaged"):
         run_batch(lib.root, lib.out, OPTIONS)
+
+
+# --- Confirming a purge (after setting a retention period) ------------------------------------
+
+
+def _due(lib: Library) -> q.PurgeReport:
+    lib.replace_all(now=NOW - timedelta(days=10))
+    save_retention(lib.root, 1)
+    preview = purge(lib.root, now=NOW, dry_run=True)
+    assert len(preview.removed) == 2
+    return preview
+
+
+def test_purge_confirmation_refuses_without_a_terminal(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    preview = _due(lib)
+    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=False))
+    asked: list[str] = []
+    monkeypatch.setattr(builtins, "input", lambda prompt="": asked.append(prompt) or "purge")
+    with pytest.raises(PurgeRefused, match="interactive terminal"):
+        confirm_and_purge(lib.root, preview, ask=input, interactive=q.is_interactive(), now=NOW)
+    assert asked == []
+    assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
+
+
+@pytest.mark.parametrize("answer", ["", "y", "Purge", "replace"])
+def test_purge_confirmation_wrong_answer_deletes_nothing(lib: Library, answer: str) -> None:
+    preview = _due(lib)
+    with pytest.raises(PurgeRefused, match="did not type"):
+        confirm_and_purge(lib.root, preview, ask=lambda _p: answer, interactive=True, now=NOW)
+    assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
+    assert {e.state for e in load_manifest(lib.root)} == {State.REPLACED}
+
+
+def test_purge_confirmation_deletes_exactly_what_was_listed(lib: Library) -> None:
+    preview = _due(lib)
+    shown = q.PurgeReport(preview.retention_days, preview.results[:1], True)  # only one listed
+    report = confirm_and_purge(
+        lib.root, shown, ask=lambda _p: " purge\n", interactive=True, now=NOW
+    )
+    assert len(report.removed) == 1
+    remaining = [lib.quarantined(n).exists() for n in ("a.mp4", "b.mp4")]
+    assert sorted(remaining) == [False, True]

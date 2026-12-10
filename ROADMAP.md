@@ -124,8 +124,9 @@ Every design decision is listed, with its reason, in `docs/v0.3-decisions.md`.
    default, purge needs the replacement to still exist, restore puts everything back.
 
 Leftovers and ideas from v0.3:
-- `replace` across drives (output folder on another drive than the library): would need a
-  verified copy into place before the original is quarantined.
+- **Later: cross-drive `replace`** (output folder on another drive than the library): copy the
+  output to `<name>.partial` on the library's drive, verify its hash against the output, then
+  rename it into place after the original is quarantined; delete the output copy last.
 - `compile --max-size` on mismatched clips: export straight from the inputs through one
   filter graph instead of re-encoding twice.
 - Audio mix level: `amix` scales each track down; a smarter mix (or `--audio` choices) later.

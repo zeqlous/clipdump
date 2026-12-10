@@ -220,7 +220,12 @@ clipdump restore --out E:\Compressed D:\Clips\Apex\match.mp4
   kept forever. With `--retention-days N`, any `compress`, `replace`, `restore`, `quarantine`
   or `purge` run deletes originals that have been in quarantine longer than N days, and lists
   each one. An original is only deleted while its replacement still exists unchanged.
-  `--retention-days off` turns it off again. `scan`, `stats` and dry runs never delete.
+  `--retention-days off` turns it off again.
+- **Setting a period never deletes silently.** If the new period makes some originals due at
+  once, `quarantine --retention-days N` lists them and deletes them only if you type `purge`.
+  Without an interactive terminal (or with any other answer) the setting is saved but nothing
+  is deleted, and it tells you that the next command will purge them unless you change the
+  period first. `scan`, `stats` and dry runs never delete.
 - **`restore`** moves each replacement back into the output folder (never over an existing
   file) and the original back to where it was.
 - The quarantine folder holds `manifest.json`, the record of every move. With the files

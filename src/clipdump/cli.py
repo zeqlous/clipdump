@@ -57,10 +57,12 @@ from clipdump.core.presets import DEFAULT_PRESET, PRESETS, Encoder, Preset, get_
 from clipdump.core.probe import MediaInfo
 from clipdump.core.quarantine import (
     MoveResult,
+    PurgeRefused,
     PurgeReport,
     QuarantineError,
     ReplaceRefused,
     State,
+    confirm_and_purge,
     confirm_and_replace,
     is_interactive,
     load_manifest,
@@ -1333,6 +1335,29 @@ def replace_cmd(
         raise typer.Exit(1)
 
 
+def _purge_after_setting(console: Console, root: Path, vault_path: Path) -> None:
+    """After a new retention period is saved: list what it makes due now, and delete it
+    only if the user types `purge` at an interactive terminal."""
+    preview = purge(root, dry_run=True)
+    if not preview.results:
+        return
+    console.print("[bold]With this period, these quarantined originals are due now:[/]")
+    _print_purge(console, preview)
+    if not preview.removed:
+        return
+    try:
+        report = confirm_and_purge(root, preview, ask=input, interactive=_is_interactive())
+    except PurgeRefused as exc:
+        console.print(
+            f"[yellow]The setting was saved, but {escape(str(exc))}.[/] The next clipdump "
+            "command that runs against this library will purge them automatically; to keep "
+            "them, set a longer period or `--retention-days off` first."
+        )
+        return
+    _print_purge(console, report)
+    _log(vault_path, root, "purge", [r for r in report.results if r.ok])
+
+
 def _parse_retention(text: str) -> int | None:
     if text.strip().lower() == "off":
         return None
@@ -1366,7 +1391,11 @@ def quarantine_cmd(
             days = _parse_retention(retention_days)
             save_retention(root, days)
             console.print(f"[bold]Retention set:[/] {_retention_text(days)}")
-        _auto_purge(console, root, default_vault_path(out))
+            # Never the silent auto-purge here: a new period can make files due at once, and
+            # deleting those needs its own confirmation.
+            _purge_after_setting(console, root, default_vault_path(out))
+        else:
+            _auto_purge(console, root, default_vault_path(out))
         entries = load_manifest(root)
         days = load_retention(root)
     except QuarantineError as exc:

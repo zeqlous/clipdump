@@ -40,6 +40,7 @@ from clipdump.core.volume import timestamp_tolerance_ns
 MANIFEST_NAME = "manifest.json"
 SETTINGS_NAME = "settings.json"
 CONFIRM_WORD = "replace"
+PURGE_WORD = "purge"
 _FORMAT_VERSION = 1
 
 
@@ -592,12 +593,19 @@ class PurgeReport:
         return tuple(r for r in self.results if r.ok)
 
 
-def purge(library_root: Path, *, now: datetime | None = None, dry_run: bool = False) -> PurgeReport:
+def purge(
+    library_root: Path,
+    *,
+    now: datetime | None = None,
+    dry_run: bool = False,
+    only: frozenset[str] | None = None,
+) -> PurgeReport:
     """Permanently delete quarantined originals older than the retention period.
 
     Does nothing at all unless the user set a retention period. An original is only deleted
     while its replacement still exists with the size it had when it was put in place, and
-    only from inside the quarantine folder.
+    only from inside the quarantine folder. `only` (entry ids) limits it to those entries:
+    after a confirmation, exactly the files the user was shown.
     """
     root = Path(library_root).resolve()
     q_root = quarantine_root(root)
@@ -612,6 +620,8 @@ def purge(library_root: Path, *, now: datetime | None = None, dry_run: bool = Fa
     results: list[MoveResult] = []
     for index, entry in enumerate(entries):
         if entry.state != State.REPLACED or entry.replaced_time > cutoff:
+            continue
+        if only is not None and entry.id not in only:
             continue
         path, quarantined = Path(entry.original), Path(entry.quarantined)
         if not _is_replacement(entry, Path(entry.replacement)):
@@ -641,6 +651,42 @@ def purge(library_root: Path, *, now: datetime | None = None, dry_run: bool = Fa
         save_manifest(root, entries)
         results.append(MoveResult(path, True, f"deleted {quarantined}", done))
     return PurgeReport(days, tuple(results), dry_run)
+
+
+class PurgeRefused(QuarantineError):
+    """The user did not confirm a purge (or could not be asked). Nothing was deleted."""
+
+
+def purge_prompt(preview: PurgeReport) -> str:
+    return (
+        f"Type {PURGE_WORD!r} to permanently delete these {len(preview.removed)} quarantined "
+        "original(s) now: "
+    )
+
+
+def confirm_and_purge(
+    library_root: Path,
+    preview: PurgeReport,
+    *,
+    ask: Callable[[str], str],
+    interactive: bool,
+    now: datetime | None = None,
+) -> PurgeReport:
+    """Ask, then purge exactly the files `preview` (a dry run) listed as deletable.
+
+    Used when setting a retention period would delete files at once: refuses (PurgeRefused,
+    nothing deleted) unless `interactive` is true and `ask` returns the word `purge`.
+    """
+    if not interactive:
+        raise PurgeRefused("no interactive terminal to confirm, so nothing was purged")
+    try:
+        answer = ask(purge_prompt(preview))
+    except EOFError:
+        answer = ""
+    if answer.strip() != PURGE_WORD:
+        raise PurgeRefused(f"you did not type {PURGE_WORD!r}, so nothing was purged")
+    ids = frozenset(r.entry.id for r in preview.removed if r.entry is not None)
+    return purge(library_root, now=now, only=ids)
 
 
 # --- Logging ----------------------------------------------------------------------------------

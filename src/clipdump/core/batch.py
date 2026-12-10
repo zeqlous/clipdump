@@ -2,10 +2,16 @@
 
 UI-free. Callers observe a run through optional `BatchHooks` callbacks, and get a
 `BatchResult` back. One file failing never stops the batch; Ctrl+C ends it cleanly.
+
+An optional vault (see `vault.py`) caches probes, remembers files whose output came out
+larger, and logs outcomes. It is never asked whether a file is done: that is always the
+final output file existing on disk. Any vault error turns the vault off for the rest of the
+run, which then behaves exactly as it would with no vault.
 """
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,8 +28,17 @@ from clipdump.core.encoder import (
     partial_path,
 )
 from clipdump.core.presets import estimate_output_size, skip_reason
-from clipdump.core.probe import MediaInfo, ProbeError, probe
+from clipdump.core.probe import MediaInfo, ProbeError, parse_probe_output, run_ffprobe
 from clipdump.core.scan import VideoFile, output_path, scan
+from clipdump.core.vault import (
+    Fingerprint,
+    GameSnapshot,
+    Outcome,
+    Vault,
+    VaultError,
+    fingerprint,
+    settings_key,
+)
 from clipdump.core.verify import VerifyOptions, verify_output
 
 
@@ -36,8 +51,14 @@ class Status(StrEnum):
     SKIPPED = "skipped"  # skip-smart: already efficient, left alone
     RESUMED = "resumed"  # a verified output already exists
     LARGER = "larger"  # output was bigger than the source: discarded, original kept
+    LARGER_KNOWN = "larger-known"  # the vault remembers LARGER for this file and settings
     FAILED = "failed"  # see `detail`; the source is untouched
     PLANNED = "planned"  # dry run: would be compressed
+
+
+# Outcomes worth a ledger entry: something was actually attempted. Skips are recomputed
+# cheaply from the (cached) probe, and RESUMED/LARGER_KNOWN did no work.
+_RECORDED = frozenset({Status.COMPRESSED, Status.LARGER, Status.FAILED})
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +66,7 @@ class BatchOptions:
     encode: EncodeOptions
     verify: VerifyOptions = field(default_factory=VerifyOptions)
     dry_run: bool = False
+    retry_larger: bool = False  # ignore the vault's memory of "output was larger"
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,8 +75,10 @@ class FileResult:
     status: Status
     detail: str = ""
     output: Path | None = None
-    output_bytes: int | None = None  # real size when COMPRESSED/RESUMED, an estimate when PLANNED
+    # Real size when COMPRESSED/RESUMED/LARGER, an estimate when PLANNED.
+    output_bytes: int | None = None
     elapsed: float = 0.0
+    ssim_scores: tuple[float, ...] = ()  # when verification got as far as measuring SSIM
 
     @property
     def saved_bytes(self) -> int:
@@ -69,6 +93,7 @@ class BatchResult:
     dry_run: bool
     results: list[FileResult] = field(default_factory=list)
     interrupted: bool = False
+    vault_warning: str | None = None  # set if the vault failed and was turned off mid-run
 
     def count(self, status: Status) -> int:
         return sum(1 for r in self.results if r.status is status)
@@ -103,20 +128,79 @@ def _megabytes(size: int) -> str:
     return f"{size / 1_000_000:.1f} MB"
 
 
+class VaultSession:
+    """A run's guarded link to the vault.
+
+    Every vault call goes through `call`. The first database or disk error records a warning
+    and drops the vault for the rest of the run, so a broken vault can slow a run down (no
+    cache, no memory) but never fail a file or stop the batch.
+    """
+
+    def __init__(self, vault: Vault | None, *, dry_run: bool) -> None:
+        self._vault = vault
+        self._dry_run = dry_run
+        self.warning: str | None = None
+        self.run_id: int | None = None
+
+    @property
+    def active(self) -> bool:
+        return self._vault is not None
+
+    @property
+    def writable(self) -> bool:
+        """Dry runs never write, even when handed a writable vault."""
+        return self._vault is not None and not self._vault.readonly and not self._dry_run
+
+    def call[T](self, action: Callable[[Vault], T]) -> T | None:
+        if self._vault is None:
+            return None
+        try:
+            return action(self._vault)
+        except (sqlite3.Error, VaultError, OSError) as exc:
+            self.warning = f"vault turned off for the rest of this run: {exc}"
+            self._vault = None
+            return None
+
+    def write(self, action: Callable[[Vault], object]) -> None:
+        if self.writable:
+            self.call(action)
+
+
+def _probe(video: VideoFile, fp: Fingerprint, session: VaultSession, ffprobe: str) -> MediaInfo:
+    """Probe through the vault's cache. Raises ProbeError like `probe.probe` does."""
+    cached = session.call(lambda v: v.cached_probe(fp))
+    if cached is not None:
+        try:
+            return parse_probe_output(cached, video.path)
+        except ProbeError:
+            pass  # an unusable cache entry: probe again and overwrite it
+    data = run_ffprobe(video.path, ffprobe=ffprobe)
+    info = parse_probe_output(data, video.path)  # only cache probes that parse
+    session.write(lambda v: v.store_probe(fp, data))
+    return info
+
+
+def _larger_detail(when: str, preset: str, encoder: str) -> str:
+    return f"output was not smaller last time ({when}, {preset}/{encoder}); kept the original"
+
+
 def process_file(
     video: VideoFile,
     out_dir: Path,
     options: BatchOptions,
     hooks: BatchHooks | None = None,
     *,
+    session: VaultSession | None = None,
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
 ) -> FileResult:
     """Handle one file end to end. Ctrl+C propagates (after the partial is removed)."""
     hooks = hooks or BatchHooks()
+    session = session or VaultSession(None, dry_run=options.dry_run)
     final = output_path(video, out_dir)
 
     # A final file only ever appears after verification passed, so existence means "done".
+    # This is a filesystem check on purpose: the vault is never asked whether a file is done.
     if final.is_file():
         return FileResult(
             video,
@@ -126,8 +210,19 @@ def process_file(
             output_bytes=final.stat().st_size,
         )
 
+    # Checked before probing: a remembered "larger" needs no probe and no encode.
+    fp = fingerprint(video)
+    enc = options.encode
+    if not options.retry_larger:
+        key = settings_key(enc.preset, enc.encoder, enc.audio)
+        record = session.call(lambda v: v.larger_before(fp, key))
+        if record is not None:
+            when = record.recorded_at.astimezone().strftime("%Y-%m-%d")
+            detail = _larger_detail(when, record.preset, record.encoder)
+            return FileResult(video, Status.LARGER_KNOWN, detail)
+
     try:
-        info = probe(video.path, ffprobe=ffprobe)
+        info = _probe(video, fp, session, ffprobe)
     except ProbeError as exc:
         return FileResult(video, Status.FAILED, str(exc))
 
@@ -155,7 +250,13 @@ def process_file(
                 f"output {_megabytes(encoded.size_bytes)} is not smaller than "
                 f"source {_megabytes(video.size_bytes)}; kept the original"
             )
-            return FileResult(video, Status.LARGER, detail, elapsed=time.monotonic() - started)
+            return FileResult(
+                video,
+                Status.LARGER,
+                detail,
+                output_bytes=encoded.size_bytes,
+                elapsed=time.monotonic() - started,
+            )
 
         if hooks.on_verify is not None:
             hooks.on_verify(video)
@@ -170,7 +271,13 @@ def process_file(
         if not report.passed:
             discard_partial(partial)
             detail = f"verification failed: {report.summary()}"
-            return FileResult(video, Status.FAILED, detail, elapsed=time.monotonic() - started)
+            return FileResult(
+                video,
+                Status.FAILED,
+                detail,
+                elapsed=time.monotonic() - started,
+                ssim_scores=report.ssim_scores,  # logged: useful when calibrating presets
+            )
 
         commit_output(encoded.partial, final, video.path)
     except EncodeError as exc:
@@ -185,6 +292,54 @@ def process_file(
         output=final,
         output_bytes=final.stat().st_size,
         elapsed=time.monotonic() - started,
+        ssim_scores=report.ssim_scores,
+    )
+
+
+def snapshot_rows(result: BatchResult) -> list[GameSnapshot]:
+    """Per-game storage from a run's results, in the order games first appear.
+
+    Built from what the run saw on disk (RESUMED counts as compressed, with the real size of
+    its output), so a snapshot is correct even if the vault was deleted before the run.
+    """
+    grouped: dict[str, list[FileResult]] = {}
+    for r in result.results:
+        grouped.setdefault(r.video.game, []).append(r)
+
+    rows: list[GameSnapshot] = []
+    for game, items in grouped.items():
+        done = [r for r in items if r.status in (Status.COMPRESSED, Status.RESUMED)]
+        rows.append(
+            GameSnapshot(
+                game=game,
+                files=len(items),
+                source_bytes=sum(r.video.size_bytes for r in items),
+                compressed_files=len(done),
+                compressed_source_bytes=sum(r.video.size_bytes for r in done),
+                output_bytes=sum(r.output_bytes or 0 for r in done),
+                skipped=sum(1 for r in items if r.status is Status.SKIPPED),
+                larger=sum(1 for r in items if r.status in (Status.LARGER, Status.LARGER_KNOWN)),
+                failed=sum(1 for r in items if r.status is Status.FAILED),
+            )
+        )
+    return rows
+
+
+def _outcome(result: FileResult, options: BatchOptions) -> Outcome:
+    enc = options.encode
+    return Outcome(
+        fingerprint=fingerprint(result.video),
+        game=result.video.game,
+        relative=result.video.relative.as_posix(),
+        status=result.status.value,
+        preset=enc.preset.name,
+        encoder=enc.encoder.value,
+        settings_key=settings_key(enc.preset, enc.encoder, enc.audio),
+        detail=result.detail,
+        output_path=str(result.output) if result.output is not None else None,
+        output_bytes=result.output_bytes,
+        ssim_scores=result.ssim_scores,
+        elapsed=result.elapsed,
     )
 
 
@@ -194,6 +349,7 @@ def run_batch(
     options: BatchOptions,
     hooks: BatchHooks | None = None,
     *,
+    vault: Vault | None = None,
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
 ) -> BatchResult:
@@ -201,6 +357,11 @@ def run_batch(
 
     A failure in one file is recorded and the run continues. Ctrl+C stops the run and
     returns what was done so far with `interrupted=True`.
+
+    With a `vault`, probes are cached, outcomes are logged, files that came out larger last
+    time (same file, same settings) are not retried unless `options.retry_larger`, and a
+    complete run over a folder stores a per-game storage snapshot. The caller owns the vault
+    (opens and closes it); a dry run only reads from it.
     """
     hooks = hooks or BatchHooks()
     source = Path(path)
@@ -212,19 +373,62 @@ def run_batch(
 
     files = scan(source, exclude=out)  # never rescan our own results
     result = BatchResult(dry_run=options.dry_run)
+    session = VaultSession(vault, dry_run=options.dry_run)
+    if session.writable:
+        enc = options.encode
+        session.run_id = session.call(
+            lambda v: v.start_run(
+                source_root=scan_root,
+                out_dir=out,
+                preset=enc.preset.name,
+                encoder=enc.encoder.value,
+                audio=enc.audio,
+            )
+        )
+
     try:
         for index, video in enumerate(files, start=1):
             if hooks.on_file is not None:
                 hooks.on_file(index, len(files), video)
             try:
                 file_result = process_file(
-                    video, out, options, hooks, ffmpeg=ffmpeg, ffprobe=ffprobe
+                    video, out, options, hooks, session=session, ffmpeg=ffmpeg, ffprobe=ffprobe
                 )
             except Exception as exc:  # a bug or odd I/O error in one file must not end the run
                 file_result = FileResult(video, Status.FAILED, f"{type(exc).__name__}: {exc}")
             result.results.append(file_result)
+            # Logged only once the file is finished (for COMPRESSED: after the commit).
+            _record(session, file_result, options)
             if hooks.on_result is not None:
                 hooks.on_result(file_result)
     except KeyboardInterrupt:
         result.interrupted = True
+
+    _finish_run(session, result, scan_root, whole_folder=source.is_dir())
+    result.vault_warning = session.warning
     return result
+
+
+def _record(session: VaultSession, result: FileResult, options: BatchOptions) -> None:
+    run_id = session.run_id
+    if run_id is None or result.status not in _RECORDED:
+        return
+    outcome = _outcome(result, options)
+    session.write(lambda v: v.record_outcome(run_id, outcome))
+
+
+def _finish_run(
+    session: VaultSession, result: BatchResult, scan_root: Path, *, whole_folder: bool
+) -> None:
+    """Close the run's log entry, and snapshot storage if the run saw the whole library.
+
+    No snapshot after Ctrl+C or for a single-file run: either would record a misleadingly
+    small "library size".
+    """
+    run_id = session.run_id
+    if run_id is None:
+        return
+    session.write(lambda v: v.finish_run(run_id, interrupted=result.interrupted))
+    if whole_folder and not result.interrupted:
+        rows = snapshot_rows(result)
+        session.write(lambda v: v.add_snapshot(run_id, scan_root, rows))

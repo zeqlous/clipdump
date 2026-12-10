@@ -67,16 +67,19 @@ Files are never deleted or replaced unless the user opts in. When they do:
    any frame-count or VFR failures.
 2. **Fix what calibration exposes:** VFR (`-fps_mode passthrough`), 10-bit preservation
    (`p010`/`main10`), preset values. Only if real clips show the problem.
-3. **`core/vault.py`:** stdlib `sqlite3`, schema versioning and migrations. Stores probe
-   results keyed by path + size + mtime, per-file outcomes (compressed / larger / skipped /
-   failed, with preset, encoder, SSIM), and storage snapshots over time.
-4. **Wire the vault into `batch.py`:** record outcomes, remember "larger" so unshrinkable files
-   are not retried unless the preset changes, cache probes.
-5. **`clipdump stats`:** storage by game and over time (CLI precursor to the visualizer).
+3. **(done) `core/vault.py`:** stdlib `sqlite3`, schema versioned with `PRAGMA user_version`.
+   Probe cache keyed by path + size + mtime_ns (raw ffprobe JSON, so parser fixes apply to
+   cached entries), outcomes (compressed / larger / failed; skips are not logged), and per-game
+   storage snapshots.
+4. **(done) Vault wired into `batch.py`:** a "larger" result is remembered until the file or
+   the *effective* settings change (hash of the real ffmpeg video args + audio mode, so
+   calibration changes retry it) or `--retry-larger`. Resume never consults the vault. A
+   vault error turns the vault off for that run; it never fails a file.
+5. **(done) `clipdump stats`:** storage by game and over time (CLI precursor to the visualizer).
 6. **Docs, version 0.2.0, release tag.**
 
 Vault location (decision): inside the output folder (`<out>/.clipdump/vault.db`) with a
-`--vault` override, since it describes that library. The agent should confirm this in plan mode.
+`--vault` override, since it describes that library. Confirmed.
 
 ## v0.3: single-clip workflows
 

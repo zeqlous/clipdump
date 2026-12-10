@@ -7,7 +7,7 @@ output before keeping it**, and never touches your originals. It is built for bi
 (hundreds of GB, dozens of games) and long clips: video is streamed through FFmpeg, never loaded
 into memory.
 
-> Status: v0.1. Core library and CLI only. A GUI, a clip vault, and a trim editor are planned.
+> Status: v0.2 in progress. Core library and CLI only. A GUI and a trim editor are planned.
 
 ## Requirements
 
@@ -60,12 +60,49 @@ clipdump compress D:\Clips --out E:\Compressed --preset archive --encoder qsv
 | `--keep-audio-tracks` | `all` or `first` | `all` |
 | `--dry-run` | Show the plan and estimated savings; write nothing | off |
 | `--ssim-threshold` | Minimum quality score for an output to be kept | `0.95` |
+| `--vault` | Vault file (see below) | `<out>\.clipdump\vault.db` |
+| `--no-vault` | Run without the vault: no cache, no memory, no log | off |
+| `--retry-larger` | Re-encode files whose output was not smaller last time | off |
 
 `auto` picks the first hardware encoder that passes a real test encode (NVENC, then AMF, then
 QSV) and falls back to the CPU (`libx265`). Asking for a specific encoder that doesn't work on
 your machine is an error, not a silent fallback.
 
 **Exit codes:** `0` success, `1` some files failed, `2` bad arguments or setup, `130` interrupted.
+
+### The vault
+
+`compress` keeps a small SQLite file with its output (`<out>\.clipdump\vault.db`). It:
+
+- **caches probes**, so re-runs don't re-read every file;
+- **remembers files whose output came out larger** than the source, and doesn't retry them
+  unless the file changed (path, size or modified time), the effective settings changed
+  (preset or its values, encoder, audio tracks), or you pass `--retry-larger`;
+- **logs** every compressed, larger and failed file (with SSIM scores when measured), and takes
+  a per-game storage snapshot at the end of each complete run over a folder.
+
+The vault is only a cache and a log. Whether a file is done is always decided by its verified
+output existing on disk, so deleting the vault is safe: the next run re-probes and retries the
+"larger" files once, but the history shown by `stats` is lost. Dry runs read the vault and
+never create or change it.
+
+### Stats
+
+```powershell
+clipdump stats --out E:\Compressed                  # storage by game and over time
+clipdump stats --out E:\Compressed --game valorant  # one game
+clipdump stats --vault E:\Compressed\.clipdump\vault.db --history 0
+```
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--out`, `-o` | Output folder of earlier `compress` runs | |
+| `--vault` | Vault file, instead of `--out` | |
+| `--game`, `-g` | Only this game (case-insensitive) | all |
+| `--history` | Snapshots to list over time; `0` hides the table | `10` |
+
+"Potential saving" is what replacing the compressed originals would free. Originals are kept,
+so that space is not freed yet.
 
 ### Presets
 
@@ -83,7 +120,8 @@ clips, since verification will tell you if a preset is too aggressive.
 - Sources are only ever read. Output goes to a separate folder.
 - Each file is encoded to `name.mp4.partial` and renamed to its final name **only after
   verification passes**. A final file therefore always means "verified".
-- If the output isn't smaller than the source, it is discarded and the original kept.
+- If the output isn't smaller than the source, it is discarded and the original kept (the
+  vault remembers this, so it isn't re-encoded on every run).
 - Ctrl+C stops ffmpeg, deletes the partial file, and prints a summary of what finished.
 - Re-running the same command resumes: files whose verified output already exists are skipped.
 - One failing file never stops the batch; failures are listed at the end.
@@ -100,9 +138,12 @@ Cheap checks run first and stop at the first failure:
 6. SSIM on three 3-second segments (start, middle, end); the **worst** segment must reach the
    threshold.
 
-## Limitations (v0.1)
+## Limitations
 
-- Output files that came out larger than the source are retried on every run.
+- Moving or renaming a source file makes the vault forget it, so it is probed again and a
+  "larger" file is retried once.
+- `stats` shows the folder of the most recent complete run. Compressing a single game folder
+  into the same output makes that folder the one shown until the next full run.
 - Skipped files are not copied to the output folder.
 - Subtitle and data streams are dropped, only the first video stream is kept, and 10-bit
   sources are converted to 8-bit.

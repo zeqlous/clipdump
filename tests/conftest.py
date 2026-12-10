@@ -14,6 +14,9 @@ from pathlib import Path
 
 import pytest
 
+# GUI tests render offscreen: no windows pop up, and CI has no display. Set before Qt loads.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 # 2024-01-15 12:00:00 UTC. Deliberately old, so tests can tell "mtime preserved"
 # apart from "mtime is now".
 FIXTURE_MTIME = 1_705_320_000.0

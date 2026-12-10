@@ -8,6 +8,9 @@ on:
 jobs:
   test:
     runs-on: windows-latest
+    env:
+      # GUI tests (pytest-qt) render offscreen; the runner has no display.
+      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
 

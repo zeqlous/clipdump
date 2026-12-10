@@ -25,14 +25,22 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gui = [
+    "PySide6>=6.7",
+]
 dev = [
     "pytest>=8.0",
+    "pytest-qt>=4.4",
     "ruff>=0.6",
     "pyright>=1.1.380",
+    "PySide6>=6.7",
 ]
 
 [project.scripts]
 clipdump = "clipdump.cli:app"
+
+[project.gui-scripts]
+clipdump-gui = "clipdump.gui.app:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/clipdump"]

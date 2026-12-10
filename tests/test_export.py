@@ -287,7 +287,9 @@ def test_ctrl_c_removes_the_partial_and_the_pass_logs(
 ) -> None:
     seen: list[Path] = []
 
-    def interrupted(cmd: list[str], on_progress: object = None, *, cwd: Path) -> None:
+    def interrupted(
+        cmd: list[str], on_progress: object = None, *, cwd: Path, cancel: object = None
+    ) -> None:
         seen.append(cwd)
         (cwd / "x264-0.log").write_text("log")
         if cmd[-1] != "-":

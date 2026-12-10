@@ -19,6 +19,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import IO, Literal
 
+from clipdump.core.cancel import CancelToken, stop_on_cancel, stop_process
 from clipdump.core.outputs import tag_args
 from clipdump.core.presets import Encoder, Preset, video_args
 from clipdump.core.probe import MediaInfo
@@ -297,23 +298,18 @@ def _drain(stream: IO[str] | None, sink: collections.deque[str]) -> None:
             sink.append(text)
 
 
-def _stop(proc: subprocess.Popen[str]) -> None:
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-
-
 def run_ffmpeg(
-    cmd: list[str], on_progress: ProgressCallback | None = None, *, cwd: Path | None = None
+    cmd: list[str],
+    on_progress: ProgressCallback | None = None,
+    *,
+    cwd: Path | None = None,
+    cancel: CancelToken | None = None,
 ) -> None:
     """Run an ffmpeg command that has `-progress pipe:1`, reporting progress as it goes.
 
     Raises EncodeError if ffmpeg fails. On any exception, including Ctrl+C, ffmpeg is stopped
-    before the exception propagates; cleaning up its output is the caller's job.
+    before the exception propagates; cleaning up its output is the caller's job. Cancelling
+    `cancel` stops ffmpeg and raises `Cancelled` (see `cancel.py`).
     """
     stderr_tail: collections.deque[str] = collections.deque(maxlen=_STDERR_LINES_KEPT)
     parser = ProgressParser()
@@ -331,15 +327,16 @@ def run_ffmpeg(
         drain = threading.Thread(target=_drain, args=(proc.stderr, stderr_tail), daemon=True)
         drain.start()
         try:
-            stdout = proc.stdout
-            assert stdout is not None
-            for line in stdout:
-                progress = parser.feed(line)
-                if progress is not None and on_progress is not None:
-                    on_progress(progress)
-            returncode = proc.wait()
-        except BaseException:  # includes KeyboardInterrupt; always stop ffmpeg, then re-raise
-            _stop(proc)
+            with stop_on_cancel(proc, cancel):
+                stdout = proc.stdout
+                assert stdout is not None
+                for line in stdout:
+                    progress = parser.feed(line)
+                    if progress is not None and on_progress is not None:
+                        on_progress(progress)
+                returncode = proc.wait()
+        except BaseException:  # includes Ctrl+C and Cancelled; always stop ffmpeg, then re-raise
+            stop_process(proc)
             raise
         finally:
             drain.join(timeout=5)
@@ -357,14 +354,16 @@ def encode(
     on_progress: ProgressCallback | None = None,
     ffmpeg: str = "ffmpeg",
     cfr: Fraction | None = None,
+    cancel: CancelToken | None = None,
 ) -> EncodeResult:
     """Encode `source` to `<final>.partial` and return. The caller verifies, then commits.
 
     `cfr` is the constant frame rate to convert to (from `cfr_rate`); verification must be
     told the same rate, since the output then has more frames than the source.
 
-    On any failure, including Ctrl+C, ffmpeg is stopped and the partial file is deleted
-    before the exception propagates. The source is only ever opened for reading.
+    On any failure, including Ctrl+C or a cancelled `cancel` token, ffmpeg is stopped and the
+    partial file is deleted before the exception propagates. The source is only ever opened
+    for reading.
     """
     source, final = Path(source), Path(final)
     exe = shutil.which(ffmpeg)
@@ -383,7 +382,7 @@ def encode(
 
     started = time.monotonic()
     try:
-        run_ffmpeg(cmd, on_progress)
+        run_ffmpeg(cmd, on_progress, cancel=cancel)
         size = partial.stat().st_size
     except BaseException:
         discard_partial(partial)

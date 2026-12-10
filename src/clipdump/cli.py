@@ -73,11 +73,20 @@ from clipdump.core.quarantine import (
     quarantine_root,
     restore,
     save_retention,
+    terminal_confirmation,
 )
 from clipdump.core.scan import ScanError, VideoFile
 from clipdump.core.stats import StatsError, StatsReport, build_report
 from clipdump.core.trim import trim
-from clipdump.core.units import format_time, parse_size, parse_time
+from clipdump.core.units import (
+    format_bitrate,
+    format_duration,
+    format_saving,
+    format_size,
+    format_time,
+    parse_size,
+    parse_time,
+)
 from clipdump.core.vault import GameSnapshot, Vault, VaultError, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
@@ -123,42 +132,6 @@ app = typer.Typer(
 
 
 # --- Formatting helpers (pure) --------------------------------------------------------------
-
-
-def format_size(size: float) -> str:
-    """Human size using 1024 steps, the way Windows Explorer shows it."""
-    value = float(size)
-    units = ("B", "KB", "MB", "GB")
-    for unit in units:
-        if abs(value) < 1024:
-            return f"{value:.0f} B" if unit == "B" else f"{value:.1f} {unit}"
-        value /= 1024
-    return f"{value:.1f} TB"
-
-
-def format_bitrate(bits_per_second: float) -> str:
-    if bits_per_second >= 1_000_000:
-        return f"{bits_per_second / 1_000_000:.1f} Mbps"
-    return f"{bits_per_second / 1000:.0f} kbps"
-
-
-def format_duration(seconds: float | None) -> str:
-    """`1:15` or `1:02:05`; `--:--` when unknown."""
-    if seconds is None:
-        return "--:--"
-    total = max(round(seconds), 0)
-    hours, remainder = divmod(total, 3600)
-    minutes, secs = divmod(remainder, 60)
-    if hours:
-        return f"{hours}:{minutes:02d}:{secs:02d}"
-    return f"{minutes}:{secs:02d}"
-
-
-def format_saving(saved: int, original: int) -> str:
-    """`1.2 GB (61%)`, or `-` when nothing is saved."""
-    if saved <= 0 or original <= 0:
-        return "-"
-    return f"{format_size(saved)} ({saved / original:.0%})"
 
 
 def _file_label(video: VideoFile) -> str:
@@ -1319,7 +1292,9 @@ def replace_cmd(
 
     try:
         results = confirm_and_replace(
-            plan, ask=input, interactive=_is_interactive(), on_result=show
+            plan,
+            confirm=terminal_confirmation(input, interactive=_is_interactive()),
+            on_result=show,
         )
     except ReplaceRefused as exc:
         console.print(f"[yellow]{escape(str(exc))}[/]")
@@ -1346,7 +1321,9 @@ def _purge_after_setting(console: Console, root: Path, vault_path: Path) -> None
     if not preview.removed:
         return
     try:
-        report = confirm_and_purge(root, preview, ask=input, interactive=_is_interactive())
+        report = confirm_and_purge(
+            root, preview, confirm=terminal_confirmation(input, interactive=_is_interactive())
+        )
     except PurgeRefused as exc:
         console.print(
             f"[yellow]The setting was saved, but {escape(str(exc))}.[/] The next clipdump "

@@ -107,6 +107,18 @@ class CompressedOutput:
 
 
 @dataclass(frozen=True, slots=True)
+class LastOutcome:
+    """The newest compress outcome (compressed, larger or failed) logged for a path."""
+
+    fingerprint: Fingerprint  # the file version it was recorded for
+    status: str
+    detail: str
+    preset: str
+    encoder: str
+    recorded_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class LargerRecord:
     """A remembered "output was not smaller than the source" for one file version."""
 
@@ -425,6 +437,28 @@ class Vault:
             encoder=row["encoder"],
             output_bytes=row["output_bytes"],
         )
+
+    def latest_outcomes(self) -> dict[str, LastOutcome]:
+        """The newest compress outcome per path key, whatever the settings. Read-only; for
+        showing history. Quarantine log entries (replaced/restored/purged) are left out."""
+        rows = self._conn.execute(
+            "SELECT o.path_key, o.size_bytes, o.mtime_ns, o.status, o.detail, o.preset,"
+            " o.encoder, o.recorded_at FROM outcomes o JOIN ("
+            "  SELECT path_key, MAX(id) AS id FROM outcomes"
+            "  WHERE status IN ('compressed', 'larger', 'failed') GROUP BY path_key"
+            ") newest ON newest.id = o.id"
+        ).fetchall()
+        return {
+            r["path_key"]: LastOutcome(
+                fingerprint=Fingerprint(r["path_key"], r["size_bytes"], r["mtime_ns"]),
+                status=r["status"],
+                detail=r["detail"],
+                preset=r["preset"],
+                encoder=r["encoder"],
+                recorded_at=datetime.fromisoformat(r["recorded_at"]),
+            )
+            for r in rows
+        }
 
     def compressed_outputs(self) -> list[CompressedOutput]:
         """Every "compressed" outcome that recorded an output path, newest first."""

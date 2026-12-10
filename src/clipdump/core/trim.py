@@ -179,7 +179,8 @@ def trim(
     """Write `start`..`end` of `source` to `final` (a new file), verify it, and commit it.
 
     Raises JobError for bad arguments or a failed output (nothing is kept). On any failure,
-    including Ctrl+C, the partial file is removed. The source is only read.
+    including Ctrl+C or a cancel through `hooks.cancel`, the partial file is removed. The
+    source is only read.
     """
     source, final = Path(source), Path(final)
     hooks = hooks or JobHooks()
@@ -202,7 +203,7 @@ def trim(
     try:
         hooks.stage("re-encoding" if precise is not None else "copying", length)
         try:
-            run_ffmpeg(cmd, hooks.on_progress)
+            run_ffmpeg(cmd, hooks.on_progress, cancel=hooks.cancel)
         except EncodeError as exc:
             raise JobFailed(str(exc)) from None
         hooks.stage("verifying")
@@ -212,6 +213,7 @@ def trim(
             expected_audio=len(info.audio_streams),
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,
+            cancel=hooks.cancel,
         )
         if not report.passed:
             hint = (

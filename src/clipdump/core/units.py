@@ -1,4 +1,5 @@
-"""Parse the times and sizes users type: `1:23.5`, `75`, `10MB`, `9.5 MiB`. Pure functions."""
+"""Parse the times and sizes users type (`1:23.5`, `75`, `10MB`, `9.5 MiB`), and format sizes,
+bitrates and durations for display. Pure functions."""
 
 from __future__ import annotations
 
@@ -74,3 +75,42 @@ def parse_size(text: str) -> int:
     if size <= 0:
         raise ValueError(f"invalid size {text!r}; it must be more than 0 bytes")
     return size
+
+
+# --- Display (shared by the CLI and the GUI) ---
+
+
+def format_size(size: float) -> str:
+    """Human size using 1024 steps, the way Windows Explorer shows it."""
+    value = float(size)
+    units = ("B", "KB", "MB", "GB")
+    for unit in units:
+        if abs(value) < 1024:
+            return f"{value:.0f} B" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} TB"
+
+
+def format_bitrate(bits_per_second: float) -> str:
+    if bits_per_second >= 1_000_000:
+        return f"{bits_per_second / 1_000_000:.1f} Mbps"
+    return f"{bits_per_second / 1000:.0f} kbps"
+
+
+def format_duration(seconds: float | None) -> str:
+    """`1:15` or `1:02:05`; `--:--` when unknown."""
+    if seconds is None:
+        return "--:--"
+    total = max(round(seconds), 0)
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def format_saving(saved: int, original: int) -> str:
+    """`1.2 GB (61%)`, or `-` when nothing is saved."""
+    if saved <= 0 or original <= 0:
+        return "-"
+    return f"{format_size(saved)} ({saved / original:.0%})"

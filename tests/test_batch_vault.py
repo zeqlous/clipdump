@@ -73,6 +73,7 @@ class BloatedEncoder:
         on_progress: object = None,
         ffmpeg: str = "ffmpeg",
         cfr: object = None,
+        cancel: object = None,
     ) -> EncodeResult:
         self.calls += 1
         partial = partial_path(Path(final))
@@ -416,3 +417,33 @@ def test_dry_run_records_no_root(tmp_path: Path, clip_single_audio: Path) -> Non
     out = tmp_path / "out"
     run_batch(src, out, dataclasses.replace(OPTIONS, dry_run=True))
     assert not out.exists()
+
+
+# --- Limiting a run to some games or files (the GUI's selection) ---
+
+
+def test_only_limits_the_run_and_keeps_output_paths(library: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    dry = dataclasses.replace(OPTIONS, dry_run=True)
+    everything = run_batch(library, out, dry)
+    some = run_batch(library, out, dry, only=[library / "Game One", library / "Ünïcode Game"])
+    assert set(statuses(some)) == {
+        "Game One/clip a.mp4",
+        "Game One/clip b.mp4",
+        "Ünïcode Game/клип 剪辑.mp4",
+    }
+    planned = {r.video.path: r.output for r in everything.results}
+    assert all(planned[r.video.path] == r.output for r in some.results)  # same output paths
+
+    one = run_batch(library, out, dry, only=[library / "Game One" / "clip b.mp4"])
+    assert list(statuses(one)) == ["Game One/clip b.mp4"]
+    assert run_batch(library, out, dry, only=[]).results == []
+
+
+def test_a_limited_run_takes_no_snapshot(tmp_path: Path, clip_hevc_low: Path) -> None:
+    src = one_clip_tree(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    with Vault.open(default_vault_path(out)) as vault:
+        run_batch(src, out, OPTIONS, vault=vault, only=[src / "Game"])
+    assert rows(default_vault_path(out), "SELECT COUNT(*) FROM snapshots") == [(0,)]
+    assert rows(default_vault_path(out), "SELECT COUNT(*) FROM runs") == [(1,)]

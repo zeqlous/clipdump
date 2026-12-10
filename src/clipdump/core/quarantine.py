@@ -3,8 +3,10 @@ quarantine folder until the user's retention period (if any) runs out.
 
 This is the only part of clipdump that moves or deletes the user's originals, so it follows
 invariants 7 and 8 exactly:
-- Replacing only happens through `confirm_and_replace`, which refuses without an interactive
-  terminal and unless the user typed the word `replace`, on every run. Nothing skips it.
+- Replacing only happens through `confirm_and_replace`, which asks through the client's
+  confirmation callback on every call and goes ahead only if the user typed the word
+  `replace`. Without a callback it refuses. The CLI's callback (`terminal_confirmation`)
+  refuses without an interactive terminal; the GUI's is a modal dialog. Nothing skips it.
 - Nothing is deleted by replacing: the original *moves* into
   `<library root>/.clipdump-quarantine/<same relative path>`, on the same drive (a move to
   another drive would be a copy plus a delete, so it is refused).
@@ -335,6 +337,76 @@ def is_interactive() -> bool:
     return stdin is not None and stdin.isatty()
 
 
+# --- Confirmation (invariant 7) ---------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmRequest:
+    """What a client shows the user before a replace or purge, and the word they must type."""
+
+    action: str  # "replace" or "purge"
+    word: str  # the exact word the user must type: CONFIRM_WORD or PURGE_WORD
+    files: int
+    total_bytes: int  # size of the originals involved
+    freed_bytes: int  # space freed (for replace: once the quarantined originals are purged)
+    prompt: str  # a one-line prompt, for a terminal
+
+
+# Shows the request to the user and returns what they typed; None if they cancelled.
+# The core, not the client, compares the answer with `request.word`.
+Confirm = Callable[[ConfirmRequest], str | None]
+
+
+def replace_request(plan: ReplacePlan) -> ConfirmRequest:
+    return ConfirmRequest(
+        action="replace",
+        word=CONFIRM_WORD,
+        files=len(plan.candidates),
+        total_bytes=plan.source_bytes,
+        freed_bytes=plan.freed_bytes,
+        prompt=confirmation_prompt(plan),
+    )
+
+
+def purge_request(preview: PurgeReport) -> ConfirmRequest:
+    size = sum(r.entry.original_bytes for r in preview.removed if r.entry is not None)
+    return ConfirmRequest(
+        action="purge",
+        word=PURGE_WORD,
+        files=len(preview.removed),
+        total_bytes=size,
+        freed_bytes=size,
+        prompt=purge_prompt(preview),
+    )
+
+
+def terminal_confirmation(ask: Callable[[str], str], *, interactive: bool) -> Confirm:
+    """The CLI's confirmation: refuses without an interactive terminal (nobody to ask), else
+    asks with `ask` (normally `input`). End of input counts as no answer."""
+
+    def confirm(request: ConfirmRequest) -> str | None:
+        if not interactive:
+            if request.action == "purge":
+                raise PurgeRefused("no interactive terminal to confirm, so nothing was purged")
+            raise ReplaceRefused(
+                "replacing originals needs an interactive terminal to confirm; nothing was changed"
+            )
+        try:
+            return ask(request.prompt)
+        except EOFError:
+            return ""
+
+    return confirm
+
+
+def _confirmed(request: ConfirmRequest, confirm: Confirm | None) -> bool:
+    """Ask through `confirm`; True only if the user typed exactly the request's word."""
+    if confirm is None:
+        return False
+    answer = confirm(request)
+    return answer is not None and answer.strip() == request.word
+
+
 def confirmation_prompt(plan: ReplacePlan) -> str:
     return (
         f"Type {CONFIRM_WORD!r} to move {len(plan.candidates)} original(s) into "
@@ -345,22 +417,16 @@ def confirmation_prompt(plan: ReplacePlan) -> str:
 def confirm_and_replace(
     plan: ReplacePlan,
     *,
-    ask: Callable[[str], str],
-    interactive: bool,
+    confirm: Confirm | None,
     now: datetime | None = None,
     on_result: Callable[[MoveResult], None] | None = None,
 ) -> list[MoveResult]:
     """Ask, then replace. The only way in: refuses (ReplaceRefused, nothing changed) unless
-    `interactive` is true and `ask` returns the word `replace`. Asked on every call."""
-    if not interactive:
-        raise ReplaceRefused(
-            "replacing originals needs an interactive terminal to confirm; nothing was changed"
-        )
-    try:
-        answer = ask(confirmation_prompt(plan))
-    except EOFError:
-        answer = ""
-    if answer.strip() != CONFIRM_WORD:
+    `confirm` returns the word `replace`, and when no `confirm` callback is given at all.
+    Asked on every call."""
+    if confirm is None:
+        raise ReplaceRefused("no way to ask for confirmation was given; nothing was changed")
+    if not _confirmed(replace_request(plan), confirm):
         raise ReplaceRefused(f"you did not type {CONFIRM_WORD!r}; nothing was changed")
     return _replace_all(plan, now or _now(), on_result)
 
@@ -668,22 +734,18 @@ def confirm_and_purge(
     library_root: Path,
     preview: PurgeReport,
     *,
-    ask: Callable[[str], str],
-    interactive: bool,
+    confirm: Confirm | None,
     now: datetime | None = None,
 ) -> PurgeReport:
     """Ask, then purge exactly the files `preview` (a dry run) listed as deletable.
 
     Used when setting a retention period would delete files at once: refuses (PurgeRefused,
-    nothing deleted) unless `interactive` is true and `ask` returns the word `purge`.
+    nothing deleted) unless `confirm` returns the word `purge`, and when no `confirm`
+    callback is given at all.
     """
-    if not interactive:
-        raise PurgeRefused("no interactive terminal to confirm, so nothing was purged")
-    try:
-        answer = ask(purge_prompt(preview))
-    except EOFError:
-        answer = ""
-    if answer.strip() != PURGE_WORD:
+    if confirm is None:
+        raise PurgeRefused("no way to ask for confirmation was given, so nothing was purged")
+    if not _confirmed(purge_request(preview), confirm):
         raise PurgeRefused(f"you did not type {PURGE_WORD!r}, so nothing was purged")
     ids = frozenset(r.entry.id for r in preview.removed if r.entry is not None)
     return purge(library_root, now=now, only=ids)

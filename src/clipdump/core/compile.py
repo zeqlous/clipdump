@@ -237,6 +237,7 @@ def _join(
             duration_tolerance=tolerance,
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,
+            cancel=hooks.cancel,
         )
 
     copy_failure = ""
@@ -245,7 +246,11 @@ def _join(
         list_file.write_text(concat_list([i.path for i in plan.inputs]), encoding="utf-8")
         hooks.stage("joining (lossless copy)", plan.total_duration)
         try:
-            run_ffmpeg(build_copy_command(list_file, out, ffmpeg=ffmpeg), hooks.on_progress)
+            run_ffmpeg(
+                build_copy_command(list_file, out, ffmpeg=ffmpeg),
+                hooks.on_progress,
+                cancel=hooks.cancel,
+            )
             report = check()
             if report.passed:
                 return True, False, "", report
@@ -257,7 +262,9 @@ def _join(
     hooks.stage("re-encoding", plan.total_duration)
     try:
         run_ffmpeg(
-            build_reencode_command(plan.inputs, out, options, ffmpeg=ffmpeg), hooks.on_progress
+            build_reencode_command(plan.inputs, out, options, ffmpeg=ffmpeg),
+            hooks.on_progress,
+            cancel=hooks.cancel,
         )
     except EncodeError as exc:
         raise JobFailed(str(exc)) from None
@@ -284,8 +291,9 @@ def compile_clips(
 
     `options` is the compress preset/encoder for a re-encode. With `max_size`, the joined
     result is written to a temporary file next to `final` and exported under the cap with
-    `codec`, `export_encoder` and `audio`. On any failure, including Ctrl+C, every partial
-    and temporary file is removed. Raises JobError / JobFailed like `trim` and `export`.
+    `codec`, `export_encoder` and `audio`. On any failure, including Ctrl+C or a cancel
+    through `hooks.cancel`, every partial and temporary file is removed.
+    Raises JobError / JobFailed like `trim` and `export`.
     """
     final = Path(final)
     hooks = hooks or JobHooks()

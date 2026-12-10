@@ -76,8 +76,14 @@ runner, so most logic is unit-tested without ffmpeg.
 6. Output is HEVC tagged `hvc1` (MP4/MOV), audio copied, metadata and chapters mapped,
    output mtime set to the source's.
 7. **Originals are only ever replaced or deleted when the user opts in, and is asked, on
-   every run.** There is no config toggle, no default, and no flag (such as `--yes`) that
-   skips the question. A run without an interactive terminal refuses to replace anything.
+   every run.** Replace and the immediate purge on setting a retention period require
+   interactive confirmation on every run: in the CLI, the existing typed prompt (refused
+   without an interactive terminal); in the GUI, a modal dialog showing the file count, total
+   size and space freed, where the user must type `replace` (or `purge`) before the button
+   enables. No setting, checkbox or "don't ask again" may skip it, and there is no flag (such
+   as `--yes`). Both clients go through the core's confirmation callback
+   (`quarantine.confirm_and_replace` / `confirm_and_purge`), which checks the typed word
+   itself and refuses when no callback is given.
 8. Replacement never deletes immediately: the original moves into an app-managed quarantine
    folder first. Auto-purge only happens if the user explicitly set a retention period (days);
    with none set, nothing is ever auto-deleted. Purge runs when a clipdump command runs, and

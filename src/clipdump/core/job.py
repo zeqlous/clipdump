@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from clipdump.core.cancel import CancelToken
 from clipdump.core.encoder import EncodeError, Progress, container_args, partial_path
 from clipdump.core.probe import ProbeError, probe
 from clipdump.core.units import format_time
@@ -34,13 +35,18 @@ class JobFailed(JobError):
 
 @dataclass(slots=True)
 class JobHooks:
-    """Optional callbacks so a UI can show progress. All default to doing nothing."""
+    """Optional callbacks so a UI can show progress, and an optional cancel token so it can
+    stop the job (see `cancel.py`). All default to doing nothing."""
 
     # A new stage begins: (label, seconds of media it will process; 0 if not measurable).
     on_stage: Callable[[str, float], None] | None = None
     on_progress: Callable[[Progress], None] | None = None  # ffmpeg progress snapshots
+    cancel: CancelToken | None = None
 
     def stage(self, label: str, seconds: float = 0.0) -> None:
+        """Announce a stage. Also a checkpoint: raises Cancelled if the job was cancelled."""
+        if self.cancel is not None:
+            self.cancel.raise_if_cancelled()
         if self.on_stage is not None:
             self.on_stage(label, seconds)
 
@@ -76,6 +82,7 @@ def verify_new_file(
     duration_tolerance: float = 0.5,
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
+    cancel: CancelToken | None = None,
 ) -> VerifyReport:
     """The checks every new file must pass: readable, duration within tolerance, the expected
     number of audio tracks, and a full decode without errors. Cheapest first.
@@ -90,7 +97,7 @@ def verify_new_file(
     checks.append(check_audio(expected_audio, len(info.audio_streams)))
     if not all(c.passed for c in checks):
         return VerifyReport(tuple(checks))
-    decoded = decode_video(output, ffmpeg=ffmpeg)
+    decoded = decode_video(output, ffmpeg=ffmpeg, cancel=cancel)
     if decoded.ok:
         checks.append(Check("decode", True, f"decoded {decoded.frames} frames without errors"))
     else:

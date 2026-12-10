@@ -71,6 +71,11 @@ def _test_encode(
     return result.returncode == 0
 
 
+def missing_tools(names: tuple[str, ...] = ("ffmpeg", "ffprobe")) -> list[str]:
+    """The tools clipdump needs that are not on PATH (empty when all are there)."""
+    return [name for name in names if shutil.which(name) is None]
+
+
 @functools.cache
 def detect_encoders(ffmpeg: str = "ffmpeg") -> HardwareReport:
     """Probe this machine once per process; the result is cached."""

@@ -91,7 +91,9 @@ class Library:
 
     def replace_all(self, now: datetime = NOW) -> list[q.MoveResult]:
         return confirm_and_replace(
-            self.plan(), ask=lambda _prompt: "replace", interactive=True, now=now
+            self.plan(),
+            confirm=q.terminal_confirmation(lambda _prompt: "replace", interactive=True),
+            now=now,
         )
 
 
@@ -148,7 +150,9 @@ def test_refuses_without_an_interactive_terminal(
     monkeypatch.setattr(builtins, "input", lambda prompt="": asked.append(prompt) or "replace")
 
     with pytest.raises(ReplaceRefused, match="interactive terminal"):
-        confirm_and_replace(lib.plan(), ask=input, interactive=q.is_interactive())
+        confirm_and_replace(
+            lib.plan(), confirm=q.terminal_confirmation(input, interactive=q.is_interactive())
+        )
     assert asked == []  # not even asked
     assert snapshot(lib.root) == before_lib
     assert snapshot(lib.out) == before_out
@@ -164,7 +168,9 @@ def test_wrong_answer_changes_nothing(
     monkeypatch.setattr(builtins, "input", lambda prompt="": answer)
 
     with pytest.raises(ReplaceRefused, match="did not type"):
-        confirm_and_replace(lib.plan(), ask=input, interactive=q.is_interactive())
+        confirm_and_replace(
+            lib.plan(), confirm=q.terminal_confirmation(input, interactive=q.is_interactive())
+        )
     assert snapshot(lib.root) == before_lib
     assert snapshot(lib.out) == before_out
     assert not quarantine_root(lib.root).exists()
@@ -175,7 +181,7 @@ def test_end_of_input_counts_as_no(lib: Library) -> None:
         raise EOFError
 
     with pytest.raises(ReplaceRefused):
-        confirm_and_replace(lib.plan(), ask=eof, interactive=True)
+        confirm_and_replace(lib.plan(), confirm=q.terminal_confirmation(eof, interactive=True))
     assert lib.source().read_bytes() == lib.originals["a.mp4"]
 
 
@@ -190,7 +196,9 @@ def test_success_quarantines_originals_and_puts_outputs_in_place(
     monkeypatch.setattr(sys, "stdin", FakeStdin(tty=True))
     monkeypatch.setattr(builtins, "input", lambda prompt="": "  replace\n")
 
-    results = confirm_and_replace(lib.plan(), ask=input, interactive=q.is_interactive(), now=NOW)
+    results = confirm_and_replace(
+        lib.plan(), confirm=q.terminal_confirmation(input, interactive=q.is_interactive()), now=NOW
+    )
 
     assert all(r.ok for r in results) and len(results) == 2
     for name in ("a.mp4", "b.mp4"):
@@ -404,7 +412,12 @@ def test_purge_confirmation_refuses_without_a_terminal(
     asked: list[str] = []
     monkeypatch.setattr(builtins, "input", lambda prompt="": asked.append(prompt) or "purge")
     with pytest.raises(PurgeRefused, match="interactive terminal"):
-        confirm_and_purge(lib.root, preview, ask=input, interactive=q.is_interactive(), now=NOW)
+        confirm_and_purge(
+            lib.root,
+            preview,
+            confirm=q.terminal_confirmation(input, interactive=q.is_interactive()),
+            now=NOW,
+        )
     assert asked == []
     assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
 
@@ -413,7 +426,12 @@ def test_purge_confirmation_refuses_without_a_terminal(
 def test_purge_confirmation_wrong_answer_deletes_nothing(lib: Library, answer: str) -> None:
     preview = _due(lib)
     with pytest.raises(PurgeRefused, match="did not type"):
-        confirm_and_purge(lib.root, preview, ask=lambda _p: answer, interactive=True, now=NOW)
+        confirm_and_purge(
+            lib.root,
+            preview,
+            confirm=q.terminal_confirmation(lambda _p: answer, interactive=True),
+            now=NOW,
+        )
     assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
     assert {e.state for e in load_manifest(lib.root)} == {State.REPLACED}
 
@@ -422,8 +440,77 @@ def test_purge_confirmation_deletes_exactly_what_was_listed(lib: Library) -> Non
     preview = _due(lib)
     shown = q.PurgeReport(preview.retention_days, preview.results[:1], True)  # only one listed
     report = confirm_and_purge(
-        lib.root, shown, ask=lambda _p: " purge\n", interactive=True, now=NOW
+        lib.root,
+        shown,
+        confirm=q.terminal_confirmation(lambda _p: " purge\n", interactive=True),
+        now=NOW,
     )
     assert len(report.removed) == 1
     remaining = [lib.quarantined(n).exists() for n in ("a.mp4", "b.mp4")]
     assert sorted(remaining) == [False, True]
+
+
+# --- The confirmation callback (invariant 7, shared by the CLI and the GUI) --------------------
+
+
+def test_replace_refuses_without_a_confirmation_callback(lib: Library) -> None:
+    before_lib, before_out = snapshot(lib.root), snapshot(lib.out)
+    with pytest.raises(ReplaceRefused, match="no way to ask"):
+        confirm_and_replace(lib.plan(), confirm=None)
+    assert snapshot(lib.root) == before_lib
+    assert snapshot(lib.out) == before_out
+    assert not quarantine_root(lib.root).exists()
+
+
+def test_purge_refuses_without_a_confirmation_callback(lib: Library) -> None:
+    preview = _due(lib)
+    with pytest.raises(PurgeRefused, match="no way to ask"):
+        confirm_and_purge(lib.root, preview, confirm=None, now=NOW)
+    assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
+
+
+def test_the_callback_is_shown_counts_and_sizes_and_must_return_the_word(lib: Library) -> None:
+    plan = lib.plan()
+    requests: list[q.ConfirmRequest] = []
+
+    def dialog(request: q.ConfirmRequest) -> str | None:
+        requests.append(request)
+        return None  # the user pressed Cancel
+
+    with pytest.raises(ReplaceRefused, match="did not type"):
+        confirm_and_replace(plan, confirm=dialog)
+    (request,) = requests
+    assert (request.action, request.word, request.files) == ("replace", "replace", 2)
+    assert request.total_bytes == plan.source_bytes
+    assert request.freed_bytes == plan.freed_bytes
+    assert lib.source().read_bytes() == lib.originals["a.mp4"]
+
+    # Asked again on the next call: no answer is remembered.
+    with pytest.raises(ReplaceRefused):
+        confirm_and_replace(plan, confirm=dialog)
+    assert len(requests) == 2
+
+
+def test_the_core_not_the_client_checks_the_word(lib: Library) -> None:
+    """A client that 'confirms' with anything but the exact word gets nowhere."""
+    with pytest.raises(ReplaceRefused):
+        confirm_and_replace(lib.plan(), confirm=lambda _request: "yes")
+    results = confirm_and_replace(lib.plan(), confirm=lambda request: request.word, now=NOW)
+    assert len(results) == 2 and all(r.ok for r in results)
+
+
+def test_purge_request_counts_the_files_and_space(lib: Library) -> None:
+    preview = _due(lib)
+    seen: list[q.ConfirmRequest] = []
+
+    def dialog(request: q.ConfirmRequest) -> str | None:
+        seen.append(request)
+        return None
+
+    with pytest.raises(PurgeRefused):
+        confirm_and_purge(lib.root, preview, confirm=dialog, now=NOW)
+    (request,) = seen
+    assert (request.action, request.word, request.files) == ("purge", "purge", 2)
+    expected = sum(r.entry.original_bytes for r in preview.removed if r.entry is not None)
+    assert request.total_bytes == request.freed_bytes == expected
+    assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()

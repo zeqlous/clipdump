@@ -138,6 +138,7 @@ def test_output_larger_than_source_is_discarded(
         on_progress: object = None,
         ffmpeg: str = "ffmpeg",
         cfr: Fraction | None = None,
+        cancel: object = None,
     ) -> EncodeResult:
         partial = partial_path(Path(final))
         partial.parent.mkdir(parents=True, exist_ok=True)

@@ -28,6 +28,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Literal
 
+from clipdump.core.cancel import CancelToken
 from clipdump.core.encoder import (
     EncodeError,
     container_args,
@@ -320,7 +321,13 @@ def _test_pix_fmt(encoder: Encoder) -> str:
     return "nv12" if encoder is Encoder.QSV else "yuv420p"
 
 
-def _measure(info: MediaInfo, output: Path, plan: ExportPlan, ffmpeg: str) -> tuple[float, ...]:
+def _measure(
+    info: MediaInfo,
+    output: Path,
+    plan: ExportPlan,
+    ffmpeg: str,
+    cancel: CancelToken | None = None,
+) -> tuple[float, ...]:
     """SSIM against the source on 3 segments; reported, never judged. Empty on failure.
 
     The source goes through the export's own frame-rate and size filters first, so each
@@ -339,6 +346,7 @@ def _measure(info: MediaInfo, output: Path, plan: ExportPlan, ffmpeg: str) -> tu
                     ffmpeg=ffmpeg,
                     source_start=plan.start + seg_start,
                     source_filter=source_filter,
+                    cancel=cancel,
                 )
             )
     except VerifyError:
@@ -366,7 +374,8 @@ def export(
 
     Raises JobError for bad arguments or an impossible cap (nothing written), JobFailed for
     a failed encode, verification, or a cap still missed after the retries (nothing kept).
-    On any failure, including Ctrl+C, the partial and the pass logs are removed.
+    On any failure, including Ctrl+C or a cancel through `hooks.cancel`, the partial and the
+    pass logs are removed.
     `command` is the name written into the output's clipdump tag.
     """
     source, final = Path(source), Path(final)
@@ -403,7 +412,7 @@ def export(
                 label = f"pass {number}/{len(commands)}" if len(commands) > 1 else "encoding"
                 hooks.stage(f"{label}{retry}", plan.duration)
                 try:
-                    run_ffmpeg(cmd, hooks.on_progress, cwd=logs)
+                    run_ffmpeg(cmd, hooks.on_progress, cwd=logs, cancel=hooks.cancel)
                 except EncodeError as exc:
                     raise JobFailed(str(exc)) from None
             size = partial.stat().st_size
@@ -424,13 +433,14 @@ def export(
             expected_audio=1 if info.audio_streams else 0,
             ffmpeg=exe,
             ffprobe=ffprobe,
+            cancel=hooks.cancel,
         )
         size_check = Check("size", size <= cap_bytes, f"{size:,} of {cap_bytes:,} bytes")
         report = VerifyReport((*report.checks, size_check))
         if not report.passed:
             raise JobFailed(f"verification failed: {report.summary()}")
         hooks.stage("measuring SSIM")
-        scores = _measure(info, partial, plan, exe)
+        scores = _measure(info, partial, plan, exe, hooks.cancel)
         try:
             commit_new(partial, final)
         except OutputExistsError as exc:

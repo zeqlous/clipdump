@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 
 from clipdump.core.vault import GameSnapshot, Snapshot, Vault
 
@@ -80,16 +79,11 @@ def build_report(
 ) -> StatsReport | None:
     """Stats for the library of the most recent snapshot. None if there are no snapshots.
 
-    If that run covered only a subfolder of a library that also has snapshots, the outermost
-    such library is reported, so one game's run is not shown as the whole collection.
-
     Raises StatsError if `game` is not in the latest snapshot.
     """
-    roots = vault.source_roots()  # most recent first
-    if not roots:
+    root = vault.latest_source_root()
+    if root is None:
         return None
-    containing = [r for r in roots if Path(roots[0]).is_relative_to(r)]  # includes itself
-    root = min(containing, key=lambda r: len(Path(r).parts))
     # One extra snapshot so the oldest listed row still gets a "change since" figure.
     snapshots = vault.snapshots(root, limit=max(history_limit, 1) + 1)
     latest = snapshots[0]
@@ -99,7 +93,7 @@ def build_report(
         raise StatsError(f"no game named {game!r} in the latest snapshot (games: {known})")
     return StatsReport(
         source_root=root,
-        other_roots=tuple(r for r in roots if r != root),
+        other_roots=tuple(r for r in vault.source_roots() if r != root),
         taken_at=latest.taken_at,
         games=tuple(games),
         totals=total(games),

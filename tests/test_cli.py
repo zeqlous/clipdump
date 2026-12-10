@@ -292,13 +292,13 @@ def test_no_vault_and_custom_vault(tmp_path: Path, clip_hevc_low: Path) -> None:
     result = invoke("compress", src, "--out", out, "--no-vault", *FAST)
     assert result.exit_code == 0, result.output
     assert "Vault: off" in plain(result)
-    assert not (out / ".clipdump").exists()
+    assert not (out / ".clipdump" / "vault.db").exists()
 
     custom = tmp_path / "elsewhere" / "my.db"
     result = invoke("compress", src, "--out", out, "--vault", custom, *FAST)
     assert result.exit_code == 0, result.output
     assert custom.is_file()
-    assert not (out / ".clipdump").exists()
+    assert not (out / ".clipdump" / "vault.db").exists()
 
     both = invoke("compress", src, "--out", out, "--vault", custom, "--no-vault", *FAST)
     assert both.exit_code == 2

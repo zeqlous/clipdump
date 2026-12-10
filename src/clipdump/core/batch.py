@@ -27,6 +27,12 @@ from clipdump.core.encoder import (
     encode,
     partial_path,
 )
+from clipdump.core.library import (
+    LibraryError,
+    LibraryRoot,
+    resolve_library_root,
+    write_marker,
+)
 from clipdump.core.presets import estimate_output_size, skip_reason
 from clipdump.core.probe import MediaInfo, ProbeError, parse_probe_output, run_ffprobe
 from clipdump.core.scan import VideoFile, output_path, scan
@@ -343,17 +349,18 @@ def _outcome(result: FileResult, options: BatchOptions) -> Outcome:
     )
 
 
-def check_paths(path: Path | str, out_dir: Path | str) -> Path:
-    """Reject an output folder that is the source folder; return the scan root.
+def check_paths(
+    path: Path | str, out_dir: Path | str, library_root: Path | str | None = None
+) -> LibraryRoot:
+    """Validate the source/output/library-root combination and return the library root.
 
     Public so a caller can check *before* creating anything under `out_dir` (such as the
     vault), which would otherwise land inside the source tree.
     """
-    source = Path(path)
-    scan_root = source if source.is_dir() else source.parent
-    if Path(out_dir).resolve() == scan_root.resolve():
-        raise BatchError("the output directory must be different from the source directory")
-    return scan_root
+    try:
+        return resolve_library_root(path, out_dir, library_root)
+    except LibraryError as exc:
+        raise BatchError(str(exc)) from exc
 
 
 def run_batch(
@@ -363,6 +370,7 @@ def run_batch(
     hooks: BatchHooks | None = None,
     *,
     vault: Vault | None = None,
+    library_root: Path | str | None = None,
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
 ) -> BatchResult:
@@ -370,6 +378,9 @@ def run_batch(
 
     A failure in one file is recorded and the run continues. Ctrl+C stops the run and
     returns what was done so far with `interrupted=True`.
+
+    Output paths are relative to the library root (see `library.py`), which a real run
+    records under `out_dir`. `library_root` overrides it.
 
     With a `vault`, probes are cached, outcomes are logged, files that came out larger last
     time (same file, same settings) are not retried unless `options.retry_larger`, and a
@@ -379,16 +390,22 @@ def run_batch(
     hooks = hooks or BatchHooks()
     source = Path(path)
     out = Path(out_dir)
-    scan_root = check_paths(source, out)
+    library = check_paths(source, out, library_root)
+    root = library.path
 
-    files = scan(source, exclude=out)  # never rescan our own results
+    files = scan(source, exclude=out, root=root)  # never rescan our own results
+    if library.needs_write and files and not options.dry_run:
+        try:
+            write_marker(out, root)
+        except OSError as exc:
+            raise BatchError(f"could not record the library root under {out}: {exc}") from exc
     result = BatchResult(dry_run=options.dry_run)
     session = VaultSession(vault, dry_run=options.dry_run)
     if session.writable:
         enc = options.encode
         session.run_id = session.call(
             lambda v: v.start_run(
-                source_root=scan_root,
+                source_root=root,
                 out_dir=out,
                 preset=enc.preset.name,
                 encoder=enc.encoder.value,
@@ -414,7 +431,8 @@ def run_batch(
     except KeyboardInterrupt:
         result.interrupted = True
 
-    _finish_run(session, result, scan_root, whole_folder=source.is_dir())
+    whole_library = source.is_dir() and source.resolve() == root
+    _finish_run(session, result, root, whole_library=whole_library)
     result.vault_warning = session.warning
     return result
 
@@ -428,17 +446,17 @@ def _record(session: VaultSession, result: FileResult, options: BatchOptions) ->
 
 
 def _finish_run(
-    session: VaultSession, result: BatchResult, scan_root: Path, *, whole_folder: bool
+    session: VaultSession, result: BatchResult, root: Path, *, whole_library: bool
 ) -> None:
     """Close the run's log entry, and snapshot storage if the run saw the whole library.
 
-    No snapshot after Ctrl+C or for a single-file run: either would record a misleadingly
-    small "library size".
+    No snapshot after Ctrl+C, or for a run on one file or a subfolder: each would record a
+    misleadingly small "library size".
     """
     run_id = session.run_id
     if run_id is None:
         return
     session.write(lambda v: v.finish_run(run_id, interrupted=result.interrupted))
-    if whole_folder and not result.interrupted:
+    if whole_library and not result.interrupted:
         rows = snapshot_rows(result)
-        session.write(lambda v: v.add_snapshot(run_id, scan_root, rows))
+        session.write(lambda v: v.add_snapshot(run_id, root, rows))

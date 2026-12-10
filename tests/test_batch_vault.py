@@ -16,6 +16,7 @@ import pytest
 
 from clipdump.core import batch
 from clipdump.core.batch import (
+    BatchError,
     BatchHooks,
     BatchOptions,
     BatchResult,
@@ -27,6 +28,7 @@ from clipdump.core.batch import (
 from clipdump.core.encoder import EncodeOptions, EncodeResult, Progress, partial_path
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.scan import VideoFile
+from clipdump.core.stats import build_report
 from clipdump.core.vault import GameSnapshot, Vault, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
@@ -338,7 +340,6 @@ def test_another_roots_output_does_not_count_as_done(
     assert only.status is not Status.RESUMED
 
 
-@pytest.mark.xfail(strict=True, reason="a subfolder run writes outputs one level too high")
 def test_subfolder_run_recognises_the_library_runs_outputs(
     tmp_path: Path, clip_single_audio: Path
 ) -> None:
@@ -346,3 +347,67 @@ def test_subfolder_run_recognises_the_library_runs_outputs(
     run_batch(src, tmp_path / "out", OPTIONS)
     (only,) = run_batch(src / "Game", tmp_path / "out", OPTIONS).results
     assert only.status is Status.RESUMED
+
+
+def two_game_tree(tmp_path: Path, clip: Path) -> Path:
+    """The same relative name in two game folders."""
+    src = tmp_path / "src"
+    for game in ("Game One", "Game Two"):
+        (src / game).mkdir(parents=True)
+        shutil.copy2(clip, src / game / "clip.mp4")
+    return src
+
+
+def test_same_name_in_two_game_folders(tmp_path: Path, clip_single_audio: Path) -> None:
+    src = two_game_tree(tmp_path, clip_single_audio)
+    out = tmp_path / "out"
+    assert run_batch(src, out, OPTIONS).count(Status.COMPRESSED) == 2
+    assert (out / "Game One" / "clip.mp4").is_file()
+    assert (out / "Game Two" / "clip.mp4").is_file()
+    assert run_batch(src, out, OPTIONS).count(Status.RESUMED) == 2
+
+    (only,) = run_batch(src / "Game Two", out, OPTIONS).results
+    assert only.status is Status.RESUMED
+    assert only.video.game == "Game Two"
+    assert only.output == (out / "Game Two" / "clip.mp4").resolve()
+    assert not (out / "clip.mp4").exists()
+
+
+def test_fresh_out_subfolder_then_full_scan(tmp_path: Path, clip_single_audio: Path) -> None:
+    src = two_game_tree(tmp_path, clip_single_audio)
+    out = tmp_path / "out"
+    run_batch(src / "Game One", out, OPTIONS)  # records Game One as the root
+    with pytest.raises(BatchError, match="outside this output folder's library root"):
+        run_batch(src, out, OPTIONS)
+
+    fixed = run_batch(src, out, OPTIONS, library_root=src)
+    assert fixed.count(Status.COMPRESSED) == 2
+    assert run_batch(src, out, OPTIONS).count(Status.RESUMED) == 2  # the new root stuck
+
+
+def test_library_root_on_the_first_subfolder_run(tmp_path: Path, clip_single_audio: Path) -> None:
+    src = two_game_tree(tmp_path, clip_single_audio)
+    out = tmp_path / "out"
+    run_batch(src / "Game One", out, OPTIONS, library_root=src)
+    assert (out / "Game One" / "clip.mp4").is_file()
+    result = run_batch(src, out, OPTIONS)
+    assert [r.status for r in result.results] == [Status.RESUMED, Status.COMPRESSED]
+
+
+def test_only_whole_library_runs_take_a_snapshot(tmp_path: Path, clip_hevc_low: Path) -> None:
+    src = two_game_tree(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    with Vault.open(default_vault_path(out)) as vault:
+        run_batch(src, out, OPTIONS, vault=vault)
+        run_batch(src / "Game One", out, OPTIONS, vault=vault)
+        report = build_report(vault)
+        assert len(vault.snapshots(str(src.resolve()))) == 1
+    assert report is not None
+    assert [g.game for g in report.games] == ["Game One", "Game Two"]
+
+
+def test_dry_run_records_no_root(tmp_path: Path, clip_single_audio: Path) -> None:
+    src = two_game_tree(tmp_path, clip_single_audio)
+    out = tmp_path / "out"
+    run_batch(src, out, dataclasses.replace(OPTIONS, dry_run=True))
+    assert not out.exists()

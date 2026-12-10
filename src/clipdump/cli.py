@@ -753,7 +753,7 @@ def stats_cmd(
     if report.other_roots:
         console.print(
             f"[dim]This vault also has snapshots for {len(report.other_roots)} other "
-            "folder(s), not shown here.[/]"
+            "folder(s); showing the most recent one.[/]"
         )
     console.print(_stats_game_table(report))
     if history_rows:

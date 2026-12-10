@@ -43,24 +43,32 @@ class VideoFile:
         return self.root.name or str(self.root)
 
 
-def scan(path: Path | str, *, exclude: Path | str | None = None) -> list[VideoFile]:
+def scan(
+    path: Path | str, *, exclude: Path | str | None = None, root: Path | str | None = None
+) -> list[VideoFile]:
     """Find every video under `path` (or the single file `path`), sorted for stable output.
 
     `exclude` prunes a directory from the walk. `compress` passes its output folder so a
     run never rescans its own results when --out sits inside the source tree.
+
+    `root` is the folder `relative` (and so game names and output paths) is measured from; it
+    must contain `path`. It defaults to the scanned folder. Both are resolved when it is given.
     """
-    root = Path(path)
-    if root.is_file():
-        if root.suffix.lower() not in VIDEO_EXTENSIONS:
-            raise ScanError(f"{root}: not a recognised video file")
-        stat = root.stat()
-        return [VideoFile(root, root.parent, stat.st_size, stat.st_mtime_ns)]
-    if not root.is_dir():
-        raise ScanError(f"{root}: not found")
+    target = Path(path)
+    base = None
+    if root is not None:
+        target, base = target.resolve(), Path(root).resolve()
+    if target.is_file():
+        if target.suffix.lower() not in VIDEO_EXTENSIONS:
+            raise ScanError(f"{target}: not a recognised video file")
+        stat = target.stat()
+        return [VideoFile(target, base or target.parent, stat.st_size, stat.st_mtime_ns)]
+    if not target.is_dir():
+        raise ScanError(f"{target}: not found")
 
     excluded = Path(exclude).resolve() if exclude is not None else None
     found: list[VideoFile] = []
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(target):
         dirnames[:] = [
             d
             for d in dirnames
@@ -75,7 +83,7 @@ def scan(path: Path | str, *, exclude: Path | str | None = None) -> list[VideoFi
                 stat = file.stat()
             except OSError:
                 continue  # vanished or unreadable; one bad entry shouldn't abort the scan
-            found.append(VideoFile(file, root, stat.st_size, stat.st_mtime_ns))
+            found.append(VideoFile(file, base or target, stat.st_size, stat.st_mtime_ns))
 
     found.sort(key=lambda v: tuple(part.lower() for part in v.relative.parts))
     return found

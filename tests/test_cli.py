@@ -603,3 +603,37 @@ def test_export_ctrl_c_exits_130_and_cleans_up(
     assert result.exit_code == 130
     assert not out.exists()
     assert not partial_path(out).exists()
+
+
+# --- compile --------------------------------------------------------------------------------
+
+
+def test_compile_joins_matching_clips(clip_single_audio: Path, tmp_path: Path) -> None:
+    out = tmp_path / "joined.mp4"
+    result = invoke(
+        "compile", clip_single_audio, clip_single_audio, "--out", out, "--encoder", "cpu"
+    )
+    assert result.exit_code == 0, result.output
+    assert "lossless" in plain(result)
+    assert out.is_file()
+
+
+def test_compile_with_max_size(
+    clip_single_audio: Path, clip_two_audio: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "share.mp4"
+    result = invoke(
+        "compile", clip_single_audio, clip_two_audio, "--out", out,
+        "--encoder", "cpu", "--preset", "archive", "--max-size", "300KB",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    text = plain(result)
+    assert "re-encoded to match the first" in text
+    assert "of the 300,000-byte cap" in text
+    assert out.stat().st_size <= 300_000
+
+
+def test_compile_needs_two_clips(clip_single_audio: Path, tmp_path: Path) -> None:
+    result = invoke("compile", clip_single_audio, "--out", tmp_path / "j.mp4")
+    assert result.exit_code == 2
+    assert "at least two" in plain(result)

@@ -46,6 +46,7 @@ from clipdump.core.batch import (
     check_paths,
     run_batch,
 )
+from clipdump.core.compile import CompileResult, compile_clips, plan_compile
 from clipdump.core.encoder import AudioMode, EncodeOptions
 from clipdump.core.encoder import Progress as EncodeProgress
 from clipdump.core.export import Codec, ExportPlan, ExportResult, detect_export_encoders, export
@@ -1071,3 +1072,105 @@ def export_cmd(
         ),
     )
     _print_export_result(console, result)
+
+
+def _print_compile_result(console: Console, result: CompileResult) -> None:
+    if result.copied:
+        how = "joined losslessly (stream copy)"
+    elif result.fell_back:
+        how = "re-encoded (the lossless join failed verification)"
+    else:
+        how = "re-encoded"
+    if result.fell_back:
+        console.print(f"[yellow]Lossless join failed:[/] {escape(result.copy_failure)}")
+    if result.export is not None:
+        _print_export_result(console, result.export)
+        console.print(f"Clips were {how} first, then exported under the cap.")
+        return
+    console.print(
+        f"[green]done[/] {escape(str(result.output))}: {how}, "
+        f"{format_duration(result.duration)}, {format_size(result.size_bytes)}"
+    )
+
+
+@app.command("compile")
+def compile_cmd(
+    files: Annotated[
+        list[Path],
+        typer.Argument(exists=True, dir_okay=False, help="Two or more clips, in order."),
+    ],
+    out: Annotated[
+        Path,
+        typer.Option("--out", "-o", dir_okay=False, help="New file to write (never overwritten)."),
+    ],
+    max_size: Annotated[
+        str | None,
+        typer.Option("--max-size", help="Export the result under this size, e.g. 10MB."),
+    ] = None,
+    preset: Annotated[
+        str,
+        typer.Option("--preset", "-p", help=f"{PRESET_HELP} Used when the clips are re-encoded."),
+    ] = DEFAULT_PRESET,
+    encoder: Annotated[
+        EncoderChoice | None,
+        typer.Option(
+            "--encoder",
+            "-e",
+            case_sensitive=False,
+            help="Video encoder for every encode. Default: auto to re-encode clips, "
+            "cpu for the --max-size export.",
+            show_default=False,
+        ),
+    ] = None,
+    codec: Annotated[
+        CodecChoice,
+        typer.Option("--codec", case_sensitive=False, help="With --max-size: h264 or hevc."),
+    ] = CodecChoice.H264,
+    audio: Annotated[
+        MixChoice,
+        typer.Option(
+            "--audio", case_sensitive=False, help="With --max-size: mix all tracks, or first."
+        ),
+    ] = MixChoice.MIX,
+) -> None:
+    """Join clips, in order, into one new file. Lossless when they match; inputs never change."""
+    console = Console()
+    cap = _parse_size_option(max_size) if max_size is not None else None
+    preset_obj = _load_preset(preset)
+    try:
+        plan = plan_compile(files)
+    except JobError as exc:
+        _fail(str(exc))
+    if plan.can_copy:
+        console.print(f"[bold]Join:[/] {len(files)} matching clips, lossless (stream copy)")
+    else:
+        console.print(f"[bold]Join:[/] {len(files)} clips, re-encoded to match the first:")
+        for reason in plan.mismatches:
+            console.print(f"  [dim]{escape(reason)}[/]")
+    # Resolved up front even for a lossless join: if that join fails verification, the
+    # clips are re-encoded, and the encoder check cannot run under the progress bar.
+    chosen = _choose_encoder(console, encoder or EncoderChoice.AUTO)
+    options = EncodeOptions(preset_obj, chosen)
+    codec_obj = Codec(codec.value)
+    export_encoder = Encoder.CPU
+    if cap is not None:
+        export_encoder = _choose_export_encoder(console, encoder or EncoderChoice.CPU, codec_obj)
+        console.print(
+            f"[bold]Then export:[/] {codec_obj.value} via {export_encoder.value}, "
+            f"cap {cap:,} bytes, audio {audio.value}"
+        )
+    mix = "first" if audio is MixChoice.FIRST else "mix"
+    result = _run_job(
+        console,
+        lambda hooks: compile_clips(
+            plan,
+            out,
+            options,
+            max_size=cap,
+            codec=codec_obj,
+            export_encoder=export_encoder,
+            audio=mix,
+            hooks=hooks,
+        ),
+    )
+    _print_compile_result(console, result)

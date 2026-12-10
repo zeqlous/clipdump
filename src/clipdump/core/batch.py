@@ -3,6 +3,9 @@
 UI-free. Callers observe a run through optional `BatchHooks` callbacks, and get a
 `BatchResult` back. One file failing never stops the batch; Ctrl+C ends it cleanly.
 
+An existing output counts as done only if its mtime matches the source's and so does its
+duration. Any other existing file is a conflict, which is reported and left untouched.
+
 An optional vault (see `vault.py`) caches probes, remembers files whose output came out
 larger, and logs outcomes. It is never asked whether a file is done: that is always the
 final output file existing on disk. Any vault error turns the vault off for the rest of the
@@ -43,9 +46,11 @@ from clipdump.core.vault import (
     Vault,
     VaultError,
     fingerprint,
+    path_key,
     settings_key,
 )
-from clipdump.core.verify import VerifyOptions, verify_output
+from clipdump.core.verify import VerifyOptions, check_duration, verify_output
+from clipdump.core.volume import timestamp_tolerance_ns
 
 
 class BatchError(Exception):
@@ -56,6 +61,7 @@ class Status(StrEnum):
     COMPRESSED = "compressed"  # encoded, verified, committed
     SKIPPED = "skipped"  # skip-smart: already efficient, left alone
     RESUMED = "resumed"  # a verified output already exists
+    CONFLICT = "conflict"  # a different file is where the output goes: left untouched
     LARGER = "larger"  # output was bigger than the source: discarded, original kept
     LARGER_KNOWN = "larger-known"  # the vault remembers LARGER for this file and settings
     FAILED = "failed"  # see `detail`; the source is untouched
@@ -107,6 +113,10 @@ class BatchResult:
     @property
     def failures(self) -> list[FileResult]:
         return [r for r in self.results if r.status is Status.FAILED]
+
+    @property
+    def conflicts(self) -> list[FileResult]:
+        return [r for r in self.results if r.status is Status.CONFLICT]
 
     @property
     def saved_bytes(self) -> int:
@@ -172,22 +182,69 @@ class VaultSession:
             self.call(action)
 
 
-def _probe(video: VideoFile, fp: Fingerprint, session: VaultSession, ffprobe: str) -> MediaInfo:
+def _probe(path: Path, fp: Fingerprint, session: VaultSession, ffprobe: str) -> MediaInfo:
     """Probe through the vault's cache. Raises ProbeError like `probe.probe` does."""
     cached = session.call(lambda v: v.cached_probe(fp))
     if cached is not None:
         try:
-            return parse_probe_output(cached, video.path)
+            return parse_probe_output(cached, path)
         except ProbeError:
             pass  # an unusable cache entry: probe again and overwrite it
-    data = run_ffprobe(video.path, ffprobe=ffprobe)
-    info = parse_probe_output(data, video.path)  # only cache probes that parse
+    data = run_ffprobe(path, ffprobe=ffprobe)
+    info = parse_probe_output(data, path)  # only cache probes that parse
     session.write(lambda v: v.store_probe(fp, data))
     return info
 
 
 def _larger_detail(when: str, preset: str, encoder: str) -> str:
     return f"output was not smaller last time ({when}, {preset}/{encoder}); kept the original"
+
+
+def _conflict(video: VideoFile, final: Path, why: str) -> FileResult:
+    detail = (
+        f"{final} already exists but {why}. Nothing was changed; "
+        "move or delete that file to compress this one."
+    )
+    return FileResult(video, Status.CONFLICT, detail)
+
+
+def _check_existing(
+    video: VideoFile,
+    fp: Fingerprint,
+    final: Path,
+    options: BatchOptions,
+    session: VaultSession,
+    ffprobe: str,
+) -> FileResult:
+    """Is the file already at `final` this source's output? RESUMED or CONFLICT (or FAILED
+    if the source itself can't be read). Never modifies anything.
+
+    `commit_output` gives every output its source's mtime, so a different mtime means another
+    source's output or a source edited since. Duration guards against equal mtimes.
+    """
+    stat = final.stat()
+    # mtime first: it is cheap, and a mismatch needs no ffprobe at all.
+    if abs(stat.st_mtime_ns - video.mtime_ns) > timestamp_tolerance_ns(final):
+        return _conflict(video, final, "its modified time does not match the source's")
+    try:
+        source = _probe(video.path, fp, session, ffprobe)
+    except ProbeError as exc:
+        return FileResult(video, Status.FAILED, str(exc))
+    output_fp = Fingerprint(path_key(final), stat.st_size, stat.st_mtime_ns)
+    try:
+        output = _probe(final, output_fp, session, ffprobe)
+    except ProbeError:
+        return _conflict(video, final, "it cannot be read as a video")
+    check = check_duration(source.duration, output.duration, options.verify.duration_tolerance)
+    if not check.passed:
+        return _conflict(video, final, f"its length differs ({check.detail})")
+    return FileResult(
+        video,
+        Status.RESUMED,
+        "verified output already exists",
+        output=final,
+        output_bytes=stat.st_size,
+    )
 
 
 def process_file(
@@ -205,19 +262,13 @@ def process_file(
     session = session or VaultSession(None, dry_run=options.dry_run)
     final = output_path(video, out_dir)
 
-    # A final file only ever appears after verification passed, so existence means "done".
-    # This is a filesystem check on purpose: the vault is never asked whether a file is done.
-    if final.is_file():
-        return FileResult(
-            video,
-            Status.RESUMED,
-            "verified output already exists",
-            output=final,
-            output_bytes=final.stat().st_size,
-        )
+    # Whether a file is done is read from the filesystem on purpose: the vault is never asked
+    # (it only caches the probes this check needs).
+    fp = fingerprint(video)
+    if final.exists():
+        return _check_existing(video, fp, final, options, session, ffprobe)
 
     # Checked before probing: a remembered "larger" needs no probe and no encode.
-    fp = fingerprint(video)
     enc = options.encode
     if not options.retry_larger:
         key = settings_key(enc.preset, enc.encoder, enc.audio)
@@ -228,7 +279,7 @@ def process_file(
             return FileResult(video, Status.LARGER_KNOWN, detail)
 
     try:
-        info = _probe(video, fp, session, ffprobe)
+        info = _probe(video.path, fp, session, ffprobe)
     except ProbeError as exc:
         return FileResult(video, Status.FAILED, str(exc))
 
@@ -285,6 +336,17 @@ def process_file(
                 ssim_scores=report.ssim_scores,  # logged: useful when calibrating presets
             )
 
+        # The commit stamps the source's *current* mtime, so a source that changed while we
+        # worked would make an output of the old content look up to date.
+        current = video.path.stat()
+        if (current.st_size, current.st_mtime_ns) != (video.size_bytes, video.mtime_ns):
+            discard_partial(partial)
+            detail = "the source changed while it was being compressed; run again"
+            return FileResult(video, Status.FAILED, detail, elapsed=time.monotonic() - started)
+        if final.exists():  # appeared since we started: never overwrite
+            discard_partial(partial)
+            return _conflict(video, final, "it appeared while this file was being compressed")
+
         commit_output(encoded.partial, final, video.path)
     except EncodeError as exc:
         return FileResult(video, Status.FAILED, str(exc), elapsed=time.monotonic() - started)
@@ -325,7 +387,7 @@ def snapshot_rows(result: BatchResult) -> list[GameSnapshot]:
                 output_bytes=sum(r.output_bytes or 0 for r in done),
                 skipped=sum(1 for r in items if r.status is Status.SKIPPED),
                 larger=sum(1 for r in items if r.status in (Status.LARGER, Status.LARGER_KNOWN)),
-                failed=sum(1 for r in items if r.status is Status.FAILED),
+                failed=sum(1 for r in items if r.status in (Status.FAILED, Status.CONFLICT)),
             )
         )
     return rows

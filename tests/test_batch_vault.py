@@ -326,18 +326,22 @@ def test_snapshot_rows_counts_each_status_per_game(tmp_path: Path) -> None:
 
 
 # --- Several source folders sharing one --out ---------------------------------------------
-# Known problem since v0.1: the output path is relative to the *scan root*, so different roots
-# map onto the same --out layout. Strict xfail: these start failing the suite once fixed.
+# Regressions from v0.1, where output paths followed the scanned folder and any existing file
+# counted as done.
 
 
-@pytest.mark.xfail(strict=True, reason="another root's output is taken as this file's")
 def test_another_roots_output_does_not_count_as_done(
     tmp_path: Path, clip_single_audio: Path, clip_two_audio: Path
 ) -> None:
     out = tmp_path / "out"
     run_batch(one_clip_tree(tmp_path / "a", clip_single_audio), out, OPTIONS)
-    (only,) = run_batch(one_clip_tree(tmp_path / "b", clip_two_audio), out, OPTIONS).results
+    second = one_clip_tree(tmp_path / "b", clip_two_audio)
+    with pytest.raises(BatchError, match="outside"):
+        run_batch(second, out, OPTIONS)
+    # Even when forced into the same layout, the other clip's output is not "done".
+    (only,) = run_batch(second, out, OPTIONS, library_root=second).results
     assert only.status is not Status.RESUMED
+    assert only.status is Status.CONFLICT
 
 
 def test_subfolder_run_recognises_the_library_runs_outputs(

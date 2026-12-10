@@ -3,11 +3,14 @@
 Compress, verify, and organize large libraries of gameplay clips.
 
 clipdump re-encodes your recordings to HEVC with quality-based rate control, **checks every
-output before keeping it**, and never touches your originals. It is built for big libraries
+output before keeping it**, and never touches your originals unless you ask it to replace
+them (and type `replace` to confirm, every time). It also trims clips, exports them under a
+size cap (for Discord, say), and joins clips into compilations. It is built for big libraries
 (hundreds of GB, dozens of games) and long clips: video is streamed through FFmpeg, never loaded
 into memory.
 
-> Status: v0.2.0. Core library and CLI only. A GUI and a trim editor are planned.
+> Status: v0.3 (unreleased; the version number is still 0.2.0). Core library and CLI only.
+> A GUI and a trim editor are planned.
 
 ## Requirements
 
@@ -37,8 +40,8 @@ clipdump scan D:\Clips --preset archive --summary
 ```
 
 Shows every video with its size, codec, video bitrate, and an estimated saving, grouped by
-game, plus a per-game summary. Files already efficient (HEVC/AV1 at a low bitrate) are marked
-as skipped. Estimates are rough; the real result depends on the content.
+game, plus a per-game summary. Files already efficient (HEVC/AV1 at a low bitrate) and files
+clipdump made itself are marked as skipped. Estimates are rough; the real result depends on the content.
 
 A clip's **game** is the top-level folder under the path you scan, so `D:\Clips\Elden Ring\2024-01\boss.mp4`
 belongs to `Elden Ring`. To treat the folders inside a parent folder as games, scan that
@@ -116,8 +119,112 @@ clipdump stats --vault E:\Compressed\.clipdump\vault.db --history 0
 | `--game`, `-g` | Only this game (case-insensitive) | all |
 | `--history` | Snapshots to list over time; `0` hides the table | `10` |
 
-"Potential saving" is what replacing the compressed originals would free. Originals are kept,
-so that space is not freed yet.
+"Potential saving" is what replacing the compressed originals would free. Originals are kept
+until you run `clipdump replace` (see below).
+
+### Trim
+
+```powershell
+clipdump trim D:\Clips\Apex\match.mp4 --start 1:02.5 --end 1:30 --out D:\Share\clutch.mp4
+clipdump trim D:\Clips\Apex\match.mp4 --start 62.5 --end 90 --out clutch.mkv --precise
+```
+
+Cuts a time range into a **new** file; the clip itself is never changed. Times are seconds
+(`62.5`) or `[h:]mm:ss(.ms)` (`1:02.500`).
+
+- **Default: lossless.** The video and audio are copied, not re-encoded, so it is instant and
+  loses nothing. A copy can only start on a keyframe, so the start moves back to the keyframe
+  at or before it, and clipdump prints the range it actually used.
+- **`--precise`** re-encodes (HEVC, with `--preset` and `--encoder` as in `compress`) for a
+  frame-exact cut.
+
+The output keeps every audio track; chapters are dropped.
+
+### Export under a size cap
+
+```powershell
+clipdump export match.mp4 --max-size 10MB --out share.mp4                   # Discord's limit
+clipdump export match.mp4 --max-size 10MB --out share.mp4 --start 1:00 --end 1:40
+clipdump export match.mp4 --max-size 25MB --out share.mp4 --codec hevc --encoder qsv
+```
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--max-size` | Size cap: `MB`/`KB`/`GB` are powers of 1000, `MiB`/`KiB`/`GiB` of 1024. Required. | |
+| `--out`, `-o` | New file to write (`.mp4`, `.mkv`, `.mov`, `.m4v`). Never overwritten. Required. | |
+| `--start`, `--end` | Export only this range | the whole clip |
+| `--codec` | `h264` (plays everywhere) or `hevc` (smaller for the same quality) | `h264` |
+| `--encoder`, `-e` | `cpu` (two-pass, hits the size most accurately), `auto`, `nvenc`, `amf`, `qsv` | `cpu` |
+| `--audio` | `mix` all tracks into one stereo track, or keep only the `first` | `mix` |
+
+How the size is hit: 97% of the cap is the budget (the rest is container overhead). Audio gets
+128 kbps (96 or 64 when the budget is tight); video gets the rest. If that is too little for
+the clip's resolution, the export steps down to 720p, then 480p (60 fps at most once
+downscaled), and prints what it changed. If even 480p cannot fit, it refuses up front and tells
+you the longest duration that would. If an output still comes out over the cap, it is retried
+up to twice at a lower bitrate; nothing over the cap is ever kept.
+
+Each export is verified (decodes cleanly, right length, at or under the cap) and its SSIM
+against the source is printed for information, not as a pass/fail bar.
+
+### Compile clips
+
+```powershell
+clipdump compile a.mp4 b.mp4 c.mp4 --out best-of.mp4
+clipdump compile a.mp4 b.mp4 --out best-of.mp4 --max-size 10MB
+```
+
+Joins clips, in the order given, into a new file.
+
+- When every clip has the same codec, resolution, frame rate, pixel format and audio tracks
+  (typical for clips from one recorder), they are joined **losslessly**.
+- Otherwise every clip is re-encoded to match the first one (other sizes are letterboxed, not
+  stretched) using `--preset` and `--encoder` as in `compress`. If a lossless join fails
+  verification, clipdump re-encodes instead and says so.
+- `--max-size` (with `--codec` and `--audio`) then exports the result under a cap, exactly
+  like `export`. `--encoder` defaults to `auto` for re-encoding and `cpu` for that export.
+
+**Exit codes for trim, export and compile:** `0` success, `1` the output failed (nothing was
+kept), `2` bad arguments or the output file already exists (nothing was written), `130`
+interrupted (the partial file was removed).
+
+### Replace originals (opt-in, with quarantine)
+
+Once `compress` has made verified outputs, you can swap them in for your originals to
+actually free the space:
+
+```powershell
+clipdump replace --out E:\Compressed            # shows the plan, then asks
+clipdump quarantine --out E:\Compressed         # what is held, and the retention period
+clipdump quarantine --out E:\Compressed --retention-days 30
+clipdump purge --out E:\Compressed --dry-run    # what a purge would delete
+clipdump restore --out E:\Compressed --all      # undo every replacement
+clipdump restore --out E:\Compressed D:\Clips\Apex\match.mp4
+```
+
+- **`replace` asks every time.** It lists how many originals can be replaced, their size and
+  the space that will be freed, then waits for you to type the word `replace`. There is no
+  flag, setting or environment variable that skips this, and without an interactive terminal
+  (a script or scheduled task) it refuses and changes nothing.
+- **Only verified outputs qualify:** files `compress` recorded in the vault whose original
+  still has the exact size and modified time it had then, and whose output still has the
+  original's modified time, a duration within 0.5 s, and a smaller size.
+- **Nothing is deleted.** Each original *moves* into `<library root>\.clipdump-quarantine\`
+  (same folders below it), and the output moves into its place, keeping the original's
+  modified time. If the extension changed (`.avi` -> `.mkv`), the new file gets the new one.
+  Both moves are renames on the same drive: if the output folder or the quarantine is on
+  another drive, the file is not offered (a copy could be cut off midway). If the second move
+  fails, the first is undone.
+- **Retention is yours to set, and off by default.** With it off, quarantined originals are
+  kept forever. With `--retention-days N`, any `compress`, `replace`, `restore`, `quarantine`
+  or `purge` run deletes originals that have been in quarantine longer than N days, and lists
+  each one. An original is only deleted while its replacement still exists unchanged.
+  `--retention-days off` turns it off again. `scan`, `stats` and dry runs never delete.
+- **`restore`** moves each replacement back into the output folder (never over an existing
+  file) and the original back to where it was.
+- The quarantine folder holds `manifest.json`, the record of every move. With the files
+  themselves, it is the source of truth; the vault only logs the moves. `scan` and
+  `compress` never look inside the quarantine, and `compress` never re-encodes a replaced file.
 
 ### Presets
 
@@ -150,6 +257,11 @@ footage at the same file size: on real Apex Legends clips, QSV `balanced` scored
   0.5 s. Anything else is reported as a **conflict** and left untouched: move or delete that
   file to compress the clip again. Outputs made by v0.1 pass this check.
 - One failing file never stops the batch; failures are listed at the end.
+- Every file clipdump writes (compress, trim, export, compile) is tagged as a clipdump output
+  (a `clipdump` metadata tag, in MP4 and MKV alike), and `compress` never re-encodes a tagged
+  file.
+- `trim`, `export` and `compile` follow the same pattern: write `name.partial`, verify, then
+  rename to a name that must not already exist. Their inputs are only read.
 
 ### Verification
 
@@ -186,6 +298,11 @@ source's timing.
   fail verification (the output is not kept; the source is untouched).
 - Subtitle and data streams are dropped, only the first video stream is kept, and 10-bit
   sources are converted to 8-bit.
+- `replace` needs the output folder on the same drive as the library.
+- `compile --max-size` on clips that don't match encodes twice (re-encode, then export), which
+  is slow on long 1080p120 footage.
+- Exported audio is mixed with each track scaled down, so a mix of two tracks is quieter than
+  either alone.
 
 ## Development
 

@@ -67,8 +67,9 @@ Files are never deleted or replaced unless the user opts in. When they do:
 - **Timed purge, user-controlled.** The user sets a retention period in days. Until they set
   one, nothing is auto-deleted. Purge runs whenever a clipdump command runs (clipdump is not a
   background service) and prints what it removed. `clipdump purge --dry-run` previews it.
-- **Design notes to settle when we get there:** quarantine should live on the same drive as the
-  source so moving is instant; `scan` must exclude it; `clipdump restore` puts originals back.
+- **Settled in v0.3:** quarantine lives inside the library root (same drive; other drives are
+  refused); `scan` excludes it; `clipdump restore` puts originals back. Details in
+  `docs/v0.3-decisions.md`.
 - **Size-capped exports, trims and compilations never delete sources.** They produce new files.
 
 ## v0.2: foundation (done, released as 0.2.0)
@@ -104,13 +105,33 @@ Files are never deleted or replaced unless the user opts in. When they do:
 Vault location (decision): inside the output folder (`<out>/.clipdump/vault.db`) with a
 `--vault` override, since it describes that library. Confirmed.
 
-## v0.3: single-clip workflows (next)
+## v0.3: single-clip workflows (done on branch `v0.3`; not released, version still 0.2.0)
 
-- `clipdump trim`: by time range; lossless (stream copy, keyframe-snapped) or re-encoded.
-- `clipdump export --max-size 10MB`: target-size encode (bitrate budget from duration minus
-  audio, two-pass x265 or capped hardware encode, verify the final size).
-- Compilations: concat of selected clips (stream copy when parameters match, else re-encode).
-- Opt-in replace-original with quarantine and purge, per the safety rules above.
+Every design decision is listed, with its reason, in `docs/v0.3-decisions.md`.
+
+1. **(done) Output tag.** Every file clipdump writes carries a `clipdump=<command> <version>`
+   container tag (MP4/MOV via `use_metadata_tags`); `compress` never re-encodes a tagged file.
+2. **(done) `clipdump trim`:** lossless stream copy with the start snapped back to a keyframe
+   (the range used is printed), or `--precise` HEVC re-encode for a frame-exact cut.
+3. **(done) `clipdump export --max-size`:** budget = cap x 0.97; audio 128/96/64k by budget;
+   720p then 480p (60 fps max) when the bitrate is too low; refuses with the longest duration
+   that fits; CPU two-pass or hardware capped VBR; two retries on overshoot; SSIM reported.
+4. **(done) `clipdump compile`:** concat-demuxer copy when the clips match, else re-encode
+   normalised to the first clip (a failed copy falls back to it); `--max-size` reuses export.
+5. **(done) `replace` / `quarantine` / `purge` / `restore`,** per the safety rules above:
+   asked every run (type `replace`), refused without a terminal, originals moved (same drive
+   only) into `<library root>/.clipdump-quarantine` with a JSON manifest, retention off by
+   default, purge needs the replacement to still exist, restore puts everything back.
+
+Leftovers and ideas from v0.3:
+- `replace` across drives (output folder on another drive than the library): would need a
+  verified copy into place before the original is quarantined.
+- Export size margin: 0.97 left every H.264 encoder one retry on 120 fps footage; consider
+  0.95, or a per-encoder margin.
+- `compile --max-size` on mismatched clips: export straight from the inputs through one
+  filter graph instead of re-encoding twice.
+- Audio mix level: `amix` scales each track down; a smarter mix (or `--audio` choices) later.
+- A trim/export/compile size or SSIM goal ("best quality under 10 MB") is a natural GUI feature.
 
 ## v0.4+: UI
 

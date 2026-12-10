@@ -10,8 +10,9 @@ Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 - **v0.1 (done):** core library + CLI for batch HEVC compression with verification.
 - **v0.2 (done, 0.2.0):** SQLite vault, "larger" memory, `stats`, library root and conflict
   rules, real-clip calibration (QSV VFR fix, per-preset SSIM thresholds, QSV/AMF values).
-- **v0.3 (next):** trim, size-capped export, compilations, opt-in replace-original with
-  quarantine.
+- **v0.3 (done on branch `v0.3`, not released; version still 0.2.0):** trim, size-capped
+  export, compilations, opt-in replace-original with quarantine. Decisions:
+  `docs/v0.3-decisions.md`; run log: `docs/v0.3-progress.md`.
 - **v0.4+:** PySide6 GUI, libmpv trim UI.
 - All logic lives in the UI-free core (`clipdump.core`). `cli.py` is a thin client.
 
@@ -37,7 +38,8 @@ any dependency.**
 ## Layout
 ```
 src/clipdump/
-  cli.py             Typer app: `scan`, `compress`, `stats`; Rich tables and progress
+  cli.py             Typer app: scan, compress, stats, trim, export, compile, replace,
+                     quarantine, purge, restore; Rich tables and progress
   core/probe.py      ffprobe -> typed frozen dataclasses (parse is pure, run is a wrapper)
   core/presets.py    archive/balanced/quality, per-encoder ffmpeg flags, skip rule, estimate
   core/scan.py       find videos, game = top-level folder, output path mirroring
@@ -50,6 +52,13 @@ src/clipdump/
   core/batch.py      per-file pipeline, resume, failure isolation, hooks for UIs
   core/vault.py      SQLite cache + ledger: probes, outcomes, "larger" memory, snapshots
   core/stats.py      aggregate vault snapshots by game and over time (backs `stats`)
+  core/outputs.py    the `clipdump` output tag, no-overwrite move/commit (`move_new`)
+  core/units.py      parse times (`1:02.5`) and sizes (`10MB`, `8MiB`)
+  core/job.py        shared by trim/export/compile: output checks, hooks, basic verify
+  core/trim.py       keyframe-snapped lossless cut or --precise re-encode
+  core/export.py     size-capped export: plan, two-pass/capped VBR, retries, SSIM report
+  core/compile.py    join clips: concat copy when they match, else normalised re-encode
+  core/quarantine.py replace/restore/purge, manifest + retention in .clipdump-quarantine
 tests/               conftest.py generates fixture clips with ffmpeg (testsrc2 + sine)
 ```
 Pattern used everywhere: a pure layer (parse / build / decide) plus a thin subprocess or I/O
@@ -81,6 +90,9 @@ runner, so most logic is unit-tested without ffmpeg.
 11. **Tests and agent runs never touch the user's real library.** Use pytest `tmp_path` and
     generated fixtures only. Never run clipdump against paths outside this repo or temp dirs
     unless the user explicitly gives you the path in that conversation.
+12. Every file clipdump writes carries the `clipdump` container tag (`outputs.tag_args`;
+    MP4/MOV need `use_metadata_tags`). `compress` never re-encodes a tagged file or a path the
+    quarantine manifest lists as a replacement.
 
 ## Workflow rules for the agent
 - Work on a git branch per feature (`git switch -c v0.2-vault`). Never commit to `main`
@@ -103,6 +115,13 @@ ruff format . ; ruff check . ; pyright ; pytest
 clipdump scan <path>
 clipdump compress <path> --out <dir> --preset archive --dry-run
 clipdump stats --out <dir>
+clipdump trim <file> --start 1:02.5 --end 1:30 --out <new file> [--precise]
+clipdump export <file> --max-size 10MB --out <new file> [--start/--end] [--codec] [--encoder]
+clipdump compile <file> <file> ... --out <new file> [--max-size 10MB]
+clipdump replace --out <dir>            # asks; type `replace`
+clipdump quarantine --out <dir> [--retention-days N|off]
+clipdump purge --out <dir> [--dry-run]
+clipdump restore --out <dir> (<file>... | --all)
 ```
 
 ## Known limits
@@ -133,5 +152,14 @@ clipdump stats --out <dir>
 - A synthetic file that reproduces QSV's out-of-order timestamps is hard to make: ffmpeg's
   best-effort timestamp guess hides a lone inversion in a short clip. The decode check's
   message is unit-tested instead; the real case is the QSV hardware test on the VFR fixture.
+- Quarantine events are logged in the vault as runs whose `preset` is the action
+  (`replace`/`restore`/`purge`), with outcome statuses `replaced`/`restored`/`purged`. No schema
+  change was made for v0.3.
+- `replace` refuses files whose output or quarantine would be on another drive (no copying).
+- Export's 3% size margin is thin for high-motion footage: on a 120 fps clip every H.264
+  encoder needed one retry (x264 two-pass ran 2.7% over its bitrate target).
+- `compile --max-size` on mismatched clips encodes twice (normalise, then export).
+- The quarantine confirmation gate is `quarantine.confirm_and_replace`; tests stand in for the
+  terminal by patching `sys.stdin`/`builtins.input` (core) or `cli._is_interactive` (CLI).
 - CI note: Typer forces colored output on GitHub Actions, so CLI tests that read help text
   strip ANSI codes first (`plain()` helper in tests/test_cli.py).

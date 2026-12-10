@@ -49,15 +49,21 @@ def _make_clip(
     size: str = "640x360",
     fps: int = 30,
     drop_frames: str | None = None,
+    video_delay: float | None = None,
+    output_args: Sequence[str] = (),
 ) -> Path:
     """Generate a synthetic clip (testsrc2 video + sine-wave audio) at `path`.
 
     `drop_frames` is an ffmpeg `select` expression over the frame number `n` naming frames
     to leave out, which makes a variable-frame-rate clip like a recorder that dropped frames.
+    `video_delay` starts the video that many seconds after the audio. `output_args` go just
+    before the output path (for example `-output_ts_offset 10`).
     """
     path.parent.mkdir(parents=True, exist_ok=True)
 
     cmd = [require_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y"]
+    if video_delay is not None:
+        cmd.extend(["-itsoffset", str(video_delay)])
     cmd.extend(["-f", "lavfi", "-i", f"testsrc2=size={size}:rate={fps}:duration={duration}"])
     for i in range(audio_tracks):
         tone = f"sine=frequency={440 * (i + 1)}:sample_rate=48000:duration={duration}"
@@ -75,6 +81,7 @@ def _make_clip(
     for i in range(audio_tracks):
         cmd.extend([f"-metadata:s:a:{i}", f"language={AUDIO_LANGUAGES[i]}"])
     cmd.extend(["-metadata", "title=clipdump fixture"])
+    cmd.extend(output_args)
     cmd.append(str(path))
 
     result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=False)

@@ -261,6 +261,52 @@ def test_cfr_output_fails_against_the_wrong_rate(clip_vfr_gaps: Path, vfr_cfr_ou
     assert [c.name for c in report.failures] == ["frames"]
 
 
+@pytest.fixture(scope="module")
+def plain_scores(
+    tmp_path_factory: pytest.TempPathFactory, make_clip: Callable[..., Path]
+) -> tuple[float, ...]:
+    """SSIM of a normal encode of a source that starts at 0: the usual score to compare with."""
+    folder = tmp_path_factory.mktemp("offset_plain")
+    source = make_clip(folder / "plain.mp4", duration=3.0, size="320x180")
+    report = verify_output(
+        probe(source), encode(source, folder / "o.mp4", ARCHIVE_CPU).partial, OPTIONS
+    )
+    assert report.passed, report.summary()
+    return report.ssim_scores
+
+
+@pytest.mark.parametrize(
+    ("name", "kwargs"),
+    [
+        # The whole file shifted to 10 s; audio priming puts the file's start 21 ms before
+        # the video's, a fraction of a frame.
+        ("file_offset.mp4", {"output_args": ["-output_ts_offset", "10"]}),
+        # Video starting a fraction of a frame after the audio, in MKV's millisecond timestamps.
+        ("video_late.mkv", {"video_delay": 0.0213}),
+        # MKV with no offset at all: its millisecond timestamps alone used to mispair frames.
+        ("plain.mkv", {}),
+    ],
+)
+def test_normal_encode_of_offset_source_scores_as_usual(
+    tmp_path: Path,
+    make_clip: Callable[..., Path],
+    plain_scores: tuple[float, ...],
+    name: str,
+    kwargs: dict[str, object],
+) -> None:
+    """Same content as `plain_scores`, so the same encode must score the same, segment by
+    segment. A misaligned pairing compares neighbouring frames and scores far lower."""
+    source = make_clip(tmp_path / name, duration=3.0, size="320x180", **kwargs)
+    info = probe(source)
+    assert info.video.start_time is not None
+    if name != "plain.mkv":
+        assert info.video.start_time > 0  # the case under test really has an offset
+    output = encode(source, tmp_path / "o.mp4", ARCHIVE_CPU).partial
+    report = verify_output(info, output, OPTIONS)
+    assert report.passed, report.summary()
+    assert report.ssim_scores == pytest.approx(plain_scores, abs=0.005)
+
+
 def test_source_frame_count_for_mp4_and_mkv(
     clip_single_audio: Path, make_clip: Callable[..., Path], tmp_path: Path
 ) -> None:

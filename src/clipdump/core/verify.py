@@ -236,16 +236,29 @@ def decode_video(path: Path, *, ffmpeg: str = "ffmpeg") -> DecodeResult:
 
 
 def measure_ssim(
-    source: Path, output: Path, start: float, length: float, *, ffmpeg: str = "ffmpeg"
+    source: Path,
+    output: Path,
+    start: float,
+    length: float,
+    *,
+    ffmpeg: str = "ffmpeg",
+    fill_frames: bool = False,
 ) -> float:
     """SSIM of one `length`-second segment of `output` against the same span of `source`.
 
-    Frames are paired by their real timestamps, which ffmpeg already counts from each file's
-    start. (Shifting each input to start at 0 instead would misalign a constant-rate output
-    against a source whose video starts late: the output's first frame is a fill frame.)
+    Frames are paired by their real timestamps, which ffmpeg counts from each file's start.
+    (Shifting each input to start at 0 instead misaligns every frame when the video starts a
+    fraction of a frame after the file does, as it does after an audio priming delay.)
+
+    A normal encode keeps one output frame per source frame at nearly the same time, so each
+    output frame is paired with the *nearest* source frame: MKV stores times in whole
+    milliseconds, and "the latest source frame at or before" would then pick the previous
+    frame about one time in three. With `fill_frames` (a constant-rate conversion repeated
+    frames to fill gaps), a fill frame is a copy of the latest source frame at or before it,
+    so that is the pairing used.
     """
     seek = ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"]
-    graph = "[0:v:0][1:v:0]ssim"
+    graph = "[0:v:0][1:v:0]ssim" if fill_frames else "[0:v:0][1:v:0]ssim=ts_sync_mode=nearest"
     cmd = [
         _find(ffmpeg), "-hide_banner", "-nostdin", "-nostats", "-loglevel", "info",
         *seek, "-i", str(output), *seek, "-i", str(source),
@@ -326,7 +339,16 @@ def verify_output(
         for start, length in plan_segments(
             source.duration, options.segment_seconds, options.segments
         ):
-            scores.append(measure_ssim(source.path, output, start, length, ffmpeg=ffmpeg))
+            scores.append(
+                measure_ssim(
+                    source.path,
+                    output,
+                    start,
+                    length,
+                    ffmpeg=ffmpeg,
+                    fill_frames=cfr_rate is not None,
+                )
+            )
         checks.append(check_ssim(scores, options.ssim_threshold))
     except VerifyError as exc:
         checks.append(Check("verify", False, str(exc)))

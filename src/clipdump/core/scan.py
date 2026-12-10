@@ -29,6 +29,7 @@ class VideoFile:
     path: Path
     root: Path  # the folder that was scanned; `relative` is measured from here
     size_bytes: int
+    mtime_ns: int  # with path and size, the vault's fingerprint of this exact file version
 
     @property
     def relative(self) -> Path:
@@ -52,7 +53,8 @@ def scan(path: Path | str, *, exclude: Path | str | None = None) -> list[VideoFi
     if root.is_file():
         if root.suffix.lower() not in VIDEO_EXTENSIONS:
             raise ScanError(f"{root}: not a recognised video file")
-        return [VideoFile(root, root.parent, root.stat().st_size)]
+        stat = root.stat()
+        return [VideoFile(root, root.parent, stat.st_size, stat.st_mtime_ns)]
     if not root.is_dir():
         raise ScanError(f"{root}: not found")
 
@@ -70,10 +72,10 @@ def scan(path: Path | str, *, exclude: Path | str | None = None) -> list[VideoFi
                 continue
             file = Path(dirpath, name)
             try:
-                size = file.stat().st_size
+                stat = file.stat()
             except OSError:
                 continue  # vanished or unreadable; one bad entry shouldn't abort the scan
-            found.append(VideoFile(file, root, size))
+            found.append(VideoFile(file, root, stat.st_size, stat.st_mtime_ns))
 
     found.sort(key=lambda v: tuple(part.lower() for part in v.relative.parts))
     return found

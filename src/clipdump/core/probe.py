@@ -12,7 +12,7 @@ import subprocess
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 
 class ProbeError(Exception):
@@ -178,6 +178,18 @@ def parse_probe_output(data: dict[str, Any], path: Path) -> MediaInfo:
 def probe(path: Path | str, *, ffprobe: str = "ffprobe", timeout: float = 60.0) -> MediaInfo:
     """Run ffprobe on `path` and return a `MediaInfo`. Raises ProbeError on any failure."""
     path = Path(path)
+    return parse_probe_output(run_ffprobe(path, ffprobe=ffprobe, timeout=timeout), path)
+
+
+def run_ffprobe(
+    path: Path | str, *, ffprobe: str = "ffprobe", timeout: float = 60.0
+) -> dict[str, Any]:
+    """Run ffprobe on `path` and return its raw JSON as a dict. Raises ProbeError on failure.
+
+    Kept separate from parsing so the vault can cache the raw JSON: a cached probe goes back
+    through `parse_probe_output`, so a later parser fix also applies to cached results.
+    """
+    path = Path(path)
     exe = shutil.which(ffprobe)
     if exe is None:
         raise ProbeError("ffprobe was not found on PATH")
@@ -209,5 +221,6 @@ def probe(path: Path | str, *, ffprobe: str = "ffprobe", timeout: float = 60.0) 
         data = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise ProbeError(f"{path}: ffprobe returned invalid JSON") from exc
-
-    return parse_probe_output(data, path)
+    if not isinstance(data, dict):
+        raise ProbeError(f"{path}: ffprobe returned unexpected JSON")
+    return cast(dict[str, Any], data)

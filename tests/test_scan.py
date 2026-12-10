@@ -30,6 +30,14 @@ def test_finds_videos_and_ignores_other_files(library: Path) -> None:
     assert all(f.size_bytes > 0 for f in files)
 
 
+def test_scan_records_mtime_in_nanoseconds(library: Path, fixture_mtime: float) -> None:
+    # The vault fingerprints files by (path, size, mtime_ns); an integer avoids float compares.
+    files = scan(library)
+    assert all(f.mtime_ns == int(fixture_mtime * 1_000_000_000) for f in files)
+    (single,) = scan(files[0].path)
+    assert single.mtime_ns == files[0].mtime_ns
+
+
 def test_groups_by_top_level_folder(library: Path) -> None:
     groups = group_by_game(scan(library))
     assert list(groups) == ["Already Small", "Game One", "Ünïcode Game"]

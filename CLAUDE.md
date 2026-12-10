@@ -10,7 +10,7 @@ Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 - **v0.1 (done):** core library + CLI for batch HEVC compression with verification.
 - **v0.2 (done, 0.2.0):** SQLite vault, "larger" memory, `stats`, library root and conflict
   rules, real-clip calibration (QSV VFR fix, per-preset SSIM thresholds, QSV/AMF values).
-- **v0.3 (done on branch `v0.3`, not released; version still 0.2.0):** trim, size-capped
+- **v0.3 (done, 0.3.0):** trim, size-capped
   export, compilations, opt-in replace-original with quarantine. Decisions:
   `docs/v0.3-decisions.md`; run log: `docs/v0.3-progress.md`.
 - **v0.4+:** PySide6 GUI, libmpv trim UI.

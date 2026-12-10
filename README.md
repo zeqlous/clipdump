@@ -9,7 +9,7 @@ size cap (for Discord, say), and joins clips into compilations. It is built for 
 (hundreds of GB, dozens of games) and long clips: video is streamed through FFmpeg, never loaded
 into memory.
 
-> Status: v0.3 (unreleased; the version number is still 0.2.0). Core library and CLI only.
+> Status: v0.3.0. Core library and CLI only.
 > A GUI and a trim editor are planned.
 
 ## Requirements

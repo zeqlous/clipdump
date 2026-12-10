@@ -105,7 +105,7 @@ Files are never deleted or replaced unless the user opts in. When they do:
 Vault location (decision): inside the output folder (`<out>/.clipdump/vault.db`) with a
 `--vault` override, since it describes that library. Confirmed.
 
-## v0.3: single-clip workflows (done on branch `v0.3`; not released, version still 0.2.0)
+## v0.3: single-clip workflows (done, released as 0.3.0)
 
 Every design decision is listed, with its reason, in `docs/v0.3-decisions.md`.
 
@@ -122,6 +122,9 @@ Every design decision is listed, with its reason, in `docs/v0.3-decisions.md`.
    asked every run (type `replace`), refused without a terminal, originals moved (same drive
    only) into `<library root>/.clipdump-quarantine` with a JSON manifest, retention off by
    default, purge needs the replacement to still exist, restore puts everything back.
+6. **(done) Review changes:** export size margin 0.95; setting a retention period asks
+   (type `purge`) before deleting anything it makes due at once; invariant 12 approved.
+7. **(done) Human testing on real clips, version 0.3.0, release tag `v0.3.0`.**
 
 Leftovers and ideas from v0.3:
 - **Later: cross-drive `replace`** (output folder on another drive than the library): copy the
@@ -132,7 +135,7 @@ Leftovers and ideas from v0.3:
 - Audio mix level: `amix` scales each track down; a smarter mix (or `--audio` choices) later.
 - A trim/export/compile size or SSIM goal ("best quality under 10 MB") is a natural GUI feature.
 
-## v0.4+: UI
+## v0.4+: UI (next)
 
 - PySide6 GUI (library view, storage visualization, queue) over the same core.
 - libmpv trim UI.

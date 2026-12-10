@@ -53,7 +53,18 @@ def test_presets_are_ordered_by_quality() -> None:
     archive, balanced, quality = (PRESETS[n] for n in ("archive", "balanced", "quality"))
     assert archive.cpu_crf > balanced.cpu_crf > quality.cpu_crf
     assert archive.nvenc_cq > balanced.nvenc_cq > quality.nvenc_cq
+    assert archive.qsv_quality > balanced.qsv_quality > quality.qsv_quality
+    assert archive.amf_qp > balanced.amf_qp > quality.amf_qp
     assert archive.estimated_ratio < balanced.estimated_ratio < quality.estimated_ratio
+    assert archive.ssim_threshold < balanced.ssim_threshold < quality.ssim_threshold
+
+
+def test_ssim_thresholds() -> None:
+    assert {n: p.ssim_threshold for n, p in PRESETS.items()} == {
+        "archive": 0.94,
+        "balanced": 0.95,
+        "quality": 0.96,
+    }
 
 
 def test_cpu_args() -> None:
@@ -76,13 +87,13 @@ def test_amf_args() -> None:
     args = video_args(PRESETS["balanced"], Encoder.AMF)
     assert arg_after(args, "-c:v") == "hevc_amf"
     assert arg_after(args, "-rc") == "cqp"
-    assert arg_after(args, "-qp_i") == arg_after(args, "-qp_p") == "27"
+    assert arg_after(args, "-qp_i") == arg_after(args, "-qp_p") == "30"
 
 
 def test_qsv_args() -> None:
     args = video_args(PRESETS["quality"], Encoder.QSV)
     assert arg_after(args, "-c:v") == "hevc_qsv"
-    assert arg_after(args, "-global_quality") == "22"
+    assert arg_after(args, "-global_quality") == "25"
 
 
 @pytest.mark.parametrize("preset", list(PRESETS.values()), ids=lambda p: p.name)

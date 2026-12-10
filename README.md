@@ -7,7 +7,7 @@ output before keeping it**, and never touches your originals. It is built for bi
 (hundreds of GB, dozens of games) and long clips: video is streamed through FFmpeg, never loaded
 into memory.
 
-> Status: v0.2 in progress. Core library and CLI only. A GUI and a trim editor are planned.
+> Status: v0.2.0. Core library and CLI only. A GUI and a trim editor are planned.
 
 ## Requirements
 
@@ -59,7 +59,7 @@ clipdump compress D:\Clips --out E:\Compressed --preset archive --encoder qsv
 | `--encoder`, `-e` | `auto`, `nvenc`, `amf`, `qsv`, or `cpu` | `auto` |
 | `--keep-audio-tracks` | `all` or `first` | `all` |
 | `--dry-run` | Show the plan and estimated savings; write nothing | off |
-| `--ssim-threshold` | Minimum quality score for an output to be kept | `0.95` |
+| `--ssim-threshold` | Minimum quality score for an output to be kept | the preset's (see below) |
 | `--vault` | Vault file (see below) | `<out>\.clipdump\vault.db` |
 | `--no-vault` | Run without the vault: no cache, no memory, no log | off |
 | `--retry-larger` | Re-encode files whose output was not smaller last time | off |
@@ -121,14 +121,21 @@ so that space is not freed yet.
 
 ### Presets
 
-| Preset | CPU (x265 CRF) | NVENC CQ | Skips HEVC/AV1 at or below | Use for |
-| --- | --- | --- | --- | --- |
-| `archive` | 28 | 30 | 8 Mbps | Smallest files; clips you rarely rewatch |
-| `balanced` | 24 | 27 | 10 Mbps | Good quality, big saving |
-| `quality` | 20 | 23 | 14 Mbps | Near-transparent, smaller saving |
+| Preset | CPU (x265 CRF) | NVENC CQ | QSV quality | AMF QP | Skips HEVC/AV1 at or below | Min SSIM | Use for |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `archive` | 28 | 30 | 28 | 32 | 8 Mbps | 0.94 | Smallest files; clips you rarely rewatch |
+| `balanced` | 24 | 27 | 26 | 30 | 10 Mbps | 0.95 | Good quality, big saving |
+| `quality` | 20 | 23 | 25 | 29 | 14 Mbps | 0.96 | Near-transparent, smaller saving |
 
-AMF and QSV use equivalent quality values. These are starting points; tune them on your own
-clips, since verification will tell you if a preset is too aggressive.
+QSV and AMF values are calibrated on real 120 fps Apex Legends recordings; CPU and NVENC values
+are starting points. Verification tells you if a preset is too aggressive. If you have both
+encoders, prefer QSV (`--encoder qsv`): on that footage it gave smaller files than AMF at the
+same quality. **Min SSIM** is the
+verification bar for that preset (smaller presets accept a little more loss);
+`--ssim-threshold` overrides it for one run.
+
+High-motion, high-frame-rate footage (120 fps shooters, for example) scores lower than calm
+footage at the same file size: on real Apex Legends clips, QSV `balanced` scored about 0.96–0.97.
 
 ## How it keeps your clips safe
 
@@ -151,10 +158,19 @@ Cheap checks run first and stop at the first failure:
 1. Output is readable.
 2. Duration within 0.5 s of the source.
 3. Audio track count matches what was requested.
-4. A full decode pass with no errors.
-5. Decoded frame count within 1 frame of the source.
+4. A full decode pass with no errors. Frames that decode with out-of-order timestamps fail
+   here, with a plain-English explanation.
+5. Decoded frame count within 1 frame of the source (or of the constant-rate count, see below).
 6. SSIM on three 3-second segments (start, middle, end); the **worst** segment must reach the
-   threshold.
+   preset's threshold.
+
+**Variable-frame-rate sources on QSV.** Recorders such as AMD ReLive drop frames under load,
+which makes a clip variable frame rate (VFR). Next to a gap of 3 or more dropped frames,
+`hevc_qsv` stamps two neighbouring frames in the wrong order, and verification rejects the
+output. So on QSV only, a VFR source is converted to its nominal frame rate: gaps are filled
+with repeats of the previous frame, which is what a player shows anyway. File size stays about
+the same, and the frame check then expects the converted count. Other encoders keep the
+source's timing.
 
 ## Limitations
 
@@ -166,6 +182,8 @@ Cheap checks run first and stop at the first failure:
   output into a conflict.
 - Compressing only part of a library takes no `stats` snapshot.
 - Skipped files are not copied to the output folder.
+- MPEG-TS sources with a start offset, and MKVs written with a timestamp offset, currently
+  fail verification (the output is not kept; the source is untouched).
 - Subtitle and data streams are dropped, only the first video stream is kept, and 10-bit
   sources are converted to 8-bit.
 

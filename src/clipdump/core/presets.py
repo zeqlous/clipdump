@@ -44,10 +44,21 @@ class Preset:
     qsv_quality: int  # global_quality (ICQ)
     skip_bitrate: int  # HEVC/AV1 sources at or below this (bits/s) are left alone
     estimated_ratio: float  # rough output/input video size; only used for `scan` estimates
+    # Verification's bar: the worst sampled SSIM segment must reach this. Smaller presets
+    # accept a little more loss; `--ssim-threshold` overrides it for one run.
+    ssim_threshold: float
 
 
-# Starting values. Hardware encoders need a slightly higher number than x265 for similar
-# visual quality. Tune against real clips later; SSIM verification catches too-aggressive picks.
+# CPU and NVENC are starting values; SSIM verification catches too-aggressive picks.
+# QSV and AMF are calibrated on real 120 fps H.264 and 60 fps HEVC Apex Legends clips
+# (Dec 2026): each is the highest number that clears its preset's SSIM threshold on a 36 Mbps
+# excerpt and two full clips. Worst-segment SSIM / output size vs source, across the three:
+#   QSV quality 25: 0.966-0.971 / 0.47-0.83x   balanced 26: 0.962-0.968 / 0.40-0.72x
+#       archive 28: 0.950-0.960 / 0.31-0.54x
+#   AMF quality 29: 0.962-0.974 / 0.58-1.06x   balanced 30: 0.956-0.971 / 0.52-0.96x
+#       archive 32: 0.943-0.961 / 0.39-0.73x
+# AMF (no B-frames) needs bigger files than QSV for the same SSIM, and on very high bitrate
+# sources its quality preset can come out larger than the source (then the original is kept).
 PRESETS: dict[str, Preset] = {
     "archive": Preset(
         name="archive",
@@ -56,10 +67,11 @@ PRESETS: dict[str, Preset] = {
         cpu_preset="medium",
         nvenc_cq=30,
         nvenc_preset="p7",
-        amf_qp=30,
-        qsv_quality=30,
+        amf_qp=32,
+        qsv_quality=28,
         skip_bitrate=8_000_000,
         estimated_ratio=0.25,
+        ssim_threshold=0.94,
     ),
     "balanced": Preset(
         name="balanced",
@@ -68,10 +80,11 @@ PRESETS: dict[str, Preset] = {
         cpu_preset="medium",
         nvenc_cq=27,
         nvenc_preset="p5",
-        amf_qp=27,
+        amf_qp=30,
         qsv_quality=26,
         skip_bitrate=10_000_000,
         estimated_ratio=0.40,
+        ssim_threshold=0.95,
     ),
     "quality": Preset(
         name="quality",
@@ -80,10 +93,11 @@ PRESETS: dict[str, Preset] = {
         cpu_preset="slow",
         nvenc_cq=23,
         nvenc_preset="p6",
-        amf_qp=23,
-        qsv_quality=22,
+        amf_qp=29,
+        qsv_quality=25,
         skip_bitrate=14_000_000,
         estimated_ratio=0.55,
+        ssim_threshold=0.96,
     ),
 }
 

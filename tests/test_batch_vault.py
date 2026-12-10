@@ -72,6 +72,7 @@ class BloatedEncoder:
         *,
         on_progress: object = None,
         ffmpeg: str = "ffmpeg",
+        cfr: object = None,
     ) -> EncodeResult:
         self.calls += 1
         partial = partial_path(Path(final))

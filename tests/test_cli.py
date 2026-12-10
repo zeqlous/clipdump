@@ -123,6 +123,31 @@ def test_compress_help_lists_the_options() -> None:
         assert option in text
 
 
+def test_compress_help_names_each_presets_ssim_threshold() -> None:
+    # Undo Rich's box borders and line wrapping before searching.
+    text = " ".join(plain(invoke("compress", "--help")).replace("│", " ").split())
+    assert "archive 0.94, balanced 0.95, quality 0.96" in text
+
+
+@pytest.mark.parametrize(
+    ("args", "shown"),
+    [
+        (["--preset", "archive"], "0.94"),
+        (["--preset", "quality"], "0.96"),
+        ([], "0.95"),  # balanced is the default preset
+        (["--preset", "quality", "--ssim-threshold", "0.9"], "0.9"),  # the override wins
+    ],
+)
+def test_compress_uses_the_presets_ssim_threshold_unless_overridden(
+    library: Path, tmp_path: Path, args: list[str], shown: str
+) -> None:
+    result = invoke(
+        "compress", library, "--out", tmp_path / "out", "--dry-run", "--encoder", "cpu", *args
+    )
+    assert result.exit_code == 0, result.output
+    assert re.search(rf"Min SSIM: {re.escape(shown)}$", plain(result), re.MULTILINE)
+
+
 def test_version() -> None:
     result = invoke("--version")
     assert result.exit_code == 0
@@ -266,6 +291,7 @@ def bloat_encodes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         *,
         on_progress: object = None,
         ffmpeg: str = "ffmpeg",
+        cfr: object = None,
     ) -> EncodeResult:
         calls.append(Path(source).name)
         partial = partial_path(Path(final))

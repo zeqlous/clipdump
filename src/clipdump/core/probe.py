@@ -29,6 +29,13 @@ class VideoStream:
     bit_rate: int | None  # bits per second; many containers (MKV) don't store it
     pix_fmt: str | None
     nb_frames: int | None  # only present in some containers (MP4 yes, MKV usually no)
+    # Exact rates, kept as fractions so 30000/1001 survives. r_frame_rate is the stream's
+    # nominal rate; avg_frame_rate is frames / duration. A recorder that drops frames gives
+    # an average below the nominal rate (variable frame rate, VFR).
+    r_frame_rate: Fraction | None = None
+    avg_frame_rate: Fraction | None = None
+    start_time: float | None = None  # seconds; where the stream's first frame sits
+    duration: float | None = None  # seconds; the stream's own, not the container's
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +59,7 @@ class MediaInfo:
     video_streams: tuple[VideoStream, ...]  # real video only; cover art is excluded
     audio_streams: tuple[AudioStream, ...]
     tags: dict[str, str]  # container-level metadata, keys lowercased
+    start_time: float = 0.0  # seconds; the earliest stream start. FFmpeg measures from here.
 
     @property
     def video(self) -> VideoStream:
@@ -82,7 +90,7 @@ def _to_float(value: Any) -> float | None:
         return None
 
 
-def _fraction_to_float(value: Any) -> float | None:
+def _to_fraction(value: Any) -> Fraction | None:
     """Parse "30000/1001" style rates. Returns None for "0/0", "N/A", or garbage."""
     if not value:
         return None
@@ -90,7 +98,12 @@ def _fraction_to_float(value: Any) -> float | None:
         rate = Fraction(str(value))
     except (ValueError, ZeroDivisionError):
         return None
-    return float(rate) if rate > 0 else None
+    return rate if rate > 0 else None
+
+
+def _fraction_to_float(value: Any) -> float | None:
+    rate = _to_fraction(value)
+    return float(rate) if rate is not None else None
 
 
 def _lower_tags(raw: Any) -> dict[str, str]:
@@ -118,6 +131,10 @@ def _parse_video(stream: dict[str, Any]) -> VideoStream:
         bit_rate=_to_int(stream.get("bit_rate")),
         pix_fmt=stream.get("pix_fmt"),
         nb_frames=_to_int(stream.get("nb_frames")),
+        r_frame_rate=_to_fraction(stream.get("r_frame_rate")),
+        avg_frame_rate=_to_fraction(stream.get("avg_frame_rate")),
+        start_time=_to_float(stream.get("start_time")),
+        duration=_to_float(stream.get("duration")),
     )
 
 
@@ -172,6 +189,7 @@ def parse_probe_output(data: dict[str, Any], path: Path) -> MediaInfo:
         video_streams=video,
         audio_streams=audio,
         tags=_lower_tags(fmt.get("tags")),
+        start_time=_to_float(fmt.get("start_time")) or 0.0,
     )
 
 

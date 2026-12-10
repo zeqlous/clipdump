@@ -7,17 +7,26 @@ explain non-obvious decisions in 2-3 sentences when you report back).
 Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 
 ## Scope
-- **v0.1 (done, tagged):** core library + CLI for batch HEVC compression with verification.
-- **v0.2 (current):** SQLite vault, "larger" memory, `stats`, real-clip calibration fixes.
-- **v0.3:** trim, size-capped export, compilations, opt-in replace-original with quarantine.
+- **v0.1 (done):** core library + CLI for batch HEVC compression with verification.
+- **v0.2 (done, 0.2.0):** SQLite vault, "larger" memory, `stats`, library root and conflict
+  rules, real-clip calibration (QSV VFR fix, per-preset SSIM thresholds, QSV/AMF values).
+- **v0.3 (next):** trim, size-capped export, compilations, opt-in replace-original with
+  quarantine.
 - **v0.4+:** PySide6 GUI, libmpv trim UI.
 - All logic lives in the UI-free core (`clipdump.core`). `cli.py` is a thin client.
 
 ## Environment
 - Windows 10/11, PowerShell, Python 3.12, venv at `.venv` (activate before running anything),
   FFmpeg/ffprobe on PATH (tested with 9.1).
-- Author's machine: Lenovo Yoga 7i, integrated Intel graphics. QSV works; NVENC/AMF are
-  compiled into ffmpeg but fail the real test encode. Only QSV is hardware-tested.
+- Author's machines:
+  - Desktop: AMD Radeon RX 6700 XT + Intel UHD 770. AMF and QSV both pass the real test
+    encode (hardware tests run both). NVENC fails.
+  - Laptop: Lenovo Yoga 7i, integrated Intel graphics. QSV only; NVENC/AMF are compiled into
+    ffmpeg but fail the real test encode.
+  - NVENC has never been hardware-tested.
+- Real test clips (copies, never the library): `C:\clipdump-test\clips`, AMD ReLive recordings
+  (120 fps H.264 VFR, 60 fps HEVC). Scratch output only under `C:\clipdump-test\scratch`, and
+  only when the user gives those paths in the conversation (invariant 11).
 - Library: ~350 GB, 50+ games, clips mostly 1-10 min (some 45-60 min), 20-35 Mbps sources.
 
 ## Stack
@@ -108,9 +117,21 @@ clipdump stats --out <dir>
 - Vault schema changes go in a new `MIGRATIONS` entry; never edit a released one.
 - Skipped files are not copied to the output folder.
 - Subtitle/data streams dropped; only the first video stream is mapped; 10-bit sources are
-  converted to 8-bit; VFR sources may need `-fps_mode passthrough` if frame checks fail.
-- Savings estimates are rough and over-optimistic on tiny files (container overhead).
-- Presets are starting values; tune against real clips (QSV balanced scored SSIM 0.996 on
-  a synthetic clip).
+  converted to 8-bit.
+- VFR sources are converted to constant rate on QSV only (`encoder.cfr_rate`); encode and
+  verify must get the same rate (the batch passes one value to both). A VFR source whose
+  nominal rate is implausible is left as is, so QSV may still fail verification on it.
+- Savings estimates are rough: over-optimistic on tiny files (container overhead) and on
+  120 fps game footage (`estimated_ratio` not calibrated yet).
+- QSV and AMF presets are calibrated on real clips (see the comment in `presets.py`); CPU and
+  NVENC values are still starting values.
+- SSIM pairing (`measure_ssim`): nearest timestamp for normal encodes, latest-at-or-before for
+  constant-rate outputs. Don't go back to `setpts=PTS-STARTPTS`: it misaligns MP4s whose video
+  starts a fraction of a frame late. `tests/test_verify.py` covers both.
+- MPEG-TS sources with a start offset fail SSIM measurement mid-file; MKVs written with
+  `-output_ts_offset` fail the duration check. Both fail safe; not fixed yet.
+- A synthetic file that reproduces QSV's out-of-order timestamps is hard to make: ffmpeg's
+  best-effort timestamp guess hides a lone inversion in a short clip. The decode check's
+  message is unit-tested instead; the real case is the QSV hardware test on the VFR fixture.
 - CI note: Typer forces colored output on GitHub Actions, so CLI tests that read help text
   strip ANSI codes first (`plain()` helper in tests/test_cli.py).

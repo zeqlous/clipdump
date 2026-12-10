@@ -16,8 +16,10 @@ VIDEO_EXTENSIONS = frozenset(
 # hold HEVC plus any number of audio tracks with their metadata.
 KEEP_CONTAINERS = frozenset({".mp4", ".mkv", ".mov", ".m4v"})
 
-# Windows system folders that can appear at the root of a drive.
-_SKIP_DIRS = frozenset({"$recycle.bin", "system volume information"})
+# Windows system folders that can appear at the root of a drive, and clipdump's quarantine of
+# replaced originals (see quarantine.py), which must never be scanned or compressed.
+QUARANTINE_DIRNAME = ".clipdump-quarantine"
+_SKIP_DIRS = frozenset({"$recycle.bin", "system volume information", QUARANTINE_DIRNAME})
 
 
 class ScanError(Exception):

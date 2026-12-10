@@ -1,0 +1,176 @@
+"""Tests for clipdump.core.trim: pure range/keyframe logic, then real cuts with ffmpeg."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from clipdump.core import trim as trim_module
+from clipdump.core.encoder import EncodeOptions, partial_path
+from clipdump.core.job import JobError
+from clipdump.core.outputs import OUTPUT_TAG
+from clipdump.core.presets import Encoder, get_preset
+from clipdump.core.probe import probe
+from clipdump.core.trim import (
+    build_trim_command,
+    check_range,
+    parse_keyframes,
+    snap_to_keyframe,
+    trim,
+)
+
+FAST = EncodeOptions(get_preset("archive"), Encoder.CPU)
+
+
+def arg_after(args: list[str], flag: str) -> str:
+    return args[args.index(flag) + 1]
+
+
+# --- Pure -----------------------------------------------------------------------------------
+
+
+def test_check_range_accepts_a_valid_range() -> None:
+    check_range(1.0, 2.0, 3.0)
+    check_range(0.0, 3.0, 3.0)  # the whole clip
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "message"),
+    [(2.0, 2.0, "after --start"), (2.0, 1.0, "after --start"), (0.0, 3.5, "past the end")],
+)
+def test_check_range_rejects(start: float, end: float, message: str) -> None:
+    with pytest.raises(JobError, match=message):
+        check_range(start, end, 3.0)
+
+
+def test_parse_keyframes_keeps_only_keyframes_relative_to_the_file_start() -> None:
+    data = {
+        "packets": [
+            {"pts_time": "10.500000", "flags": "K__"},
+            {"pts_time": "10.533333", "flags": "___"},
+            {"pts_time": "N/A", "flags": "K__"},
+            {"pts_time": "11.500000", "flags": "K_"},
+        ]
+    }
+    assert parse_keyframes(data, file_start=10.5) == [0.0, 1.0]
+    assert parse_keyframes({}) == []
+
+
+def test_snap_to_keyframe() -> None:
+    keyframes = [0.0, 2.0, 4.0]
+    assert snap_to_keyframe(keyframes, 3.9) == 2.0
+    assert snap_to_keyframe(keyframes, 4.0) == 4.0
+    assert snap_to_keyframe(keyframes, 3.9999999) == 4.0  # rounding in the stored times
+    assert snap_to_keyframe([1.0], 0.5) is None
+
+
+def test_copy_command_is_lossless_and_tagged() -> None:
+    cmd = build_trim_command(Path("in.mp4"), Path("out.mp4"), 2.0, 5.0)
+    assert arg_after(cmd, "-c") == "copy"
+    assert float(arg_after(cmd, "-ss")) == pytest.approx(2.001)  # nudged onto the keyframe
+    assert float(arg_after(cmd, "-t")) == pytest.approx(3.0)
+    assert arg_after(cmd, "-map_chapters") == "-1"
+    assert arg_after(cmd, "-metadata").startswith(f"{OUTPUT_TAG}=trim ")
+    assert cmd[-1] == str(partial_path(Path("out.mp4")))
+
+
+def test_precise_command_reencodes_from_the_exact_start() -> None:
+    cmd = build_trim_command(Path("in.mp4"), Path("out.mkv"), 2.5, 4.0, precise=FAST)
+    assert float(arg_after(cmd, "-ss")) == pytest.approx(2.5)
+    assert arg_after(cmd, "-c:v") == "libx265"
+    assert arg_after(cmd, "-c:a") == "copy"
+    assert "-tag:v" not in cmd  # mkv
+
+
+# --- Real cuts --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
+def test_lossless_trim_snaps_to_the_previous_keyframe(
+    clip_keyframes: Path, tmp_path: Path, suffix: str
+) -> None:
+    before = clip_keyframes.stat()
+    final = tmp_path / f"cut{suffix}"
+    result = trim(clip_keyframes, final, 2.5, 5.0)
+
+    assert result.start == pytest.approx(2.0)
+    assert result.snapped
+    assert result.report.passed
+    info = probe(final)
+    assert info.duration == pytest.approx(3.0, abs=0.5)
+    assert len(info.audio_streams) == 2
+    assert info.video.codec_name == "h264"  # copied, not re-encoded
+    assert info.tags[OUTPUT_TAG].startswith("trim ")
+    assert not partial_path(final).exists()
+    after = clip_keyframes.stat()
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+
+def test_lossless_trim_on_a_keyframe_is_not_snapped(clip_keyframes: Path, tmp_path: Path) -> None:
+    result = trim(clip_keyframes, tmp_path / "cut.mp4", 3.0, 4.0)
+    assert result.start == pytest.approx(3.0)
+    assert not result.snapped
+
+
+def test_precise_trim_is_frame_exact(clip_keyframes: Path, tmp_path: Path) -> None:
+    final = tmp_path / "precise.mp4"
+    result = trim(clip_keyframes, final, 2.5, 4.0, precise=FAST)
+    assert result.start == 2.5
+    info = probe(final)
+    assert info.video.codec_name == "hevc"
+    assert info.duration == pytest.approx(1.5, abs=0.1)
+    assert info.tags[OUTPUT_TAG].startswith("trim --precise ")
+
+
+def test_trim_refuses_an_existing_output(clip_keyframes: Path, tmp_path: Path) -> None:
+    final = tmp_path / "taken.mp4"
+    final.write_bytes(b"precious")
+    with pytest.raises(JobError, match="already exists"):
+        trim(clip_keyframes, final, 1.0, 2.0)
+    assert final.read_bytes() == b"precious"
+
+
+def test_trim_refuses_to_write_over_its_source(clip_keyframes: Path, tmp_path: Path) -> None:
+    source = tmp_path / "src.mp4"
+    source.write_bytes(clip_keyframes.read_bytes())
+    with pytest.raises(JobError):
+        trim(source, source, 1.0, 2.0)
+    assert source.read_bytes() == clip_keyframes.read_bytes()
+
+
+def test_trim_rejects_a_range_past_the_end(clip_keyframes: Path, tmp_path: Path) -> None:
+    with pytest.raises(JobError, match="past the end"):
+        trim(clip_keyframes, tmp_path / "cut.mp4", 1.0, 60.0)
+    assert not (tmp_path / "cut.mp4").exists()
+
+
+def test_ctrl_c_removes_the_partial(
+    clip_keyframes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    final = tmp_path / "cut.mp4"
+
+    def interrupted(cmd: list[str], on_progress: object = None, **_: object) -> None:
+        Path(cmd[-1]).write_bytes(b"half")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(trim_module, "run_ffmpeg", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        trim(clip_keyframes, final, 1.0, 2.0)
+    assert not partial_path(final).exists()
+    assert not final.exists()
+
+
+def test_failed_verification_keeps_nothing(
+    clip_keyframes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    final = tmp_path / "cut.mp4"
+
+    def garbage(cmd: list[str], on_progress: object = None, **_: object) -> None:
+        Path(cmd[-1]).write_bytes(b"not a video")
+
+    monkeypatch.setattr(trim_module, "run_ffmpeg", garbage)
+    with pytest.raises(JobError, match="verification failed"):
+        trim(clip_keyframes, final, 1.0, 2.0)
+    assert not partial_path(final).exists()
+    assert not final.exists()

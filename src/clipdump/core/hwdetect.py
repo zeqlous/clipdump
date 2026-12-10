@@ -10,6 +10,7 @@ import functools
 import re
 import shutil
 import subprocess
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from clipdump.core.presets import Encoder, get_preset, video_args
@@ -31,18 +32,28 @@ class HardwareReport:
     working: frozenset[Encoder]  # passed a real test encode (CPU counts if listed)
 
 
-def parse_encoder_list(text: str) -> frozenset[Encoder]:
-    """Extract the HEVC encoders we know about from `ffmpeg -encoders` output."""
-    names = {m.group(1) for line in text.splitlines() if (m := _ENCODER_ROW.match(line))}
-    return frozenset(e for e in Encoder if e.ffmpeg_name in names)
+def parse_encoder_list(text: str, names: Mapping[Encoder, str] | None = None) -> frozenset[Encoder]:
+    """Extract the encoders we know about from `ffmpeg -encoders` output.
+
+    `names` maps each Encoder to the ffmpeg encoder to look for; default: the HEVC ones.
+    """
+    found = {m.group(1) for line in text.splitlines() if (m := _ENCODER_ROW.match(line))}
+    return frozenset(e for e in Encoder if (names or _HEVC_NAMES)[e] in found)
 
 
-def _test_encode(encoder: Encoder, ffmpeg: str, timeout: float = 30.0) -> bool:
-    """Encode ~0.5 s of synthetic video to the null muxer with the real balanced-preset flags."""
+_HEVC_NAMES: dict[Encoder, str] = {e: e.ffmpeg_name for e in Encoder}
+
+
+def _test_encode(
+    encoder: Encoder, ffmpeg: str, timeout: float = 30.0, args: list[str] | None = None
+) -> bool:
+    """Encode ~0.5 s of synthetic video to the null muxer with the real flags (default: the
+    balanced preset's HEVC flags)."""
+    video = args if args is not None else video_args(get_preset("balanced"), encoder)
     cmd = [
         ffmpeg, "-hide_banner", "-loglevel", "error",
         "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=0.5",
-        *video_args(get_preset("balanced"), encoder),
+        *video,
         "-f", "null", "-",
     ]  # fmt: skip
     try:
@@ -78,6 +89,33 @@ def detect_encoders(ffmpeg: str = "ffmpeg") -> HardwareReport:
     listed = parse_encoder_list(result.stdout)
     working = {Encoder.CPU} if Encoder.CPU in listed else set()
     working.update(e for e in HARDWARE_PRIORITY if e in listed and _test_encode(e, exe))
+    return HardwareReport(listed=listed, working=frozenset(working))
+
+
+def detect_encoders_with(
+    names: Mapping[Encoder, str],
+    test_args: Callable[[Encoder], list[str]],
+    ffmpeg: str = "ffmpeg",
+) -> HardwareReport:
+    """Like `detect_encoders`, for another codec: `names` gives each Encoder's ffmpeg encoder
+    and `test_args` the real video arguments to test-encode with. Not cached; callers cache."""
+    exe = shutil.which(ffmpeg)
+    if exe is None:
+        raise EncoderUnavailableError("ffmpeg was not found on PATH")
+    result = subprocess.run(
+        [exe, "-hide_banner", "-encoders"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+    listed = parse_encoder_list(result.stdout, names)
+    working = {Encoder.CPU} if Encoder.CPU in listed else set()
+    working.update(
+        e for e in HARDWARE_PRIORITY if e in listed and _test_encode(e, exe, args=test_args(e))
+    )
     return HardwareReport(listed=listed, working=frozenset(working))
 
 

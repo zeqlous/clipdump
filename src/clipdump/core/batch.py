@@ -39,6 +39,7 @@ from clipdump.core.library import (
 )
 from clipdump.core.presets import estimate_output_size, skip_reason
 from clipdump.core.probe import MediaInfo, ProbeError, parse_probe_output, run_ffprobe
+from clipdump.core.quarantine import QuarantineError, replaced_paths
 from clipdump.core.scan import VideoFile, output_path, scan
 from clipdump.core.vault import (
     Fingerprint,
@@ -255,10 +256,15 @@ def process_file(
     hooks: BatchHooks | None = None,
     *,
     session: VaultSession | None = None,
+    replaced: frozenset[str] = frozenset(),
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
 ) -> FileResult:
-    """Handle one file end to end. Ctrl+C propagates (after the partial is removed)."""
+    """Handle one file end to end. Ctrl+C propagates (after the partial is removed).
+
+    `replaced` holds the path keys of files that `clipdump replace` put in place of their
+    originals: those are compressed already and are never re-encoded.
+    """
     hooks = hooks or BatchHooks()
     session = session or VaultSession(None, dry_run=options.dry_run)
     final = output_path(video, out_dir)
@@ -266,6 +272,8 @@ def process_file(
     # Whether a file is done is read from the filesystem on purpose: the vault is never asked
     # (it only caches the probes this check needs).
     fp = fingerprint(video)
+    if fp.path_key in replaced:
+        return FileResult(video, Status.SKIPPED, "replaced by clipdump (original in quarantine)")
     if final.exists():
         return _check_existing(video, fp, final, options, session, ffprobe)
 
@@ -465,6 +473,10 @@ def run_batch(
     root = library.path
 
     files = scan(source, exclude=out, root=root)  # never rescan our own results
+    try:
+        replaced = replaced_paths(root)
+    except QuarantineError as exc:
+        raise BatchError(str(exc)) from exc
     if library.needs_write and files and not options.dry_run:
         try:
             write_marker(out, root)
@@ -490,7 +502,14 @@ def run_batch(
                 hooks.on_file(index, len(files), video)
             try:
                 file_result = process_file(
-                    video, out, options, hooks, session=session, ffmpeg=ffmpeg, ffprobe=ffprobe
+                    video,
+                    out,
+                    options,
+                    hooks,
+                    session=session,
+                    replaced=replaced,
+                    ffmpeg=ffmpeg,
+                    ffprobe=ffprobe,
                 )
             except Exception as exc:  # a bug or odd I/O error in one file must not end the run
                 file_result = FileResult(video, Status.FAILED, f"{type(exc).__name__}: {exc}")

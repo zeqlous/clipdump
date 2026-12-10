@@ -97,6 +97,16 @@ class Outcome:
 
 
 @dataclass(frozen=True, slots=True)
+class CompressedOutput:
+    """A ledger entry for a file that was compressed and committed: candidates for replace."""
+
+    fingerprint: Fingerprint  # the source as it was when compressed
+    source_root: str  # the library root of that run; `relative` is measured from it
+    relative: str
+    output_path: str
+
+
+@dataclass(frozen=True, slots=True)
 class LargerRecord:
     """A remembered "output was not smaller than the source" for one file version."""
 
@@ -415,6 +425,23 @@ class Vault:
             encoder=row["encoder"],
             output_bytes=row["output_bytes"],
         )
+
+    def compressed_outputs(self) -> list[CompressedOutput]:
+        """Every "compressed" outcome that recorded an output path, newest first."""
+        rows = self._conn.execute(
+            "SELECT o.path_key, o.size_bytes, o.mtime_ns, o.relative, o.output_path,"
+            " r.source_root FROM outcomes o JOIN runs r ON r.id = o.run_id"
+            " WHERE o.status = 'compressed' AND o.output_path IS NOT NULL ORDER BY o.id DESC"
+        ).fetchall()
+        return [
+            CompressedOutput(
+                Fingerprint(r["path_key"], r["size_bytes"], r["mtime_ns"]),
+                r["source_root"],
+                r["relative"],
+                r["output_path"],
+            )
+            for r in rows
+        ]
 
     # --- Snapshots ---
 

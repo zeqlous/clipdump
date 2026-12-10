@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
+from collections.abc import Callable
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -45,14 +46,38 @@ from clipdump.core.batch import (
     check_paths,
     run_batch,
 )
+from clipdump.core.compile import CompileResult, compile_clips, plan_compile
 from clipdump.core.encoder import AudioMode, EncodeOptions
 from clipdump.core.encoder import Progress as EncodeProgress
+from clipdump.core.export import Codec, ExportPlan, ExportResult, detect_export_encoders, export
 from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, resolve_encoder
-from clipdump.core.library import LibraryRoot
+from clipdump.core.job import JobError, JobFailed, JobHooks
+from clipdump.core.library import LibraryError, LibraryRoot, read_marker
 from clipdump.core.presets import DEFAULT_PRESET, PRESETS, Encoder, Preset, get_preset
 from clipdump.core.probe import MediaInfo
+from clipdump.core.quarantine import (
+    MoveResult,
+    PurgeRefused,
+    PurgeReport,
+    QuarantineError,
+    ReplaceRefused,
+    State,
+    confirm_and_purge,
+    confirm_and_replace,
+    is_interactive,
+    load_manifest,
+    load_retention,
+    log_to_vault,
+    plan_replace,
+    purge,
+    quarantine_root,
+    restore,
+    save_retention,
+)
 from clipdump.core.scan import ScanError, VideoFile
 from clipdump.core.stats import StatsError, StatsReport, build_report
+from clipdump.core.trim import trim
+from clipdump.core.units import format_time, parse_size, parse_time
 from clipdump.core.vault import GameSnapshot, Vault, VaultError, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
@@ -68,6 +93,16 @@ class EncoderChoice(StrEnum):
 class AudioChoice(StrEnum):
     ALL = "all"
     FIRST = "first"
+
+
+class MixChoice(StrEnum):
+    MIX = "mix"
+    FIRST = "first"
+
+
+class CodecChoice(StrEnum):
+    H264 = "h264"
+    HEVC = "hevc"
 
 
 PRESET_HELP = f"Quality preset: {', '.join(PRESETS)}."
@@ -589,6 +624,10 @@ def compress_cmd(
     except BatchError as exc:
         _fail(str(exc))
     chosen = _choose_encoder(console, encoder)
+    if not dry_run:  # a dry run writes (and deletes) nothing
+        _auto_purge(
+            console, library.path, None if no_vault else vault_file or default_vault_path(out)
+        )
     audio: AudioMode = "first" if keep_audio_tracks is AudioChoice.FIRST else "all"
     options = BatchOptions(
         encode=EncodeOptions(preset_obj, chosen, audio),
@@ -819,3 +858,636 @@ def stats_cmd(
         "[dim]Potential saving: what replacing the compressed originals would free (originals "
         "are kept for now). Snapshots are taken at the end of each complete `compress` run.[/]"
     )
+
+
+# --- Single-file commands (trim, export, compile) -------------------------------------------
+
+
+class _JobView:
+    """One progress bar per stage of a single-file job (copy/encode passes, verifying)."""
+
+    def __init__(self, progress: RichProgress) -> None:
+        self._progress = progress
+        self._task: TaskID | None = None
+        self._total = 0.0
+
+    def on_stage(self, label: str, seconds: float) -> None:
+        if self._task is not None:
+            self._progress.remove_task(self._task)
+        self._total = seconds
+        self._task = self._progress.add_task(
+            escape(label), total=seconds or None, eta=None, speed=""
+        )
+
+    def on_progress(self, update: EncodeProgress) -> None:
+        if self._task is None or not self._total:
+            return
+        speed = f"{update.speed:.1f}x" if update.speed is not None else ""
+        self._progress.update(
+            self._task,
+            completed=min(update.out_time, self._total),
+            eta=update.eta(self._total),
+            speed=speed,
+        )
+
+    def hooks(self) -> JobHooks:
+        return JobHooks(on_stage=self.on_stage, on_progress=self.on_progress)
+
+
+def _parse_time_option(name: str, text: str | None) -> float | None:
+    if text is None:
+        return None
+    try:
+        return parse_time(text)
+    except ValueError as exc:
+        _fail(f"{name}: {exc}")
+
+
+def _run_job[T](console: Console, job: Callable[[JobHooks], T]) -> T:
+    """Run a single-file job with a progress bar. Maps its errors to exit codes:
+    2 for bad arguments (nothing written), 1 for a failed output, 130 for Ctrl+C."""
+    progress = _encode_progress(console)
+    view = _JobView(progress)
+    try:
+        with progress:
+            return job(view.hooks())
+    except KeyboardInterrupt:
+        console.print("[yellow]Interrupted. The partial file was removed; nothing was kept.[/]")
+        raise typer.Exit(130) from None
+    except JobFailed as exc:
+        Console(stderr=True).print(f"[bold red]FAILED:[/] {escape(str(exc))}")
+        console.print("Nothing was kept; the input was not changed.")
+        raise typer.Exit(1) from None
+    except JobError as exc:
+        _fail(str(exc))
+
+
+@app.command("trim")
+def trim_cmd(
+    file: Annotated[
+        Path, typer.Argument(exists=True, dir_okay=False, help="The clip to cut from.")
+    ],
+    start: Annotated[str, typer.Option("--start", help="Start: seconds or [h:]mm:ss(.ms).")],
+    end: Annotated[str, typer.Option("--end", help="End: seconds or [h:]mm:ss(.ms).")],
+    out: Annotated[
+        Path,
+        typer.Option("--out", "-o", dir_okay=False, help="New file to write (never overwritten)."),
+    ],
+    precise: Annotated[
+        bool,
+        typer.Option(
+            "--precise",
+            help="Re-encode (HEVC, like compress) for a frame-exact cut. Default: lossless "
+            "copy, with the start moved back to the previous keyframe.",
+        ),
+    ] = False,
+    preset: Annotated[
+        str, typer.Option("--preset", "-p", help=f"{PRESET_HELP} Only with --precise.")
+    ] = DEFAULT_PRESET,
+    encoder: Annotated[
+        EncoderChoice,
+        typer.Option(
+            "--encoder", "-e", case_sensitive=False, help="Video encoder. Only with --precise."
+        ),
+    ] = EncoderChoice.AUTO,
+) -> None:
+    """Cut a time range out of a clip into a new file. The clip itself is never changed."""
+    console = Console()
+    start_s = _parse_time_option("--start", start)
+    end_s = _parse_time_option("--end", end)
+    assert start_s is not None and end_s is not None
+    options = None
+    if precise:
+        options = EncodeOptions(_load_preset(preset), _choose_encoder(console, encoder))
+        console.print(
+            f"[bold]Precise cut:[/] {options.preset.name} preset, "
+            f"{options.encoder.value} ({options.encoder.ffmpeg_name})"
+        )
+    result = _run_job(
+        console, lambda hooks: trim(file, out, start_s, end_s, precise=options, hooks=hooks)
+    )
+    console.print(
+        f"[green]done[/] {escape(str(result.output))}: "
+        f"{format_time(result.start)} - {format_time(result.end)} "
+        f"({format_duration(result.end - result.start)}), {format_size(result.size_bytes)}"
+    )
+    if result.snapped:
+        moved = result.requested_start - result.start
+        console.print(
+            f"[yellow]The start moved back {moved:.3f} s to the keyframe at "
+            f"{format_time(result.start)}[/] (a lossless cut must start on one; "
+            "--precise cuts exactly)."
+        )
+
+
+def _parse_size_option(text: str) -> int:
+    try:
+        return parse_size(text)
+    except ValueError as exc:
+        _fail(f"--max-size: {exc}")
+
+
+def _choose_export_encoder(console: Console, requested: EncoderChoice, codec: Codec) -> Encoder:
+    if requested is EncoderChoice.CPU:
+        return Encoder.CPU  # no hardware test needed
+    with console.status("Checking available encoders..."):
+        try:
+            return resolve_encoder(requested.value, detect_export_encoders(codec))
+        except (EncoderUnavailableError, ValueError) as exc:
+            _fail(str(exc))
+
+
+def _print_export_plan(console: Console, plan: ExportPlan) -> None:
+    audio = f"{plan.audio_bitrate // 1000} kbps AAC stereo" if plan.audio_bitrate else "none"
+    console.print(
+        f"[bold]Plan:[/] {plan.width}x{plan.height} at {float(plan.fps):g} fps, "
+        f"video {format_bitrate(plan.video_bitrate)}, audio {audio}, "
+        f"{format_duration(plan.duration)} ({format_time(plan.start)} - "
+        f"{format_time(plan.start + plan.duration)})"
+    )
+    for change in plan.changes:
+        console.print(f"[yellow]Changed to fit:[/] {escape(change)}")
+
+
+def _print_export_result(console: Console, result: ExportResult) -> None:
+    retries = f", after {result.attempts - 1} retr{'y' if result.attempts == 2 else 'ies'}"
+    console.print(
+        f"[green]done[/] {escape(str(result.output))}: {result.size_bytes:,} bytes "
+        f"({result.size_bytes / result.cap_bytes:.1%} of the {result.cap_bytes:,}-byte cap"
+        f"{retries if result.attempts > 1 else ''})"
+    )
+    if result.ssim_scores:
+        listed = ", ".join(f"{s:.4f}" for s in result.ssim_scores)
+        console.print(
+            f"SSIM vs source: worst {min(result.ssim_scores):.4f} ({listed}); "
+            "for information, not a pass/fail bar"
+        )
+    else:
+        console.print("[dim]SSIM vs source could not be measured.[/]")
+
+
+@app.command("export")
+def export_cmd(
+    file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="The clip to export.")],
+    max_size: Annotated[
+        str,
+        typer.Option("--max-size", help="Size cap, e.g. 10MB (1,000,000 bytes per MB) or 8MiB."),
+    ],
+    out: Annotated[
+        Path,
+        typer.Option("--out", "-o", dir_okay=False, help="New file to write (never overwritten)."),
+    ],
+    start: Annotated[
+        str | None, typer.Option("--start", help="Start: seconds or [h:]mm:ss(.ms).")
+    ] = None,
+    end: Annotated[
+        str | None, typer.Option("--end", help="End: seconds or [h:]mm:ss(.ms).")
+    ] = None,
+    codec: Annotated[
+        CodecChoice,
+        typer.Option(
+            "--codec", case_sensitive=False, help="h264 plays everywhere; hevc is smaller."
+        ),
+    ] = CodecChoice.H264,
+    encoder: Annotated[
+        EncoderChoice,
+        typer.Option(
+            "--encoder",
+            "-e",
+            case_sensitive=False,
+            help="cpu is two-pass and hits the size most accurately; hardware is one pass.",
+        ),
+    ] = EncoderChoice.CPU,
+    audio: Annotated[
+        MixChoice,
+        typer.Option(
+            "--audio",
+            case_sensitive=False,
+            help="mix: all tracks into one stereo track; first: track 1 only.",
+        ),
+    ] = MixChoice.MIX,
+) -> None:
+    """Export a clip (or part of it) as a new file at or under a size cap, e.g. for Discord."""
+    console = Console()
+    cap = _parse_size_option(max_size)
+    start_s = _parse_time_option("--start", start)
+    end_s = _parse_time_option("--end", end)
+    codec_obj = Codec(codec.value)
+    chosen = _choose_export_encoder(console, encoder, codec_obj)
+    console.print(
+        f"[bold]Export:[/] {codec_obj.value} via {chosen.value}, cap {cap:,} bytes, "
+        f"audio {audio.value}"
+    )
+    mix = "first" if audio is MixChoice.FIRST else "mix"
+    result = _run_job(
+        console,
+        lambda hooks: export(
+            file,
+            out,
+            cap,
+            start=start_s,
+            end=end_s,
+            codec=codec_obj,
+            encoder=chosen,
+            audio=mix,
+            hooks=hooks,
+            on_plan=lambda plan: _print_export_plan(console, plan),
+        ),
+    )
+    _print_export_result(console, result)
+
+
+def _print_compile_result(console: Console, result: CompileResult) -> None:
+    if result.copied:
+        how = "joined losslessly (stream copy)"
+    elif result.fell_back:
+        how = "re-encoded (the lossless join failed verification)"
+    else:
+        how = "re-encoded"
+    if result.fell_back:
+        console.print(f"[yellow]Lossless join failed:[/] {escape(result.copy_failure)}")
+    if result.export is not None:
+        _print_export_result(console, result.export)
+        console.print(f"Clips were {how} first, then exported under the cap.")
+        return
+    console.print(
+        f"[green]done[/] {escape(str(result.output))}: {how}, "
+        f"{format_duration(result.duration)}, {format_size(result.size_bytes)}"
+    )
+
+
+@app.command("compile")
+def compile_cmd(
+    files: Annotated[
+        list[Path],
+        typer.Argument(exists=True, dir_okay=False, help="Two or more clips, in order."),
+    ],
+    out: Annotated[
+        Path,
+        typer.Option("--out", "-o", dir_okay=False, help="New file to write (never overwritten)."),
+    ],
+    max_size: Annotated[
+        str | None,
+        typer.Option("--max-size", help="Export the result under this size, e.g. 10MB."),
+    ] = None,
+    preset: Annotated[
+        str,
+        typer.Option("--preset", "-p", help=f"{PRESET_HELP} Used when the clips are re-encoded."),
+    ] = DEFAULT_PRESET,
+    encoder: Annotated[
+        EncoderChoice | None,
+        typer.Option(
+            "--encoder",
+            "-e",
+            case_sensitive=False,
+            help="Video encoder for every encode. Default: auto to re-encode clips, "
+            "cpu for the --max-size export.",
+            show_default=False,
+        ),
+    ] = None,
+    codec: Annotated[
+        CodecChoice,
+        typer.Option("--codec", case_sensitive=False, help="With --max-size: h264 or hevc."),
+    ] = CodecChoice.H264,
+    audio: Annotated[
+        MixChoice,
+        typer.Option(
+            "--audio", case_sensitive=False, help="With --max-size: mix all tracks, or first."
+        ),
+    ] = MixChoice.MIX,
+) -> None:
+    """Join clips, in order, into one new file. Lossless when they match; inputs never change."""
+    console = Console()
+    cap = _parse_size_option(max_size) if max_size is not None else None
+    preset_obj = _load_preset(preset)
+    try:
+        plan = plan_compile(files)
+    except JobError as exc:
+        _fail(str(exc))
+    if plan.can_copy:
+        console.print(f"[bold]Join:[/] {len(files)} matching clips, lossless (stream copy)")
+    else:
+        console.print(f"[bold]Join:[/] {len(files)} clips, re-encoded to match the first:")
+        for reason in plan.mismatches:
+            console.print(f"  [dim]{escape(reason)}[/]")
+    # Resolved up front even for a lossless join: if that join fails verification, the
+    # clips are re-encoded, and the encoder check cannot run under the progress bar.
+    chosen = _choose_encoder(console, encoder or EncoderChoice.AUTO)
+    options = EncodeOptions(preset_obj, chosen)
+    codec_obj = Codec(codec.value)
+    export_encoder = Encoder.CPU
+    if cap is not None:
+        export_encoder = _choose_export_encoder(console, encoder or EncoderChoice.CPU, codec_obj)
+        console.print(
+            f"[bold]Then export:[/] {codec_obj.value} via {export_encoder.value}, "
+            f"cap {cap:,} bytes, audio {audio.value}"
+        )
+    mix = "first" if audio is MixChoice.FIRST else "mix"
+    result = _run_job(
+        console,
+        lambda hooks: compile_clips(
+            plan,
+            out,
+            options,
+            max_size=cap,
+            codec=codec_obj,
+            export_encoder=export_encoder,
+            audio=mix,
+            hooks=hooks,
+        ),
+    )
+    _print_compile_result(console, result)
+
+
+# --- replace, quarantine, purge, restore ----------------------------------------------------
+
+OUT_HELP = "Output folder of earlier compress runs (its library root and vault are used)."
+
+
+def _is_interactive() -> bool:
+    """Whether a person is at the keyboard (a separate function so tests can stand in)."""
+    return is_interactive()
+
+
+def _library_root_for(out: Path) -> Path:
+    try:
+        root = read_marker(out)
+    except LibraryError as exc:
+        _fail(str(exc))
+    if root is None:
+        _fail(f"no library root is recorded under {out}; run `clipdump compress` into it first")
+    return root.resolve()
+
+
+def _log(vault_path: Path | None, root: Path, action: str, results: list[MoveResult]) -> None:
+    """Log to the vault if there is one. Never creates a vault; never fails the command."""
+    if vault_path is None or not vault_path.is_file() or not results:
+        return
+    try:
+        with Vault.open(vault_path) as vault:
+            warning = log_to_vault(vault, root, action, results)
+    except VaultError as exc:
+        warning = str(exc)
+    if warning:
+        Console(stderr=True).print(f"[yellow]Vault: {escape(warning)} (files are unaffected)[/]")
+
+
+def _print_purge(console: Console, report: PurgeReport) -> None:
+    for r in report.results:
+        if r.ok:
+            label = "would purge" if report.dry_run else "purged"
+            console.print(f"[magenta]{label}[/]  {escape(str(r.path))}: {escape(r.detail)}")
+        else:
+            console.print(f"[yellow]kept[/]    {escape(str(r.path))}: {escape(r.detail)}")
+
+
+def _auto_purge(console: Console, root: Path, vault_path: Path | None) -> None:
+    """Runs when a command touches a library root: deletes quarantined originals past the
+    user's retention period, and says so. With no retention period set, does nothing."""
+    try:
+        report = purge(root)
+    except QuarantineError as exc:
+        _fail(str(exc))
+    if not report.results:
+        return
+    console.print(
+        f"[bold]Quarantine purge[/] (retention {report.retention_days} day(s), "
+        "set with `clipdump quarantine --retention-days`):"
+    )
+    _print_purge(console, report)
+    _log(vault_path, root, "purge", [r for r in report.results if r.ok])
+
+
+def _retention_text(days: int | None) -> str:
+    if days is None:
+        return "off (originals are kept until you restore them or set a retention period)"
+    return f"{days} day(s) (older originals are deleted when a clipdump command runs)"
+
+
+@app.command("replace")
+def replace_cmd(
+    out: Annotated[Path, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)],
+    vault_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--vault", dir_okay=False, help="Vault file. Default: <out>/.clipdump/vault.db."
+        ),
+    ] = None,
+) -> None:
+    """Replace originals with their verified compressed outputs. Asks every time.
+
+    Each original moves into <library root>/.clipdump-quarantine (same drive, same folders);
+    nothing is deleted. `clipdump restore` undoes it.
+    """
+    console = Console()
+    root = _library_root_for(out)
+    vault_path = vault_file or default_vault_path(out)
+    if not vault_path.is_file():
+        _fail(f"no vault at {vault_path}: nothing is recorded as compressed")
+    _auto_purge(console, root, vault_path)
+    try:
+        with Vault.open(vault_path) as vault:
+            records = vault.compressed_outputs()
+    except VaultError as exc:
+        _fail(str(exc))
+    try:
+        with console.status("Checking outputs against their originals..."):
+            plan = plan_replace(root, records)
+    except QuarantineError as exc:
+        _fail(str(exc))
+
+    for skipped in plan.skipped:
+        console.print(f"[dim]not offered: {escape(str(skipped.path))}: {escape(skipped.reason)}[/]")
+    if not plan.candidates:
+        console.print("Nothing to replace.")
+        return
+    console.print(f"[bold]Library root:[/] {escape(str(root))}")
+    console.print(f"[bold]Quarantine:[/] {escape(str(quarantine_root(root)))}")
+    console.print(f"[bold]Retention:[/] {_retention_text(load_retention(root))}")
+    console.print(
+        f"[bold]{len(plan.candidates)} original(s)[/], {format_size(plan.source_bytes)}, can be "
+        f"replaced by verified outputs totalling {format_size(plan.output_bytes)}."
+    )
+    console.print(
+        f"Space freed: [bold green]{format_size(plan.freed_bytes)}[/] once the quarantined "
+        "originals are purged (until then they still use their space)."
+    )
+
+    def show(result: MoveResult) -> None:
+        tag = "[green]replaced[/]" if result.ok else "[bold red]NOT REPLACED[/]"
+        console.print(f"{tag} {escape(str(result.path))}: {escape(result.detail)}")
+
+    try:
+        results = confirm_and_replace(
+            plan, ask=input, interactive=_is_interactive(), on_result=show
+        )
+    except ReplaceRefused as exc:
+        console.print(f"[yellow]{escape(str(exc))}[/]")
+        raise typer.Exit(1) from None
+    except QuarantineError as exc:
+        _fail(str(exc))
+    _log(vault_path, root, "replace", results)
+    done = sum(1 for r in results if r.ok)
+    console.print(
+        f"\n{done} of {len(results)} replaced. Undo with `clipdump restore --out {out} --all`."
+    )
+    if done < len(results):
+        raise typer.Exit(1)
+
+
+def _purge_after_setting(console: Console, root: Path, vault_path: Path) -> None:
+    """After a new retention period is saved: list what it makes due now, and delete it
+    only if the user types `purge` at an interactive terminal."""
+    preview = purge(root, dry_run=True)
+    if not preview.results:
+        return
+    console.print("[bold]With this period, these quarantined originals are due now:[/]")
+    _print_purge(console, preview)
+    if not preview.removed:
+        return
+    try:
+        report = confirm_and_purge(root, preview, ask=input, interactive=_is_interactive())
+    except PurgeRefused as exc:
+        console.print(
+            f"[yellow]The setting was saved, but {escape(str(exc))}.[/] The next clipdump "
+            "command that runs against this library will purge them automatically; to keep "
+            "them, set a longer period or `--retention-days off` first."
+        )
+        return
+    _print_purge(console, report)
+    _log(vault_path, root, "purge", [r for r in report.results if r.ok])
+
+
+def _parse_retention(text: str) -> int | None:
+    if text.strip().lower() == "off":
+        return None
+    try:
+        days = int(text)
+    except ValueError:
+        _fail(f"--retention-days: expected a whole number of days or 'off', got {text!r}")
+    if days < 1:
+        _fail("--retention-days must be at least 1 (or 'off')")
+    return days
+
+
+@app.command("quarantine")
+def quarantine_cmd(
+    out: Annotated[Path, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)],
+    retention_days: Annotated[
+        str | None,
+        typer.Option(
+            "--retention-days",
+            help="Delete quarantined originals after this many days, or 'off' (the default: "
+            "never delete).",
+            show_default=False,
+        ),
+    ] = None,
+) -> None:
+    """Show the quarantine of replaced originals, or set how long it keeps them."""
+    console = Console()
+    root = _library_root_for(out)
+    try:
+        if retention_days is not None:
+            days = _parse_retention(retention_days)
+            save_retention(root, days)
+            console.print(f"[bold]Retention set:[/] {_retention_text(days)}")
+            # Never the silent auto-purge here: a new period can make files due at once, and
+            # deleting those needs its own confirmation.
+            _purge_after_setting(console, root, default_vault_path(out))
+        else:
+            _auto_purge(console, root, default_vault_path(out))
+        entries = load_manifest(root)
+        days = load_retention(root)
+    except QuarantineError as exc:
+        _fail(str(exc))
+    except OSError as exc:
+        _fail(f"could not write the quarantine settings: {exc}")
+    held = [e for e in entries if e.state == State.REPLACED]
+    console.print(f"[bold]Quarantine:[/] {escape(str(quarantine_root(root)))}")
+    console.print(f"[bold]Retention:[/] {_retention_text(days)}")
+    console.print(
+        f"{len(held)} original(s) held, {format_size(sum(e.original_bytes for e in held))}; "
+        f"{sum(1 for e in entries if e.state == State.RESTORED)} restored, "
+        f"{sum(1 for e in entries if e.state == State.PURGED)} purged so far."
+    )
+    pending = [e for e in entries if e.state == State.PENDING]
+    if pending:
+        console.print(
+            f"[yellow]{len(pending)} replacement(s) were interrupted; "
+            "`clipdump restore --all` puts them back.[/]"
+        )
+    if held:
+        table = Table(header_style="bold")
+        table.add_column("Original", overflow="fold")
+        table.add_column("Size", justify="right")
+        table.add_column("Replaced", no_wrap=True)
+        for e in held:
+            table.add_row(
+                escape(e.original), format_size(e.original_bytes), _local_time(e.replaced_time)
+            )
+        console.print(table)
+
+
+@app.command("purge")
+def purge_cmd(
+    out: Annotated[Path, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)],
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show what would be deleted; delete nothing.")
+    ] = False,
+) -> None:
+    """Delete quarantined originals older than the retention period (if one is set)."""
+    console = Console()
+    root = _library_root_for(out)
+    try:
+        report = purge(root, dry_run=dry_run)
+    except QuarantineError as exc:
+        _fail(str(exc))
+    if report.retention_days is None:
+        console.print(
+            "Retention is off: nothing is ever deleted. Set a period with "
+            "`clipdump quarantine --out <dir> --retention-days N`."
+        )
+        return
+    if not report.results:
+        console.print(f"Nothing is older than {report.retention_days} day(s).")
+        return
+    _print_purge(console, report)
+    if not dry_run:
+        _log(default_vault_path(out), root, "purge", [r for r in report.results if r.ok])
+    if any(not r.ok for r in report.results):
+        raise typer.Exit(1)
+
+
+@app.command("restore")
+def restore_cmd(
+    files: Annotated[
+        list[Path] | None,
+        typer.Argument(
+            help="Replaced files (or their original paths) to put back.", show_default=False
+        ),
+    ] = None,
+    out: Annotated[Path | None, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)] = None,
+    restore_all: Annotated[
+        bool, typer.Option("--all", help="Restore every quarantined original.")
+    ] = False,
+) -> None:
+    """Put quarantined originals back; each replacement moves back into the output folder."""
+    console = Console()
+    if out is None:
+        _fail("--out is required: the output folder whose library you replaced files in")
+    if bool(files) == restore_all:
+        _fail("give the files to restore, or --all (not both)")
+    root = _library_root_for(out)
+    _auto_purge(console, root, default_vault_path(out))
+    try:
+        results = restore(root, None if restore_all else files)
+    except QuarantineError as exc:
+        _fail(str(exc))
+    for r in results:
+        tag = "[green]restored[/]" if r.ok else "[bold red]NOT RESTORED[/]"
+        console.print(f"{tag} {escape(str(r.path))}: {escape(r.detail)}")
+    if not results:
+        console.print("Nothing to restore.")
+    _log(default_vault_path(out), root, "restore", [r for r in results if r.entry is not None])
+    if any(not r.ok for r in results):
+        raise typer.Exit(1)

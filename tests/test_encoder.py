@@ -130,7 +130,7 @@ def test_command_for_mp4() -> None:
     assert arg_after(cmd, "-c:a") == "copy"
     assert arg_after(cmd, "-map_metadata") == "0"
     assert arg_after(cmd, "-f") == "mp4"
-    assert arg_after(cmd, "-movflags") == "+faststart"
+    assert arg_after(cmd, "-movflags") == "+faststart+use_metadata_tags"
     assert arg_after(cmd, "-progress") == "pipe:1"
     assert arg_after(cmd, "-tag:v") == "hvc1"
     assert arg_after(cmd, "-c:v") == "libx265"

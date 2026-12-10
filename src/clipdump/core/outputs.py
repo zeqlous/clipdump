@@ -33,19 +33,25 @@ def is_clipdump_output(info: MediaInfo) -> bool:
     return OUTPUT_TAG in info.tags
 
 
-def commit_new(partial: Path, final: Path) -> None:
-    """Rename `partial` to `final`, which must not exist. Raises OutputExistsError if it does.
+def move_new(source: Path, target: Path) -> None:
+    """Move `source` to `target` on the same volume, never overwriting. Raises
+    FileExistsError if `target` exists, OSError for anything else (including another drive).
 
-    The check and the rename are one step: on Windows `os.rename` itself refuses an existing
-    target; elsewhere a hard link does (then the partial name is removed). A separate
-    "exists?" check before `os.replace` would leave a moment in which a new file at `final`
-    could be overwritten.
+    The check and the move are one step: on Windows `os.rename` itself refuses an existing
+    target; elsewhere a hard link does (then the old name is removed). A separate "exists?"
+    check before `os.replace` would leave a moment in which a new file at `target` could be
+    overwritten. Neither ever copies, so a move to another drive fails instead.
     """
+    if os.name == "nt":
+        os.rename(source, target)
+    else:
+        os.link(source, target)
+        source.unlink()
+
+
+def commit_new(partial: Path, final: Path) -> None:
+    """Rename `partial` to `final`, which must not exist. Raises OutputExistsError if it does."""
     try:
-        if os.name == "nt":
-            os.rename(partial, final)
-        else:
-            os.link(partial, final)
-            partial.unlink()
+        move_new(partial, final)
     except FileExistsError:
         raise OutputExistsError(f"{final} already exists; nothing was overwritten") from None

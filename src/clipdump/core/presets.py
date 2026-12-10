@@ -44,6 +44,9 @@ class Preset:
     qsv_quality: int  # global_quality (ICQ)
     skip_bitrate: int  # HEVC/AV1 sources at or below this (bits/s) are left alone
     estimated_ratio: float  # rough output/input video size; only used for `scan` estimates
+    # Verification's bar: the worst sampled SSIM segment must reach this. Smaller presets
+    # accept a little more loss; `--ssim-threshold` overrides it for one run.
+    ssim_threshold: float
 
 
 # Starting values. Hardware encoders need a slightly higher number than x265 for similar
@@ -60,6 +63,7 @@ PRESETS: dict[str, Preset] = {
         qsv_quality=30,
         skip_bitrate=8_000_000,
         estimated_ratio=0.25,
+        ssim_threshold=0.94,
     ),
     "balanced": Preset(
         name="balanced",
@@ -72,6 +76,7 @@ PRESETS: dict[str, Preset] = {
         qsv_quality=26,
         skip_bitrate=10_000_000,
         estimated_ratio=0.40,
+        ssim_threshold=0.95,
     ),
     "quality": Preset(
         name="quality",
@@ -84,6 +89,7 @@ PRESETS: dict[str, Preset] = {
         qsv_quality=22,
         skip_bitrate=14_000_000,
         estimated_ratio=0.55,
+        ssim_threshold=0.96,
     ),
 }
 

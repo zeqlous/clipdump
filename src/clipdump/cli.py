@@ -70,8 +70,13 @@ class AudioChoice(StrEnum):
     FIRST = "first"
 
 
-DEFAULT_SSIM = VerifyOptions().ssim_threshold
 PRESET_HELP = f"Quality preset: {', '.join(PRESETS)}."
+SSIM_HELP = (
+    "Minimum SSIM (worst of 3 sampled segments) for an output to be kept. "
+    "Default: the preset's ("
+    + ", ".join(f"{p.name} {p.ssim_threshold:g}" for p in PRESETS.values())
+    + ")."
+)
 
 app = typer.Typer(
     name="clipdump",
@@ -542,14 +547,9 @@ def compress_cmd(
         bool, typer.Option("--dry-run", help="Show the plan and estimates; write nothing.")
     ] = False,
     ssim_threshold: Annotated[
-        float,
-        typer.Option(
-            "--ssim-threshold",
-            min=0.01,
-            max=1.0,
-            help="Minimum SSIM (worst of 3 sampled segments) for an output to be kept.",
-        ),
-    ] = DEFAULT_SSIM,
+        float | None,
+        typer.Option("--ssim-threshold", min=0.01, max=1.0, help=SSIM_HELP, show_default=False),
+    ] = None,
     vault_file: Annotated[
         Path | None,
         typer.Option(
@@ -592,7 +592,9 @@ def compress_cmd(
     audio: AudioMode = "first" if keep_audio_tracks is AudioChoice.FIRST else "all"
     options = BatchOptions(
         encode=EncodeOptions(preset_obj, chosen, audio),
-        verify=VerifyOptions(ssim_threshold=ssim_threshold),
+        verify=VerifyOptions(
+            ssim_threshold=preset_obj.ssim_threshold if ssim_threshold is None else ssim_threshold
+        ),
         dry_run=dry_run,
         retry_larger=retry_larger,
     )
@@ -639,7 +641,8 @@ def _run_compress(
     console.print(
         f"[bold]Preset:[/] {preset_obj.name}   "
         f"[bold]Encoder:[/] {chosen.value} ({chosen.ffmpeg_name})   "
-        f"[bold]Audio:[/] {track_text}"
+        f"[bold]Audio:[/] {track_text}   "
+        f"[bold]Min SSIM:[/] {options.verify.ssim_threshold:g}"
     )
     note = "   [yellow](dry run: nothing will be written)[/]" if dry_run else ""
     console.print(f"[bold]Output:[/] {escape(str(out))}{note}")

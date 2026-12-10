@@ -59,7 +59,7 @@ clipdump compress D:\Clips --out E:\Compressed --preset archive --encoder qsv
 | `--encoder`, `-e` | `auto`, `nvenc`, `amf`, `qsv`, or `cpu` | `auto` |
 | `--keep-audio-tracks` | `all` or `first` | `all` |
 | `--dry-run` | Show the plan and estimated savings; write nothing | off |
-| `--ssim-threshold` | Minimum quality score for an output to be kept | `0.95` |
+| `--ssim-threshold` | Minimum quality score for an output to be kept | the preset's (see below) |
 | `--vault` | Vault file (see below) | `<out>\.clipdump\vault.db` |
 | `--no-vault` | Run without the vault: no cache, no memory, no log | off |
 | `--retry-larger` | Re-encode files whose output was not smaller last time | off |
@@ -121,14 +121,19 @@ so that space is not freed yet.
 
 ### Presets
 
-| Preset | CPU (x265 CRF) | NVENC CQ | Skips HEVC/AV1 at or below | Use for |
-| --- | --- | --- | --- | --- |
-| `archive` | 28 | 30 | 8 Mbps | Smallest files; clips you rarely rewatch |
-| `balanced` | 24 | 27 | 10 Mbps | Good quality, big saving |
-| `quality` | 20 | 23 | 14 Mbps | Near-transparent, smaller saving |
+| Preset | CPU (x265 CRF) | NVENC CQ | Skips HEVC/AV1 at or below | Min SSIM | Use for |
+| --- | --- | --- | --- | --- | --- |
+| `archive` | 28 | 30 | 8 Mbps | 0.94 | Smallest files; clips you rarely rewatch |
+| `balanced` | 24 | 27 | 10 Mbps | 0.95 | Good quality, big saving |
+| `quality` | 20 | 23 | 14 Mbps | 0.96 | Near-transparent, smaller saving |
 
 AMF and QSV use equivalent quality values. These are starting points; tune them on your own
-clips, since verification will tell you if a preset is too aggressive.
+clips, since verification will tell you if a preset is too aggressive. **Min SSIM** is the
+verification bar for that preset (smaller presets accept a little more loss);
+`--ssim-threshold` overrides it for one run.
+
+High-motion, high-frame-rate footage (120 fps shooters, for example) scores lower than calm
+footage at the same file size: on real Apex Legends clips, QSV `balanced` scored about 0.96–0.97.
 
 ## How it keeps your clips safe
 
@@ -151,10 +156,19 @@ Cheap checks run first and stop at the first failure:
 1. Output is readable.
 2. Duration within 0.5 s of the source.
 3. Audio track count matches what was requested.
-4. A full decode pass with no errors.
-5. Decoded frame count within 1 frame of the source.
+4. A full decode pass with no errors. Frames that decode with out-of-order timestamps fail
+   here, with a plain-English explanation.
+5. Decoded frame count within 1 frame of the source (or of the constant-rate count, see below).
 6. SSIM on three 3-second segments (start, middle, end); the **worst** segment must reach the
-   threshold.
+   preset's threshold.
+
+**Variable-frame-rate sources on QSV.** Recorders such as AMD ReLive drop frames under load,
+which makes a clip variable frame rate (VFR). Next to a gap of 3 or more dropped frames,
+`hevc_qsv` stamps two neighbouring frames in the wrong order, and verification rejects the
+output. So on QSV only, a VFR source is converted to its nominal frame rate: gaps are filled
+with repeats of the previous frame, which is what a player shows anyway. File size stays about
+the same, and the frame check then expects the converted count. Other encoders keep the
+source's timing.
 
 ## Limitations
 

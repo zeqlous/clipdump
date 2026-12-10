@@ -54,6 +54,15 @@ def test_presets_are_ordered_by_quality() -> None:
     assert archive.cpu_crf > balanced.cpu_crf > quality.cpu_crf
     assert archive.nvenc_cq > balanced.nvenc_cq > quality.nvenc_cq
     assert archive.estimated_ratio < balanced.estimated_ratio < quality.estimated_ratio
+    assert archive.ssim_threshold < balanced.ssim_threshold < quality.ssim_threshold
+
+
+def test_ssim_thresholds() -> None:
+    assert {n: p.ssim_threshold for n, p in PRESETS.items()} == {
+        "archive": 0.94,
+        "balanced": 0.95,
+        "quality": 0.96,
+    }
 
 
 def test_cpu_args() -> None:

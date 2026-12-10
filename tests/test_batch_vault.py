@@ -321,3 +321,28 @@ def test_snapshot_rows_counts_each_status_per_game(tmp_path: Path) -> None:
         GameSnapshot("B", 3, 3100, 2, 3000, 800, skipped=1, larger=0, failed=0),
         GameSnapshot("A", 3, 460, 0, 0, 0, skipped=0, larger=2, failed=1),
     ]
+
+
+# --- Several source folders sharing one --out ---------------------------------------------
+# Known problem since v0.1: the output path is relative to the *scan root*, so different roots
+# map onto the same --out layout. Strict xfail: these start failing the suite once fixed.
+
+
+@pytest.mark.xfail(strict=True, reason="another root's output is taken as this file's")
+def test_another_roots_output_does_not_count_as_done(
+    tmp_path: Path, clip_single_audio: Path, clip_two_audio: Path
+) -> None:
+    out = tmp_path / "out"
+    run_batch(one_clip_tree(tmp_path / "a", clip_single_audio), out, OPTIONS)
+    (only,) = run_batch(one_clip_tree(tmp_path / "b", clip_two_audio), out, OPTIONS).results
+    assert only.status is not Status.RESUMED
+
+
+@pytest.mark.xfail(strict=True, reason="a subfolder run writes outputs one level too high")
+def test_subfolder_run_recognises_the_library_runs_outputs(
+    tmp_path: Path, clip_single_audio: Path
+) -> None:
+    src = one_clip_tree(tmp_path, clip_single_audio)
+    run_batch(src, tmp_path / "out", OPTIONS)
+    (only,) = run_batch(src / "Game", tmp_path / "out", OPTIONS).results
+    assert only.status is Status.RESUMED

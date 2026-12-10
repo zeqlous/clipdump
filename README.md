@@ -142,8 +142,10 @@ Cheap checks run first and stop at the first failure:
 
 - Moving or renaming a source file makes the vault forget it, so it is probed again and a
   "larger" file is retried once.
-- `stats` shows the folder of the most recent complete run. Compressing a single game folder
-  into the same output makes that folder the one shown until the next full run.
+- **Use one `--out` per source folder.** Output paths are relative to the folder you compress,
+  so a second folder (or a single game folder of a library) sharing an `--out` can write
+  duplicates, or report a clip as "already done" because another clip has the same relative
+  path. Check this before deleting any original.
 - Skipped files are not copied to the output folder.
 - Subtitle and data streams are dropped, only the first video stream is kept, and 10-bit
   sources are converted to 8-bit.

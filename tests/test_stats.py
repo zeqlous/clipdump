@@ -96,3 +96,16 @@ def test_build_report_reports_other_roots_and_empty_vault(tmp_path: Path) -> Non
     assert report is not None
     assert report.source_root == str((tmp_path / "new").resolve())
     assert report.other_roots == (str((tmp_path / "old").resolve()),)
+
+
+def test_a_subfolder_run_does_not_replace_the_library_in_stats(tmp_path: Path) -> None:
+    path = default_vault_path(tmp_path / "out")
+    library = tmp_path / "lib"
+    fill(path, library, [game("A", 2, 200), game("B", 1, 100)])
+    fill(path, library / "A", [game("A", 2, 200)])
+    with Vault.open(path) as v:
+        report = build_report(v)
+    assert report is not None
+    assert report.source_root == str(library.resolve())
+    assert [g.game for g in report.games] == ["A", "B"]
+    assert report.other_roots == (str((library / "A").resolve()),)

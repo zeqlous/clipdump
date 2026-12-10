@@ -94,7 +94,8 @@ clipdump stats --out <dir>
 
 ## Known limits
 - The vault keys files by path, size and mtime: a moved or renamed source is forgotten.
-- `stats` shows the source folder of the latest snapshot only (see `source_roots`).
+- Different source roots sharing one `--out` collide, because resume is an existence check on
+  a root-relative path (strict xfail tests in tests/test_batch_vault.py). Fix before v0.3.
 - `scan` does not use the vault's probe cache yet.
 - Vault schema changes go in a new `MIGRATIONS` entry; never edit a released one.
 - Skipped files are not copied to the output folder.

@@ -121,14 +121,16 @@ so that space is not freed yet.
 
 ### Presets
 
-| Preset | CPU (x265 CRF) | NVENC CQ | Skips HEVC/AV1 at or below | Min SSIM | Use for |
-| --- | --- | --- | --- | --- | --- |
-| `archive` | 28 | 30 | 8 Mbps | 0.94 | Smallest files; clips you rarely rewatch |
-| `balanced` | 24 | 27 | 10 Mbps | 0.95 | Good quality, big saving |
-| `quality` | 20 | 23 | 14 Mbps | 0.96 | Near-transparent, smaller saving |
+| Preset | CPU (x265 CRF) | NVENC CQ | QSV quality | AMF QP | Skips HEVC/AV1 at or below | Min SSIM | Use for |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `archive` | 28 | 30 | 28 | 32 | 8 Mbps | 0.94 | Smallest files; clips you rarely rewatch |
+| `balanced` | 24 | 27 | 26 | 30 | 10 Mbps | 0.95 | Good quality, big saving |
+| `quality` | 20 | 23 | 25 | 29 | 14 Mbps | 0.96 | Near-transparent, smaller saving |
 
-AMF and QSV use equivalent quality values. These are starting points; tune them on your own
-clips, since verification will tell you if a preset is too aggressive. **Min SSIM** is the
+QSV and AMF values are calibrated on real 120 fps Apex Legends recordings; CPU and NVENC values
+are starting points. Verification tells you if a preset is too aggressive. If you have both
+encoders, prefer QSV (`--encoder qsv`): on that footage it gave smaller files than AMF at the
+same quality. **Min SSIM** is the
 verification bar for that preset (smaller presets accept a little more loss);
 `--ssim-threshold` overrides it for one run.
 

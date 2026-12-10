@@ -54,6 +54,7 @@ def test_presets_are_ordered_by_quality() -> None:
     assert archive.cpu_crf > balanced.cpu_crf > quality.cpu_crf
     assert archive.nvenc_cq > balanced.nvenc_cq > quality.nvenc_cq
     assert archive.qsv_quality > balanced.qsv_quality > quality.qsv_quality
+    assert archive.amf_qp > balanced.amf_qp > quality.amf_qp
     assert archive.estimated_ratio < balanced.estimated_ratio < quality.estimated_ratio
     assert archive.ssim_threshold < balanced.ssim_threshold < quality.ssim_threshold
 
@@ -86,7 +87,7 @@ def test_amf_args() -> None:
     args = video_args(PRESETS["balanced"], Encoder.AMF)
     assert arg_after(args, "-c:v") == "hevc_amf"
     assert arg_after(args, "-rc") == "cqp"
-    assert arg_after(args, "-qp_i") == arg_after(args, "-qp_p") == "27"
+    assert arg_after(args, "-qp_i") == arg_after(args, "-qp_p") == "30"
 
 
 def test_qsv_args() -> None:

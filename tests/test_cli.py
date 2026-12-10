@@ -11,7 +11,14 @@ import pytest
 from typer.testing import CliRunner
 
 from clipdump import __version__
-from clipdump.cli import app, format_bitrate, format_duration, format_saving, format_size
+from clipdump.cli import (
+    app,
+    format_bitrate,
+    format_change,
+    format_duration,
+    format_saving,
+    format_size,
+)
 from clipdump.core import batch
 from clipdump.core.encoder import EncodeOptions, EncodeResult, partial_path
 from clipdump.core.hwdetect import detect_encoders
@@ -345,3 +352,68 @@ def test_same_source_and_output_creates_no_vault_in_the_source(
     result = invoke("compress", src, "--out", src, *FAST)
     assert result.exit_code == 2
     assert not (src / ".clipdump").exists()
+
+
+# --- stats --------------------------------------------------------------------------------
+
+
+def test_format_change() -> None:
+    assert format_change(None) == "-"
+    assert format_change(0) == "0 B"
+    assert format_change(1536) == "+1.5 KB"
+    assert format_change(-5 * 1024**2) == "-5.0 MB"
+
+
+def test_stats_needs_exactly_one_location(tmp_path: Path) -> None:
+    assert invoke("stats").exit_code == 2
+    both = invoke("stats", "--out", tmp_path, "--vault", tmp_path / "v.db")
+    assert both.exit_code == 2
+    assert "exactly one" in plain(both)
+
+
+def test_stats_without_a_vault_is_an_error_and_creates_nothing(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    result = invoke("stats", "--out", out)
+    assert result.exit_code == 2
+    assert "no vault" in plain(result)
+    assert not out.exists()
+
+
+def test_stats_after_two_runs(library: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    for _ in range(2):
+        run = invoke("compress", library, "--out", out, *FAST)
+        assert run.exit_code == 0, run.output
+
+    result = invoke("stats", "--out", out)
+    assert result.exit_code == 0, result.output
+    text = plain(result)
+    for expected in (
+        "By game", "Game One", "Ünïcode Game", "Already Small", "Total",
+        "Over time", "Potential saving", "Library change",
+    ):  # fmt: skip
+        assert expected in text, expected
+
+    by_vault = invoke("stats", "--vault", out / ".clipdump" / "vault.db", "--history", "0")
+    assert by_vault.exit_code == 0, by_vault.output
+    assert "By game" in plain(by_vault)
+    assert "Over time" not in plain(by_vault)
+
+    one = invoke("stats", "--out", out, "--game", "game one")
+    assert one.exit_code == 0, one.output
+    assert "Game One" in plain(one) and "Ünïcode Game" not in plain(one)
+
+    missing = invoke("stats", "--out", out, "--game", "Nope")
+    assert missing.exit_code == 2
+    assert "no game named" in plain(missing)
+
+
+def test_stats_with_no_snapshots_yet(tmp_path: Path, clip_hevc_low: Path) -> None:
+    src = tree_with(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    # A single-file run creates the vault but takes no snapshot.
+    run = invoke("compress", src / "Game" / "clip.mp4", "--out", out, *FAST)
+    assert run.exit_code == 0, run.output
+    result = invoke("stats", "--out", out)
+    assert result.exit_code == 0, result.output
+    assert "No snapshots yet" in plain(result)

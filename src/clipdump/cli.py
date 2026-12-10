@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -50,7 +51,8 @@ from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, res
 from clipdump.core.presets import DEFAULT_PRESET, PRESETS, Encoder, Preset, get_preset
 from clipdump.core.probe import MediaInfo
 from clipdump.core.scan import ScanError, VideoFile
-from clipdump.core.vault import Vault, VaultError, default_vault_path
+from clipdump.core.stats import StatsError, StatsReport, build_report
+from clipdump.core.vault import GameSnapshot, Vault, VaultError, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
 
@@ -630,3 +632,133 @@ def _run_compress(
 
     print_summary(console, result)
     return result
+
+
+# --- stats ----------------------------------------------------------------------------------
+
+
+def format_change(change: int | None) -> str:
+    """`+1.2 GB`, `-300.0 MB`, `0 B`, or `-` when there is nothing to compare with."""
+    if change is None:
+        return "-"
+    if change == 0:
+        return "0 B"
+    sign = "+" if change > 0 else "-"
+    return f"{sign}{format_size(abs(change))}"
+
+
+def _local_time(moment: datetime) -> str:
+    return moment.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def _stats_game_table(report: StatsReport) -> Table:
+    table = Table(title="By game (latest snapshot)", header_style="bold")
+    table.add_column("Game", overflow="fold")
+    table.add_column("Files", justify="right")
+    table.add_column("Library size", justify="right")
+    table.add_column("Compressed", justify="right")
+    table.add_column("Compressed size", justify="right")
+    table.add_column("Potential saving", justify="right")
+    table.add_column("Skipped", justify="right")
+    table.add_column("Larger", justify="right")
+    table.add_column("Failed", justify="right")
+
+    def add(row: GameSnapshot, *, bold: bool = False) -> None:
+        name = f"[bold]{escape(row.game)}[/]" if bold else escape(row.game)
+        table.add_row(
+            name,
+            str(row.files),
+            format_size(row.source_bytes),
+            str(row.compressed_files),
+            format_size(row.output_bytes),
+            format_saving(row.saved_bytes, row.source_bytes),
+            str(row.skipped),
+            str(row.larger),
+            str(row.failed),
+        )
+
+    for row in report.games:
+        add(row)
+    if len(report.games) > 1:
+        table.add_section()
+        add(report.totals, bold=True)
+    return table
+
+
+def _stats_history_table(report: StatsReport) -> Table:
+    table = Table(title="Over time (newest first)", header_style="bold")
+    table.add_column("Date", no_wrap=True)
+    table.add_column("Files", justify="right")
+    table.add_column("Library size", justify="right")
+    table.add_column("Compressed", justify="right")
+    table.add_column("Potential saving", justify="right")
+    table.add_column("Library change", justify="right")
+    for point in report.history:
+        t = point.totals
+        table.add_row(
+            _local_time(point.taken_at),
+            str(t.files),
+            format_size(t.source_bytes),
+            str(t.compressed_files),
+            format_saving(t.saved_bytes, t.source_bytes),
+            format_change(point.library_change),
+        )
+    return table
+
+
+@app.command("stats")
+def stats_cmd(
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", "-o", help="Output folder of earlier compress runs."),
+    ] = None,
+    vault_file: Annotated[
+        Path | None,
+        typer.Option("--vault", dir_okay=False, help="Vault file, instead of --out."),
+    ] = None,
+    game: Annotated[
+        str | None, typer.Option("--game", "-g", help="Only this game (case-insensitive).")
+    ] = None,
+    history_rows: Annotated[
+        int,
+        typer.Option("--history", min=0, help="Snapshots to list over time (0 hides the table)."),
+    ] = 10,
+) -> None:
+    """Storage by game and over time, from the vault. Read-only."""
+    console = Console()
+    if out is not None and vault_file is None:
+        path = default_vault_path(out)
+    elif vault_file is not None and out is None:
+        path = vault_file
+    else:
+        _fail("give exactly one of --out or --vault")
+    try:
+        vault = Vault.open_readonly(path)
+    except VaultError as exc:
+        _fail(str(exc))
+    if vault is None:
+        _fail(f"no vault at {path}; run `clipdump compress` first")
+    with vault:
+        try:
+            report = build_report(vault, game=game, history_limit=history_rows)
+        except StatsError as exc:
+            _fail(str(exc))
+
+    console.print(f"[bold]Vault:[/] {escape(str(path))}")
+    if report is None:
+        console.print("No snapshots yet. One is taken at the end of each complete `compress` run.")
+        return
+    console.print(f"[bold]Library:[/] {escape(report.source_root)}")
+    console.print(f"[bold]Latest snapshot:[/] {_local_time(report.taken_at)}")
+    if report.other_roots:
+        console.print(
+            f"[dim]This vault also has snapshots for {len(report.other_roots)} other "
+            "folder(s); showing the most recent one.[/]"
+        )
+    console.print(_stats_game_table(report))
+    if history_rows:
+        console.print(_stats_history_table(report))
+    console.print(
+        "[dim]Potential saving: what replacing the compressed originals would free (originals "
+        "are kept for now). Snapshots are taken at the end of each complete `compress` run.[/]"
+    )

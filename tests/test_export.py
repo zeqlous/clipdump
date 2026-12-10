@@ -77,8 +77,8 @@ def test_short_clip_keeps_resolution_and_full_audio() -> None:
     p = plan_export(make_info(), 10 * MB, 0.0, 10.0, Codec.H264)
     assert (p.width, p.height, p.fps) == (1920, 1080, Fraction(60))
     assert p.audio_bitrate == 128_000
-    # (cap x 0.97 x 8 - audio bits) / duration
-    assert p.video_bitrate == int(10 * MB * 0.97 * 8 / 10 - 128_000)
+    # (cap x 0.95 x 8 - audio bits) / duration
+    assert p.video_bitrate == int(10 * MB * 0.95 * 8 / 10 - 128_000)
     assert p.changes == ()
 
 
@@ -111,7 +111,7 @@ def test_hevc_needs_fewer_bits_so_keeps_more_resolution() -> None:
 def test_no_audio_gives_video_the_whole_budget() -> None:
     p = plan_export(make_info(tracks=0), 10 * MB, 0.0, 10.0, Codec.H264)
     assert p.audio_bitrate == 0
-    assert p.video_bitrate == int(10 * MB * 0.97 * 8 / 10)
+    assert p.video_bitrate == int(10 * MB * 0.95 * 8 / 10)
 
 
 def test_impossible_cap_names_the_longest_duration_that_fits() -> None:

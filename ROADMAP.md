@@ -113,7 +113,7 @@ Every design decision is listed, with its reason, in `docs/v0.3-decisions.md`.
    container tag (MP4/MOV via `use_metadata_tags`); `compress` never re-encodes a tagged file.
 2. **(done) `clipdump trim`:** lossless stream copy with the start snapped back to a keyframe
    (the range used is printed), or `--precise` HEVC re-encode for a frame-exact cut.
-3. **(done) `clipdump export --max-size`:** budget = cap x 0.97; audio 128/96/64k by budget;
+3. **(done) `clipdump export --max-size`:** budget = cap x 0.95 (was 0.97); audio 128/96/64k by budget;
    720p then 480p (60 fps max) when the bitrate is too low; refuses with the longest duration
    that fits; CPU two-pass or hardware capped VBR; two retries on overshoot; SSIM reported.
 4. **(done) `clipdump compile`:** concat-demuxer copy when the clips match, else re-encode
@@ -126,8 +126,6 @@ Every design decision is listed, with its reason, in `docs/v0.3-decisions.md`.
 Leftovers and ideas from v0.3:
 - `replace` across drives (output folder on another drive than the library): would need a
   verified copy into place before the original is quarantined.
-- Export size margin: 0.97 left every H.264 encoder one retry on 120 fps footage; consider
-  0.95, or a per-encoder margin.
 - `compile --max-size` on mismatched clips: export straight from the inputs through one
   filter graph instead of re-encoding twice.
 - Audio mix level: `amix` scales each track down; a smarter mix (or `--audio` choices) later.

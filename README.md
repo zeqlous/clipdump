@@ -157,7 +157,8 @@ clipdump export match.mp4 --max-size 25MB --out share.mp4 --codec hevc --encoder
 | `--encoder`, `-e` | `cpu` (two-pass, hits the size most accurately), `auto`, `nvenc`, `amf`, `qsv` | `cpu` |
 | `--audio` | `mix` all tracks into one stereo track, or keep only the `first` | `mix` |
 
-How the size is hit: 97% of the cap is the budget (the rest is container overhead). Audio gets
+How the size is hit: 95% of the cap is the budget (the rest covers container overhead and
+encoder rate-control error). Audio gets
 128 kbps (96 or 64 when the budget is tight); video gets the rest. If that is too little for
 the clip's resolution, the export steps down to 720p, then 480p (60 fps at most once
 downscaled), and prints what it changed. If even 480p cannot fit, it refuses up front and tells

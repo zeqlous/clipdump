@@ -156,8 +156,8 @@ clipdump restore --out <dir> (<file>... | --all)
   (`replace`/`restore`/`purge`), with outcome statuses `replaced`/`restored`/`purged`. No schema
   change was made for v0.3.
 - `replace` refuses files whose output or quarantine would be on another drive (no copying).
-- Export's 3% size margin is thin for high-motion footage: on a 120 fps clip every H.264
-  encoder needed one retry (x264 two-pass ran 2.7% over its bitrate target).
+- Export's size margin is 5% (`export.SIZE_MARGIN = 0.95`). At 3%, every H.264 encoder needed
+  one retry on a 120 fps clip (x264 two-pass ran 2.7% over its bitrate target).
 - `compile --max-size` on mismatched clips encodes twice (normalise, then export).
 - The quarantine confirmation gate is `quarantine.confirm_and_replace`; tests stand in for the
   terminal by patching `sys.stdin`/`builtins.input` (core) or `cli._is_interactive` (CLI).

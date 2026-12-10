@@ -3,8 +3,9 @@
 For sharing: Discord's 10 MB limit, for example. The source is only read.
 
 How the size is hit:
-- Budget: cap x 0.97 (container overhead) x 8 bits. Audio gets 128k, or 96k/64k when the
-  whole budget per second is tight; video gets the rest, divided by the duration.
+- Budget: cap x 0.95 (container overhead, rate-control slack) x 8 bits. Audio gets 128k,
+  or 96k/64k when the whole budget per second is tight; video gets the rest, divided by
+  the duration.
 - If that video bitrate is too low for the source resolution, step down to 720p, then 480p
   (at most 60 fps once downscaled). If even 480p does not fit, refuse up front and say how
   long a clip would fit.
@@ -52,7 +53,9 @@ from clipdump.core.verify import Check, VerifyError, VerifyReport, measure_ssim,
 
 AudioMix = Literal["mix", "first"]
 
-SIZE_MARGIN = 0.97  # leave 3% of the cap for container overhead
+# Leave 5% of the cap for container overhead and rate-control error: at 3%, x264 two-pass
+# overshot by 0.25% on real 120 fps footage and needed a retry.
+SIZE_MARGIN = 0.95
 MAX_RETRIES = 2
 RETRY_EXTRA = 0.03  # each retry cuts the bitrate by the overshoot plus this much
 

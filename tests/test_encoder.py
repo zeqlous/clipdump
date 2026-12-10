@@ -154,7 +154,7 @@ def test_command_uses_the_requested_encoder() -> None:
     options = EncodeOptions(get_preset("archive"), Encoder.QSV)
     cmd = build_command(Path("a.mp4"), Path("b.mp4"), options)
     assert arg_after(cmd, "-c:v") == "hevc_qsv"
-    assert arg_after(cmd, "-global_quality") == "30"
+    assert arg_after(cmd, "-global_quality") == "28"
 
 
 def test_command_with_cfr_converts_the_frame_rate() -> None:

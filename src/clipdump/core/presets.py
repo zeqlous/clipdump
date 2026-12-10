@@ -51,6 +51,11 @@ class Preset:
 
 # Starting values. Hardware encoders need a slightly higher number than x265 for similar
 # visual quality. Tune against real clips later; SSIM verification catches too-aggressive picks.
+# QSV is calibrated on real 120 fps H.264 and 60 fps HEVC Apex Legends clips (Dec 2026):
+# worst-segment SSIM / output size vs source, across a 36 Mbps excerpt and two full clips:
+#   quality 25: 0.966-0.971 / 0.47-0.83x   balanced 26: 0.962-0.968 / 0.40-0.72x
+#   archive 28: 0.950-0.960 / 0.31-0.54x
+# AMF is not calibrated yet: these values give outputs as big as the source on such clips.
 PRESETS: dict[str, Preset] = {
     "archive": Preset(
         name="archive",
@@ -60,7 +65,7 @@ PRESETS: dict[str, Preset] = {
         nvenc_cq=30,
         nvenc_preset="p7",
         amf_qp=30,
-        qsv_quality=30,
+        qsv_quality=28,
         skip_bitrate=8_000_000,
         estimated_ratio=0.25,
         ssim_threshold=0.94,
@@ -86,7 +91,7 @@ PRESETS: dict[str, Preset] = {
         nvenc_cq=23,
         nvenc_preset="p6",
         amf_qp=23,
-        qsv_quality=22,
+        qsv_quality=25,
         skip_bitrate=14_000_000,
         estimated_ratio=0.55,
         ssim_threshold=0.96,

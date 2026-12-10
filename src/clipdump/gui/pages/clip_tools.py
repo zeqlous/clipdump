@@ -543,8 +543,9 @@ class ClipToolsPage(Page):
             self.trim_plan.setText("")
             self.export_plan.setText("")
             return
-        self.range_label.setText(f"{format_time(start)} - {format_time(end)} "
-                                 f"({format_duration(end - start)})")  # fmt: skip
+        self.range_label.setText(
+            f"{format_time(start)} - {format_time(end)} ({format_duration(end - start)})"
+        )
         mark_in, mark_out = self.marks()
         if mark_in is None or mark_out is None:
             self.trim_plan.setText("Mark both in and out to trim.")
@@ -558,8 +559,13 @@ class ClipToolsPage(Page):
                 on_failed=lambda exc: self._error_text(self.trim_plan, str(exc)),
             )
         try:
-            plan = plan_export(info, _cap_from(self.size_combo, self.size_custom), start, end,
-                               Codec(self.codec.currentData()))  # fmt: skip
+            plan = plan_export(
+                info,
+                _cap_from(self.size_combo, self.size_custom),
+                start,
+                end,
+                Codec(self.codec.currentData()),
+            )
         except (JobError, ValueError) as exc:
             self._error_text(self.export_plan, str(exc))
         else:

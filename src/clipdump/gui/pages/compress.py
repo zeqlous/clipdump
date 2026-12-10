@@ -226,7 +226,7 @@ class CompressPage(Page):
         self.speed = QLabel()
         self.overall_bar = QProgressBar()
         self.overall_bar.setFormat("Overall: %v of %m")
-        self.results = make_table(RESULT_HEADERS)
+        self.results = make_table(RESULT_HEADERS, stretch=0)
         self.results.setSortingEnabled(False)  # keep the order files were processed in
         self.summary = QLabel()
         self.summary.setWordWrap(True)

@@ -19,6 +19,7 @@ from clipdump.gui.pages.clip_tools import ClipToolsPage
 from clipdump.gui.pages.compress import CompressPage
 from clipdump.gui.pages.library import LibraryPage
 from clipdump.gui.pages.quarantine import QuarantinePage
+from clipdump.gui.pages.stats import StatsPage
 from clipdump.gui.session import Session
 
 
@@ -34,6 +35,7 @@ class MainWindow(QMainWindow):
             CompressPage(self.session),
             ClipToolsPage(self.session),
             QuarantinePage(self.session),
+            StatsPage(self.session),
         ]
         self.sidebar = QListWidget()
         self.sidebar.setFixedWidth(150)

@@ -168,6 +168,15 @@ def run_purge(
 # --- The page ----------------------------------------------------------------------------------
 
 
+def shown_path(path: Path | str, root: Path) -> str:
+    """`path` relative to the library root when it is inside it (the full path is in the
+    tooltip), else as is."""
+    try:
+        return str(Path(path).relative_to(root))
+    except ValueError:
+        return str(path)
+
+
 def _local(entry: Entry) -> str:
     return entry.replaced_time.astimezone().strftime("%Y-%m-%d %H:%M")
 
@@ -337,7 +346,10 @@ class QuarantinePage(Page):
                 due = (e.replaced_time + timedelta(days=days)).astimezone().strftime("%Y-%m-%d")
             rows.append(
                 [
-                    Cell(e.original, tooltip=f"Held at {e.quarantined}"),
+                    Cell(
+                        shown_path(e.original, root),
+                        tooltip=f"{e.original}\nHeld at {e.quarantined}",
+                    ),
                     size_cell(e.original_bytes),
                     Cell(_local(e), e.replaced_at),
                     Cell(due),
@@ -388,7 +400,10 @@ class QuarantinePage(Page):
         self.plan = plan
         rows = [
             [
-                Cell(str(c.source), tooltip=f"Compressed version: {c.output}"),
+                Cell(
+                    shown_path(c.source, plan.library_root),
+                    tooltip=f"{c.source}\nCompressed version: {c.output}",
+                ),
                 size_cell(c.source_bytes),
                 size_cell(c.output_bytes),
                 size_cell(c.source_bytes - c.output_bytes),

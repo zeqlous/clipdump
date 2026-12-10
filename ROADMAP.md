@@ -57,6 +57,9 @@ x265 and Steam licensing questions.
 Files are never deleted or replaced unless the user opts in. When they do:
 - **Asked every time.** A confirmation prompt on every run that would replace originals,
   showing how many files and how much space. No config toggle, no default, no `--yes`.
+  In the GUI (v0.4): a modal dialog with the file count, total size and space freed, whose
+  button only enables once `replace` (or `purge`) is typed. Both clients go through the
+  core's confirmation callback, which checks the word itself.
 - **No terminal, no replace.** A run without an interactive terminal (script, scheduled task)
   refuses to replace anything.
 - **Only after verification,** and only for outputs that passed every check and are recorded
@@ -135,10 +138,27 @@ Leftovers and ideas from v0.3:
 - Audio mix level: `amix` scales each track down; a smarter mix (or `--audio` choices) later.
 - A trim/export/compile size or SSIM goal ("best quality under 10 MB") is a natural GUI feature.
 
-## v0.4+: UI (next)
+## v0.4: desktop GUI (done on branch v0.4, not released)
 
-- PySide6 GUI (library view, storage visualization, queue) over the same core.
-- libmpv trim UI.
+PySide6 app (`clipdump-gui`) over the unchanged core: Library (scan, per-game table and size
+chart, file details), Compress (options, selection, preview, progress, cancel, summary), Clip
+tools (QtMultimedia preview with marks; trim, size-capped export, compile), Quarantine (replace
+behind the typed-word dialog, restore, retention, purge) and Stats (per-game table, history
+chart). Core additions: a cancel token with Ctrl+C's guarantees, the confirmation callback,
+`run_batch(only=...)`, a library overview. Decisions: `docs/v0.4-decisions.md`; run log:
+`docs/v0.4-progress.md`.
+
+Leftovers noticed in v0.4:
+- `plan_export` can plan a video bitrate far above the source's for a short clip (it spends
+  the whole cap). Capping at the source bitrate would make small exports smaller.
+- The preview player steps by one frame's duration (QMediaPlayer has no frame step), so on
+  VFR sources a step can land between frames.
+
+## Next (v0.5 candidates)
+
+- Evaluate libmpv for the preview (exact frame stepping, every codec ffmpeg plays).
+- Package as a Windows `.exe` (ffmpeg alongside or a clear "install ffmpeg" message).
+- Possibly a GUI-only distribution for people who never use a terminal.
 
 ## Later / out of scope for now
 

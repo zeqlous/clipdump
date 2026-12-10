@@ -106,6 +106,9 @@ def make_table(headers: Sequence[str], *, stretch: int | None = None) -> QTableW
     table.setAlternatingRowColors(True)
     table.setSortingEnabled(True)
     table.verticalHeader().setVisible(False)
+    # One line per row: elide in the middle so a path keeps its file name visible.
+    table.setWordWrap(False)
+    table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
     header = table.horizontalHeader()
     header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
     if stretch is None:

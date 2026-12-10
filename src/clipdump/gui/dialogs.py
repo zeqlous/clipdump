@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import sys
 import traceback
+from pathlib import Path
 from types import TracebackType
 
-from PySide6.QtWidgets import QMessageBox, QWidget
+from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 
 from clipdump.core.batch import BatchError
 from clipdump.core.hwdetect import EncoderUnavailableError
@@ -98,6 +99,33 @@ def ask_yes_no(parent: QWidget | None, title: str, question: str) -> bool:
         QMessageBox.StandardButton.No,
     )
     return answer == QMessageBox.StandardButton.Yes
+
+
+VIDEO_FILTER = "Videos (*.mp4 *.mkv *.mov *.m4v *.avi *.webm *.flv *.ts *.wmv);;All files (*)"
+OUTPUT_FILTER = "MP4 (*.mp4);;Matroska (*.mkv);;QuickTime (*.mov);;M4V (*.m4v)"
+
+
+def ask_open_clips(parent: QWidget | None, start: Path | None, *, many: bool) -> list[Path]:
+    """Pick one clip (or several). Empty if cancelled."""
+    folder = str(start or "")
+    if many:
+        names, _ = QFileDialog.getOpenFileNames(parent, "Add clips", folder, VIDEO_FILTER)
+        return [Path(n) for n in names]
+    name, _ = QFileDialog.getOpenFileName(parent, "Open a clip", folder, VIDEO_FILTER)
+    return [Path(name)] if name else []
+
+
+def ask_save_path(parent: QWidget | None, caption: str, suggestion: Path) -> Path | None:
+    """Choose where a new file goes. The dialog does not offer to overwrite: clipdump never
+    overwrites, so an existing name is refused by the core with a clear message."""
+    name, _ = QFileDialog.getSaveFileName(
+        parent,
+        caption,
+        str(suggestion),
+        OUTPUT_FILTER,
+        options=QFileDialog.Option.DontConfirmOverwrite,
+    )
+    return Path(name) if name else None
 
 
 def install_excepthook() -> None:

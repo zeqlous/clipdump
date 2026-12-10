@@ -28,6 +28,7 @@ class Page(QWidget):
         # references (that crashed on teardown), and a task is never freed inside the slot
         # its own `ended` signal is running.
         self._last_task: Task | None = None
+        self._lookups: list[Task] = []
 
     @property
     def busy(self) -> bool:
@@ -70,11 +71,35 @@ class Page(QWidget):
         self._last_task = task
         self.busy_changed.emit(False)
 
+    def lookup(
+        self,
+        work: Work,
+        on_success: Callable[[object], None],
+        *,
+        on_failed: Callable[[BaseException], None] | None = None,
+    ) -> Task:
+        """Run a short, read-only lookup (probe a clip, find a keyframe, test encoders) in the
+        background. Unlike `start`, several may run at once and alongside the main task; the
+        page keeps them until they end, and `shutdown` waits for them."""
+        task = Task(work)
+        task.succeeded.connect(on_success)
+        task.failed.connect(on_failed or self.show_error)
+        task.ended.connect(lambda: self._lookup_ended(task))
+        self._lookups.append(task)
+        task.start()
+        return task
+
+    def _lookup_ended(self, task: Task) -> None:
+        task.wait()
+        # Dropped on the next lookup's end, never inside the slot of its own signal.
+        self._lookups = [t for t in self._lookups if t is task or t.isRunning()]
+
     def shutdown(self) -> None:
-        """Cancel and wait for the running task (the app is closing)."""
-        if self.task is not None:
-            self.task.cancel()
-            self.task.wait()
+        """Cancel and wait for the running tasks (the app is closing)."""
+        for task in [self.task, *self._lookups]:
+            if task is not None:
+                task.cancel()
+                task.wait()
 
     def show_error(self, exc: object) -> None:
         if isinstance(exc, BaseException):

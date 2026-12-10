@@ -42,7 +42,13 @@ x265 and Steam licensing questions.
 **Verification**
 - Cheapest checks first, stop at the first failure: probe, duration (0.5 s), audio track
   count, full decode with zero errors, frame count (within 1), then SSIM on 3 segments judged
-  by the worst one (default threshold 0.95).
+  by the worst one. The threshold is per preset (archive 0.94, balanced 0.95, quality 0.96);
+  `--ssim-threshold` overrides it. SSIM pairs frames by their real timestamps.
+- On `hevc_qsv` only, a VFR source (average rate more than 0.1% below nominal, nominal 1-240
+  fps, average at least half of it) is converted to its nominal rate. Reason: QSV with B-frames
+  mis-orders frames next to gaps of 3+ dropped frames, which the decode check rightly fails;
+  turning off B-frames instead costs 33-64% in size. The frame check then expects
+  `(video end - file start) x rate`, still within 1.
 
 ## Safety rules for destructive features (decided, applies from v0.3)
 
@@ -65,11 +71,16 @@ Files are never deleted or replaced unless the user opts in. When they do:
 
 ## v0.2: foundation (current)
 
-1. **Real-clip calibration (author runs it, no code):** `scan`, `compress --dry-run`, then a
-   real compress on 5-10 real recordings. Record SSIM by preset, estimate vs actual size, and
-   any frame-count or VFR failures.
-2. **Fix what calibration exposes:** VFR (`-fps_mode passthrough`), 10-bit preservation
-   (`p010`/`main10`), preset values. Only if real clips show the problem.
+1. **(done) Real-clip calibration** on AMD ReLive Apex Legends recordings (120 fps H.264 VFR,
+   60 fps HEVC). Found: QSV out-of-order frames on VFR sources; AMF values far too high-quality.
+2. **Fix what calibration exposes:**
+   - (done) QSV + VFR: constant-rate conversion on QSV, verified against the converted count.
+   - (done) Per-preset SSIM thresholds.
+   - (done) QSV values: quality 25, balanced 26, archive 28.
+   - **AMF values: open.** Measured QP 30/31/33 miss their thresholds on the HEVC clip; needs
+     a decision (lower QPs, or per-source-codec values).
+   - `estimated_ratio` is optimistic for these sources (balanced estimates 0.40x; QSV gave
+     0.40-0.72x). 10-bit preservation: not seen in real clips yet.
 3. **(done) `core/vault.py`:** stdlib `sqlite3`, schema versioned with `PRAGMA user_version`.
    Probe cache keyed by path + size + mtime_ns (raw ffprobe JSON, so parser fixes apply to
    cached entries), outcomes (compressed / larger / failed; skips are not logged), and per-game
@@ -106,6 +117,6 @@ Vault location (decision): inside the output folder (`<out>/.clipdump/vault.db`)
 - Keep subtitle/data streams and multiple video streams.
 - Optional copy of skipped files into the output tree.
 - Better savings estimate (container overhead on tiny files).
-- NVENC and AMF hardware tests (only QSV has been tested on real hardware).
+- NVENC hardware tests (QSV and AMF are tested on the author's desktop; NVENC never).
 - Config file for default preset/encoder/threshold.
 - Auto-update, packaging, Steam, and the licensing review.

@@ -16,8 +16,15 @@ Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 ## Environment
 - Windows 10/11, PowerShell, Python 3.12, venv at `.venv` (activate before running anything),
   FFmpeg/ffprobe on PATH (tested with 9.1).
-- Author's machine: Lenovo Yoga 7i, integrated Intel graphics. QSV works; NVENC/AMF are
-  compiled into ffmpeg but fail the real test encode. Only QSV is hardware-tested.
+- Author's machines:
+  - Desktop: AMD Radeon RX 6700 XT + Intel UHD 770. AMF and QSV both pass the real test
+    encode (hardware tests run both). NVENC fails.
+  - Laptop: Lenovo Yoga 7i, integrated Intel graphics. QSV only; NVENC/AMF are compiled into
+    ffmpeg but fail the real test encode.
+  - NVENC has never been hardware-tested.
+- Real test clips (copies, never the library): `C:\clipdump-test\clips`, AMD ReLive recordings
+  (120 fps H.264 VFR, 60 fps HEVC). Scratch output only under `C:\clipdump-test\scratch`, and
+  only when the user gives those paths in the conversation (invariant 11).
 - Library: ~350 GB, 50+ games, clips mostly 1-10 min (some 45-60 min), 20-35 Mbps sources.
 
 ## Stack
@@ -108,9 +115,16 @@ clipdump stats --out <dir>
 - Vault schema changes go in a new `MIGRATIONS` entry; never edit a released one.
 - Skipped files are not copied to the output folder.
 - Subtitle/data streams dropped; only the first video stream is mapped; 10-bit sources are
-  converted to 8-bit; VFR sources may need `-fps_mode passthrough` if frame checks fail.
-- Savings estimates are rough and over-optimistic on tiny files (container overhead).
-- Presets are starting values; tune against real clips (QSV balanced scored SSIM 0.996 on
-  a synthetic clip).
+  converted to 8-bit.
+- VFR sources are converted to constant rate on QSV only (`encoder.cfr_rate`); encode and
+  verify must get the same rate (the batch passes one value to both). A VFR source whose
+  nominal rate is implausible is left as is, so QSV may still fail verification on it.
+- Savings estimates are rough: over-optimistic on tiny files (container overhead) and on
+  120 fps game footage (`estimated_ratio` not calibrated yet).
+- QSV presets are calibrated on real clips (see the comment in `presets.py`); AMF values are
+  not (they make outputs as big as the source) and are waiting on a decision.
+- A synthetic file that reproduces QSV's out-of-order timestamps is hard to make: ffmpeg's
+  best-effort timestamp guess hides a lone inversion in a short clip. The decode check's
+  message is unit-tested instead; the real case is the QSV hardware test on the VFR fixture.
 - CI note: Typer forces colored output on GitHub Actions, so CLI tests that read help text
   strip ANSI codes first (`plain()` helper in tests/test_cli.py).

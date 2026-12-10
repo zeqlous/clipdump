@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -14,13 +15,15 @@ from clipdump.core.encoder import (
     Progress,
     ProgressParser,
     build_command,
+    cfr_rate,
     commit_output,
     encode,
     partial_path,
 )
 from clipdump.core.hwdetect import HARDWARE_PRIORITY, detect_encoders
 from clipdump.core.presets import Encoder, get_preset
-from clipdump.core.probe import probe
+from clipdump.core.probe import MediaInfo, VideoStream, probe
+from conftest import VFR_CFR_FRAMES
 
 CPU = EncodeOptions(get_preset("balanced"), Encoder.CPU)
 
@@ -152,6 +155,60 @@ def test_command_uses_the_requested_encoder() -> None:
     cmd = build_command(Path("a.mp4"), Path("b.mp4"), options)
     assert arg_after(cmd, "-c:v") == "hevc_qsv"
     assert arg_after(cmd, "-global_quality") == "30"
+
+
+def test_command_with_cfr_converts_the_frame_rate() -> None:
+    cmd = build_command(Path("a.mp4"), Path("b.mp4"), CPU, cfr=Fraction(30000, 1001))
+    assert arg_after(cmd, "-fps_mode") == "cfr"
+    assert arg_after(cmd, "-r") == "30000/1001"
+    assert cmd.index("-fps_mode") > cmd.index("-i")  # an output option, not an input one
+
+
+def test_command_without_cfr_keeps_source_timing() -> None:
+    cmd = build_command(Path("a.mp4"), Path("b.mp4"), CPU)
+    assert "-fps_mode" not in cmd
+    assert "-r" not in cmd
+
+
+# --- When to convert to a constant frame rate (pure) --------------------------------------
+
+
+def media(r: str | None, avg: str | None) -> MediaInfo:
+    rate = Fraction(r) if r else None
+    video = VideoStream(
+        0, "h264", 1920, 1080, None, None, "yuv420p", None,
+        r_frame_rate=rate, avg_frame_rate=Fraction(avg) if avg else None,
+    )  # fmt: skip
+    return MediaInfo(Path("x.mp4"), "mp4", 45.0, 1, 1, (video,), (), {})
+
+
+# avg/r pairs from the real ReLive clips (time base 1/15360, 45.008 s each)
+RELIVE_VFR = media("120/1", "15968256/138265")  # 115.5 fps: gaps of up to 5 frames
+RELIVE_CFR = media("120/1", "16591872/138265")  # 120.0006 fps: no gaps
+
+
+def test_qsv_converts_a_vfr_source_to_its_nominal_rate() -> None:
+    assert cfr_rate(RELIVE_VFR, Encoder.QSV) == Fraction(120)
+
+
+@pytest.mark.parametrize("encoder", [Encoder.CPU, Encoder.AMF, Encoder.NVENC])
+def test_other_encoders_keep_vfr_timing(encoder: Encoder) -> None:
+    assert cfr_rate(RELIVE_VFR, encoder) is None
+
+
+@pytest.mark.parametrize(
+    ("r", "avg"),
+    [
+        ("120/1", "16591872/138265"),  # constant rate (container rounding only)
+        ("60/1", "59.95"),  # within 0.1%: treated as constant
+        ("90000/1", "60/1"),  # nominal rate is a time base, not a frame rate
+        ("60/1", "20/1"),  # averages under half the nominal rate: not "60 fps with drops"
+        (None, "60/1"),
+        ("60/1", None),
+    ],
+)
+def test_qsv_leaves_constant_or_implausible_sources_alone(r: str | None, avg: str | None) -> None:
+    assert cfr_rate(media(r, avg), Encoder.QSV) is None
 
 
 def test_unsupported_output_container_raises() -> None:
@@ -287,6 +344,17 @@ def test_stale_partial_is_replaced(clip_single_audio: Path, tmp_path: Path) -> N
     partial_path(final).write_bytes(b"junk from a crashed run")
     result = encode(clip_single_audio, final, CPU)
     assert probe(result.partial).video.codec_name == "hevc"
+
+
+def test_cfr_encode_fills_gaps_at_both_edges(clip_vfr_gaps: Path, tmp_path: Path) -> None:
+    """ffmpeg's constant-rate conversion is encoder-independent, so the CPU path proves the
+    frame count that verification will expect, including gaps at the very start and end."""
+    source = probe(clip_vfr_gaps)
+    assert source.video.r_frame_rate is not None
+    result = encode(clip_vfr_gaps, tmp_path / "cfr.mp4", CPU, cfr=source.video.r_frame_rate)
+    out = probe(result.partial)
+    assert out.video.nb_frames == VFR_CFR_FRAMES
+    assert out.video.avg_frame_rate == Fraction(60)
 
 
 def test_missing_source_raises(tmp_path: Path) -> None:

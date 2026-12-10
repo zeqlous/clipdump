@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from conftest import require_tool
+from conftest import VFR_FRAMES, require_tool
 
 
 def _ffprobe(path: Path) -> dict[str, Any]:
@@ -44,6 +46,25 @@ def test_two_audio_clip_keeps_track_order_and_tags(clip_two_audio: Path) -> None
 def test_hevc_clip_is_hevc(clip_hevc_low: Path) -> None:
     video = _streams(_ffprobe(clip_hevc_low), "video")
     assert video[0]["codec_name"] == "hevc"
+
+
+def test_vfr_clip_has_gaps_at_both_edges(clip_vfr_gaps: Path) -> None:
+    """The VFR fixture really is VFR, with its first video frame after the file's start."""
+    info = _ffprobe(clip_vfr_gaps)
+    (video,) = _streams(info, "video")
+    assert video["r_frame_rate"] == "60/1"
+    assert int(video["nb_frames"]) == VFR_FRAMES
+    assert Fraction(video["avg_frame_rate"]) < 59  # well below the nominal 60
+    assert float(video["start_time"]) > float(info["format"]["start_time"])  # leading gap
+    cmd = [
+        require_tool("ffprobe"), "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "packet=pts", "-of", "csv=p=0", str(clip_vfr_gaps),
+    ]  # fmt: skip
+    out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+    pts = sorted(int(x.strip(",")) for x in out.split())
+    steps = [b - a for a, b in itertools.pairwise(pts)]
+    assert steps[0] == 5 * steps[1]  # first kept frame, then a 4-frame gap
+    assert steps[-1] == 5 * steps[1]  # a 4-frame gap before the last kept frame
 
 
 def test_library_layout(library: Path) -> None:

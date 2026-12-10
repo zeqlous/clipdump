@@ -15,10 +15,12 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import IO, Literal
 
 from clipdump.core.presets import Encoder, Preset, video_args
+from clipdump.core.probe import MediaInfo
 
 AudioMode = Literal["all", "first"]
 
@@ -166,13 +168,54 @@ def _without_option(args: list[str], flag: str) -> list[str]:
     return kept
 
 
+# A source counts as variable frame rate when its average rate is this far below its nominal
+# rate. Clean recordings measure within 0.01% (rounding in the container), so 0.1% is safe.
+_VFR_TOLERANCE = Fraction(1, 1000)
+# Nominal rates outside this range are container placeholders, not real recording rates.
+_SANE_FPS = (Fraction(1), Fraction(240))
+
+
+def cfr_rate(info: MediaInfo, encoder: Encoder) -> Fraction | None:
+    """The constant frame rate to convert this source to before encoding, or None to keep
+    its timing as is.
+
+    Only hevc_qsv needs this. With B-frames on a VFR source (a recorder that dropped frames),
+    it mis-stamps frames next to a gap of 3+ frames: two neighbours come out of the decoder
+    in the wrong order, which verification rightly fails. Filling the gaps with repeats of
+    the previous frame (what a player shows anyway) avoids it at about the same file size.
+
+    The nominal rate must be believable, and the average must be at least half of it: a
+    clip that is "60 fps" but averages 20 is not a 60 fps clip with a few drops, and
+    converting it would multiply its frames. Such a clip is left alone (and verification
+    still catches a bad encode).
+    """
+    if encoder is not Encoder.QSV:
+        return None
+    nominal, average = info.video.r_frame_rate, info.video.avg_frame_rate
+    if nominal is None or average is None:
+        return None
+    if not _SANE_FPS[0] <= nominal <= _SANE_FPS[1]:
+        return None
+    if average >= nominal * (1 - _VFR_TOLERANCE):  # constant rate already
+        return None
+    if average < nominal / 2:
+        return None
+    return nominal
+
+
 def build_command(
-    source: Path, final: Path, options: EncodeOptions, *, ffmpeg: str = "ffmpeg"
+    source: Path,
+    final: Path,
+    options: EncodeOptions,
+    *,
+    ffmpeg: str = "ffmpeg",
+    cfr: Fraction | None = None,
 ) -> list[str]:
     """The full ffmpeg command that encodes `source` into `partial_path(final)`.
 
     Streams are mapped explicitly: the first video stream plus all (or the first) audio
-    tracks, in their original order. Audio is copied, never re-encoded.
+    tracks, in their original order. Audio is copied, never re-encoded. With `cfr` (see
+    `cfr_rate`), the video is converted to that constant frame rate.
     """
     suffix = final.suffix.lower()
     try:
@@ -184,6 +227,8 @@ def build_command(
     if suffix == ".mkv":
         # Matroska identifies codecs by ID, not fourcc, so the hvc1 tag has no meaning there.
         video = _without_option(video, "-tag:v")
+    if cfr is not None:
+        video += ["-fps_mode", "cfr", "-r", f"{cfr.numerator}/{cfr.denominator}"]
 
     audio_map = "0:a:0?" if options.audio == "first" else "0:a?"  # "?" = fine if none exist
     return [
@@ -289,8 +334,12 @@ def encode(
     *,
     on_progress: ProgressCallback | None = None,
     ffmpeg: str = "ffmpeg",
+    cfr: Fraction | None = None,
 ) -> EncodeResult:
     """Encode `source` to `<final>.partial` and return. The caller verifies, then commits.
+
+    `cfr` is the constant frame rate to convert to (from `cfr_rate`); verification must be
+    told the same rate, since the output then has more frames than the source.
 
     On any failure, including Ctrl+C, ffmpeg is stopped and the partial file is deleted
     before the exception propagates. The source is only ever opened for reading.
@@ -306,7 +355,7 @@ def encode(
     if source.resolve() in (final.resolve(), partial.resolve()):
         raise EncodeError(f"{source}: refusing to write over the source file")
 
-    cmd = build_command(source, final, options, ffmpeg=exe)
+    cmd = build_command(source, final, options, ffmpeg=exe, cfr=cfr)
     final.parent.mkdir(parents=True, exist_ok=True)
     discard_partial(partial)  # debris from an earlier crash
 

@@ -48,8 +48,13 @@ def _make_clip(
     audio_tracks: int = 1,
     size: str = "640x360",
     fps: int = 30,
+    drop_frames: str | None = None,
 ) -> Path:
-    """Generate a synthetic clip (testsrc2 video + sine-wave audio) at `path`."""
+    """Generate a synthetic clip (testsrc2 video + sine-wave audio) at `path`.
+
+    `drop_frames` is an ffmpeg `select` expression over the frame number `n` naming frames
+    to leave out, which makes a variable-frame-rate clip like a recorder that dropped frames.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
 
     cmd = [require_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y"]
@@ -62,6 +67,9 @@ def _make_clip(
     for i in range(audio_tracks):
         cmd.extend(["-map", f"{i + 1}:a"])
 
+    if drop_frames is not None:
+        # passthrough keeps each frame's original timestamp, so the dropped ones leave gaps.
+        cmd.extend(["-vf", f"select='not({drop_frames})'", "-fps_mode", "passthrough"])
     cmd.extend(video_args)
     cmd.extend(["-c:a", "aac", "-b:a", "96k"])
     for i in range(audio_tracks):
@@ -111,6 +119,25 @@ def clip_two_audio(clip_dir: Path) -> Path:
 def clip_hevc_low(clip_dir: Path) -> Path:
     """2 s HEVC clip at a low bitrate: should be skipped by skip-smart logic."""
     return _make_clip(clip_dir / "hevc_low.mp4", duration=2.0, video_args=HEVC_LOW_ARGS)
+
+
+# Frames left out of the VFR fixture (60 fps, 1 s, frames 0..59), so there are gaps at both
+# edges: the first 4 frames are missing (video starts after the audio), then a 4-frame gap
+# right after the first kept frame, a 4-frame gap right before the last kept frame, and the
+# last 5 frames are missing. 60 - 17 = 43 frames are kept.
+VFR_DROPPED = "between(n,0,3)+between(n,5,8)+between(n,50,53)+between(n,55,59)"
+VFR_FRAMES = 43
+# Converted to constant 60 fps, ffmpeg fills every gap from the file's start (0, where the
+# audio starts) to the end of the last kept frame (frame 54 ends at 55/60 s): 55 frames.
+VFR_CFR_FRAMES = 55
+
+
+@pytest.fixture(scope="session")
+def clip_vfr_gaps(clip_dir: Path) -> Path:
+    """1 s 60 fps H.264 clip with dropped frames at the very start and very end."""
+    return _make_clip(
+        clip_dir / "vfr_gaps.mp4", duration=1.0, size="320x180", fps=60, drop_frames=VFR_DROPPED
+    )
 
 
 @pytest.fixture

@@ -243,6 +243,8 @@ def measure_ssim(
     *,
     ffmpeg: str = "ffmpeg",
     fill_frames: bool = False,
+    source_start: float | None = None,
+    source_filter: str | None = None,
 ) -> float:
     """SSIM of one `length`-second segment of `output` against the same span of `source`.
 
@@ -256,12 +258,25 @@ def measure_ssim(
     frame about one time in three. With `fill_frames` (a constant-rate conversion repeated
     frames to fill gaps), a fill frame is a copy of the latest source frame at or before it,
     so that is the pairing used.
+
+    For outputs that are not a whole-file encode (exports): `source_start` is where the
+    segment starts in the source when that differs from `start` (a cut), and `source_filter`
+    (such as `fps=60,scale=1280:720`) turns the source into what the output was made from,
+    so frames pair one to one even when the output was downscaled or lost frames.
     """
     seek = ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"]
-    graph = "[0:v:0][1:v:0]ssim" if fill_frames else "[0:v:0][1:v:0]ssim=ts_sync_mode=nearest"
+    src_at = start if source_start is None else source_start
+    source_seek = ["-ss", f"{src_at:.3f}", "-t", f"{length:.3f}"]
+    reference = "[1:v:0]"
+    prefix = ""
+    if source_filter is not None:
+        prefix = f"[1:v:0]{source_filter}[ref];"
+        reference = "[ref]"
+    ssim = "ssim" if fill_frames else "ssim=ts_sync_mode=nearest"
+    graph = f"{prefix}[0:v:0]{reference}{ssim}"
     cmd = [
         _find(ffmpeg), "-hide_banner", "-nostdin", "-nostats", "-loglevel", "info",
-        *seek, "-i", str(output), *seek, "-i", str(source),
+        *seek, "-i", str(output), *source_seek, "-i", str(source),
         "-filter_complex", graph, "-an", "-f", "null", "-",
     ]  # fmt: skip
     result = _run(cmd)

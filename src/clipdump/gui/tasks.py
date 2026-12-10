@@ -25,8 +25,9 @@ Work = Callable[[CancelToken, Report], Any]
 
 
 class Task(QThread):
-    """Runs `work(token, report)` on its own thread. Exactly one of `succeeded`, `failed`
-    or `cancelled` is emitted at the end, then `ended`."""
+    """Runs `work(token, report)` on its own thread. Exactly one of `succeeded` (it
+    returned), `failed` (it raised) or `cancelled` (it raised Cancelled) is emitted at the
+    end, then `ended`."""
 
     progress = Signal(object)  # whatever the work passes to `report`
     succeeded = Signal(object)  # the work's return value
@@ -56,10 +57,9 @@ class Task(QThread):
             traceback.clear_frames(exc.__traceback__)
             self.failed.emit(exc)
         else:
-            if self.token.cancelled:
-                self.cancelled.emit()
-            else:
-                self.succeeded.emit(result)
+            # Work that returns has a result worth showing, even after a cancel: a cancelled
+            # compress run returns what it finished (BatchResult.interrupted).
+            self.succeeded.emit(result)
         finally:
             self.ended.emit()
 

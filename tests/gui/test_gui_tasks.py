@@ -60,15 +60,18 @@ def test_cancel_reaches_the_work_through_its_token(qtbot: QtBot) -> None:
     task.wait()
 
 
-def test_work_that_ignores_a_cancel_still_reports_cancelled(qtbot: QtBot) -> None:
+def test_work_that_returns_after_a_cancel_reports_its_result(qtbot: QtBot) -> None:
+    """A cancelled compress run returns what it finished; the UI must get that."""
+
     def work(token: CancelToken, _report: Report) -> str:
         token.cancel()
-        return "finished anyway"
+        return "partial result"
 
     task = Task(work)
-    with qtbot.waitSignal(task.cancelled):
+    with qtbot.waitSignal(task.succeeded) as done:
         task.start()
     task.wait()
+    assert done.args == ["partial result"]
 
 
 def test_confirm_bridge_asks_on_the_ui_thread_and_returns_the_answer(qtbot: QtBot) -> None:

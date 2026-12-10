@@ -120,8 +120,7 @@ class LibraryPage(Page):
         chart_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
 
         self.files_title = QLabel("Double-click a game to list its files.")
-        self.files = make_table(FILE_HEADERS, stretch=0)
-        self.files.horizontalHeader().setStretchLastSection(True)
+        self.files = make_table(FILE_HEADERS)
 
         folders = QGroupBox("Folders")
         form = QFormLayout(folders)
@@ -131,6 +130,7 @@ class LibraryPage(Page):
         buttons.addWidget(self.scan_button)
         buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.progress, 1)
+        buttons.addStretch()
         form.addRow(buttons)
 
         top = QSplitter(Qt.Orientation.Horizontal)
@@ -138,6 +138,7 @@ class LibraryPage(Page):
         top.addWidget(chart_scroll)
         top.setStretchFactor(0, 3)
         top.setStretchFactor(1, 2)
+        top.setSizes([640, 420])
         files_box = QWidget()
         files_layout = QVBoxLayout(files_box)
         files_layout.setContentsMargins(0, 0, 0, 0)

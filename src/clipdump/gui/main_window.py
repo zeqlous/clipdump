@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from clipdump import __version__
 from clipdump.gui.pages.base import Page
+from clipdump.gui.pages.compress import CompressPage
 from clipdump.gui.pages.library import LibraryPage
 from clipdump.gui.session import Session
 
@@ -26,7 +27,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"clipdump {__version__}")
         self.resize(1280, 800)
 
-        self.pages: list[Page] = [LibraryPage(self.session)]
+        self.pages: list[Page] = [LibraryPage(self.session), CompressPage(self.session)]
         self.sidebar = QListWidget()
         self.sidebar.setFixedWidth(150)
         self.sidebar.setIconSize(QSize(0, 0))

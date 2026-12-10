@@ -27,7 +27,7 @@ class Page(QWidget):
         # Python owns them, so the page never deletes a thread object that Python still
         # references (that crashed on teardown), and a task is never freed inside the slot
         # its own `ended` signal is running.
-        self._finished: Task | None = None
+        self._last_task: Task | None = None
 
     @property
     def busy(self) -> bool:
@@ -67,7 +67,7 @@ class Page(QWidget):
         task, self.task = self.task, None
         if task is not None:
             task.wait()  # `ended` is the last thing run() does; this returns at once
-        self._finished = task
+        self._last_task = task
         self.busy_changed.emit(False)
 
     def shutdown(self) -> None:

@@ -96,9 +96,9 @@ def count_cell(count: int) -> Cell:
     return Cell(str(count) if count else "-", count, numeric=True)
 
 
-def make_table(headers: Sequence[str], *, stretch: int = 0) -> QTableWidget:
-    """A read-only, sortable table that selects whole rows. Column `stretch` takes the
-    spare width."""
+def make_table(headers: Sequence[str], *, stretch: int | None = None) -> QTableWidget:
+    """A read-only, sortable table that selects whole rows. Columns fit their contents;
+    column `stretch` (default: the last) takes the spare width."""
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(list(headers))
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -108,7 +108,11 @@ def make_table(headers: Sequence[str], *, stretch: int = 0) -> QTableWidget:
     table.verticalHeader().setVisible(False)
     header = table.horizontalHeader()
     header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-    header.setSectionResizeMode(stretch, QHeaderView.ResizeMode.Stretch)
+    if stretch is None:
+        header.setStretchLastSection(True)
+    else:
+        header.setSectionResizeMode(stretch, QHeaderView.ResizeMode.Stretch)
+    table.verticalHeader().setDefaultSectionSize(table.fontMetrics().height() + 8)
     header.setHighlightSections(False)
     return table
 

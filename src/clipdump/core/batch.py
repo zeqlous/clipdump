@@ -343,6 +343,19 @@ def _outcome(result: FileResult, options: BatchOptions) -> Outcome:
     )
 
 
+def check_paths(path: Path | str, out_dir: Path | str) -> Path:
+    """Reject an output folder that is the source folder; return the scan root.
+
+    Public so a caller can check *before* creating anything under `out_dir` (such as the
+    vault), which would otherwise land inside the source tree.
+    """
+    source = Path(path)
+    scan_root = source if source.is_dir() else source.parent
+    if Path(out_dir).resolve() == scan_root.resolve():
+        raise BatchError("the output directory must be different from the source directory")
+    return scan_root
+
+
 def run_batch(
     path: Path | str,
     out_dir: Path | str,
@@ -366,10 +379,7 @@ def run_batch(
     hooks = hooks or BatchHooks()
     source = Path(path)
     out = Path(out_dir)
-
-    scan_root = source if source.is_dir() else source.parent
-    if out.resolve() == scan_root.resolve():
-        raise BatchError("the output directory must be different from the source directory")
+    scan_root = check_paths(source, out)
 
     files = scan(source, exclude=out)  # never rescan our own results
     result = BatchResult(dry_run=options.dry_run)

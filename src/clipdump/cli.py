@@ -41,6 +41,7 @@ from clipdump.core.batch import (
     BatchResult,
     FileResult,
     Status,
+    check_paths,
     run_batch,
 )
 from clipdump.core.encoder import AudioMode, EncodeOptions
@@ -49,6 +50,7 @@ from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, res
 from clipdump.core.presets import DEFAULT_PRESET, PRESETS, Encoder, Preset, get_preset
 from clipdump.core.probe import MediaInfo
 from clipdump.core.scan import ScanError, VideoFile
+from clipdump.core.vault import Vault, VaultError, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
 
@@ -394,11 +396,24 @@ def _choose_encoder(console: Console, requested: EncoderChoice) -> Encoder:
             _fail(str(exc))
 
 
-def _execute(path: Path, out: Path, options: BatchOptions, hooks: BatchHooks) -> BatchResult:
+def _execute(
+    path: Path, out: Path, options: BatchOptions, hooks: BatchHooks, vault: Vault | None
+) -> BatchResult:
     try:
-        return run_batch(path, out, options, hooks)
+        return run_batch(path, out, options, hooks, vault=vault)
     except (BatchError, ScanError) as exc:
         _fail(str(exc))
+
+
+def _open_vault(path: Path, *, dry_run: bool) -> Vault | None:
+    """Open the vault for a compress run. A dry run only reads it, and never creates it."""
+    try:
+        return Vault.open_readonly(path) if dry_run else Vault.open(path)
+    except VaultError as exc:
+        _fail(
+            f"{exc}\nRun with --no-vault, or delete the vault file: it only holds a cache "
+            "and a log, so deleting it is safe."
+        )
 
 
 def _print_plan(console: Console, result: BatchResult) -> None:
@@ -429,6 +444,8 @@ def _print_plan(console: Console, result: BatchResult) -> None:
                 )
             case Status.RESUMED:
                 table.add_row(name, format_size(size), "-", "-", "[dim]already done[/]")
+            case Status.LARGER_KNOWN:
+                table.add_row(name, format_size(size), "-", "-", "[dim]skip: larger last time[/]")
             case _:
                 table.add_row(name, format_size(size), "-", "-", f"[red]{escape(r.detail)}[/]")
     console.print(table)
@@ -441,6 +458,7 @@ def print_summary(console: Console, result: BatchResult) -> None:
         (Status.SKIPPED, "skipped (already efficient)"),
         (Status.RESUMED, "already done"),
         (Status.LARGER, "kept original (output was not smaller)"),
+        (Status.LARGER_KNOWN, "kept original (larger last time; --retry-larger to try again)"),
         (Status.FAILED, "failed"),
     )
     console.print()
@@ -467,6 +485,11 @@ def print_summary(console: Console, result: BatchResult) -> None:
     if result.interrupted:
         console.print(
             "[yellow]Interrupted. Finished files are kept; the partial file was removed.[/]"
+        )
+    if result.vault_warning:
+        console.print(
+            f"[yellow]Vault problem: {escape(result.vault_warning)}. "
+            "Outputs are unaffected; only caching and the log stopped.[/]"
         )
 
 
@@ -504,17 +527,68 @@ def compress_cmd(
             help="Minimum SSIM (worst of 3 sampled segments) for an output to be kept.",
         ),
     ] = DEFAULT_SSIM,
+    vault_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--vault",
+            dir_okay=False,
+            help="Vault file (cache and log). Default: <out>/.clipdump/vault.db.",
+        ),
+    ] = None,
+    no_vault: Annotated[
+        bool, typer.Option("--no-vault", help="Run without the vault: no cache, memory or log.")
+    ] = False,
+    retry_larger: Annotated[
+        bool,
+        typer.Option(
+            "--retry-larger",
+            help="Re-encode files whose output was not smaller last time with these settings.",
+        ),
+    ] = False,
 ) -> None:
     """Compress to HEVC, verify each output, and keep it only if verification passes."""
     console = Console()
+    if no_vault and vault_file is not None:
+        _fail("--vault and --no-vault cannot be used together")
     preset_obj = _load_preset(preset)
+    try:
+        check_paths(path, out)  # before the vault is created under --out
+    except BatchError as exc:
+        _fail(str(exc))
     chosen = _choose_encoder(console, encoder)
     audio: AudioMode = "first" if keep_audio_tracks is AudioChoice.FIRST else "all"
     options = BatchOptions(
         encode=EncodeOptions(preset_obj, chosen, audio),
         verify=VerifyOptions(ssim_threshold=ssim_threshold),
         dry_run=dry_run,
+        retry_larger=retry_larger,
     )
+    vault_path = vault_file or default_vault_path(out)
+    vault = None if no_vault else _open_vault(vault_path, dry_run=dry_run)
+    try:
+        result = _run_compress(console, path, out, options, vault, vault_path, no_vault=no_vault)
+    finally:
+        if vault is not None:
+            vault.close()
+
+    if result.interrupted:
+        raise typer.Exit(130)
+    if result.failures:
+        raise typer.Exit(1)
+
+
+def _run_compress(
+    console: Console,
+    path: Path,
+    out: Path,
+    options: BatchOptions,
+    vault: Vault | None,
+    vault_path: Path,
+    *,
+    no_vault: bool,
+) -> BatchResult:
+    preset_obj, chosen, audio = options.encode.preset, options.encode.encoder, options.encode.audio
+    dry_run = options.dry_run
 
     track_text = "all tracks" if audio == "all" else "first track"
     console.print(
@@ -524,6 +598,13 @@ def compress_cmd(
     )
     note = "   [yellow](dry run: nothing will be written)[/]" if dry_run else ""
     console.print(f"[bold]Output:[/] {escape(str(out))}{note}")
+    if no_vault:
+        vault_text = "off"
+    elif vault is None:
+        vault_text = f"{escape(str(vault_path))} [dim](none yet)[/]"
+    else:
+        vault_text = escape(str(vault_path))
+    console.print(f"[bold]Vault:[/] {vault_text}")
 
     if dry_run:
         with console.status("Analyzing...") as status:
@@ -532,7 +613,7 @@ def compress_cmd(
                 label = escape(video.relative.as_posix())
                 status.update(f"Analyzing ({index}/{total}) {label}")
 
-            result = _execute(path, out, options, BatchHooks(on_file=on_file))
+            result = _execute(path, out, options, BatchHooks(on_file=on_file), vault)
         _print_plan(console, result)
     else:
         progress = _encode_progress(console)
@@ -545,10 +626,7 @@ def compress_cmd(
             on_result=view.on_result,
         )
         with progress:
-            result = _execute(path, out, options, hooks)
+            result = _execute(path, out, options, hooks, vault)
 
     print_summary(console, result)
-    if result.interrupted:
-        raise typer.Exit(130)
-    if result.failures:
-        raise typer.Exit(1)
+    return result

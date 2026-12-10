@@ -173,3 +173,15 @@ def library(
 
     (root / "Game One" / "notes.txt").write_text("not a video\n", encoding="utf-8")
     return root
+
+
+# H.264 with a keyframe every second (30 fps), so a lossless trim has somewhere to snap to.
+H264_GOP30_ARGS = [*H264_ARGS, "-g", "30", "-keyint_min", "30", "-sc_threshold", "0"]
+
+
+@pytest.fixture(scope="session")
+def clip_keyframes(clip_dir: Path) -> Path:
+    """6 s H.264 clip, two audio tracks, keyframes at 0, 1, 2, ... s (180 frames at 30 fps)."""
+    return _make_clip(
+        clip_dir / "keyframes.mp4", duration=6.0, audio_tracks=2, video_args=H264_GOP30_ARGS
+    )

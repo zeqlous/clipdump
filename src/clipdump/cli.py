@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
+from collections.abc import Callable
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -48,11 +49,14 @@ from clipdump.core.batch import (
 from clipdump.core.encoder import AudioMode, EncodeOptions
 from clipdump.core.encoder import Progress as EncodeProgress
 from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, resolve_encoder
+from clipdump.core.job import JobError, JobFailed, JobHooks
 from clipdump.core.library import LibraryRoot
 from clipdump.core.presets import DEFAULT_PRESET, PRESETS, Encoder, Preset, get_preset
 from clipdump.core.probe import MediaInfo
 from clipdump.core.scan import ScanError, VideoFile
 from clipdump.core.stats import StatsError, StatsReport, build_report
+from clipdump.core.trim import trim
+from clipdump.core.units import format_time, parse_time
 from clipdump.core.vault import GameSnapshot, Vault, VaultError, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
@@ -819,3 +823,123 @@ def stats_cmd(
         "[dim]Potential saving: what replacing the compressed originals would free (originals "
         "are kept for now). Snapshots are taken at the end of each complete `compress` run.[/]"
     )
+
+
+# --- Single-file commands (trim, export, compile) -------------------------------------------
+
+
+class _JobView:
+    """One progress bar per stage of a single-file job (copy/encode passes, verifying)."""
+
+    def __init__(self, progress: RichProgress) -> None:
+        self._progress = progress
+        self._task: TaskID | None = None
+        self._total = 0.0
+
+    def on_stage(self, label: str, seconds: float) -> None:
+        if self._task is not None:
+            self._progress.remove_task(self._task)
+        self._total = seconds
+        self._task = self._progress.add_task(
+            escape(label), total=seconds or None, eta=None, speed=""
+        )
+
+    def on_progress(self, update: EncodeProgress) -> None:
+        if self._task is None or not self._total:
+            return
+        speed = f"{update.speed:.1f}x" if update.speed is not None else ""
+        self._progress.update(
+            self._task,
+            completed=min(update.out_time, self._total),
+            eta=update.eta(self._total),
+            speed=speed,
+        )
+
+    def hooks(self) -> JobHooks:
+        return JobHooks(on_stage=self.on_stage, on_progress=self.on_progress)
+
+
+def _parse_time_option(name: str, text: str | None) -> float | None:
+    if text is None:
+        return None
+    try:
+        return parse_time(text)
+    except ValueError as exc:
+        _fail(f"{name}: {exc}")
+
+
+def _run_job[T](console: Console, job: Callable[[JobHooks], T]) -> T:
+    """Run a single-file job with a progress bar. Maps its errors to exit codes:
+    2 for bad arguments (nothing written), 1 for a failed output, 130 for Ctrl+C."""
+    progress = _encode_progress(console)
+    view = _JobView(progress)
+    try:
+        with progress:
+            return job(view.hooks())
+    except KeyboardInterrupt:
+        console.print("[yellow]Interrupted. The partial file was removed; nothing was kept.[/]")
+        raise typer.Exit(130) from None
+    except JobFailed as exc:
+        Console(stderr=True).print(f"[bold red]FAILED:[/] {escape(str(exc))}")
+        console.print("Nothing was kept; the input was not changed.")
+        raise typer.Exit(1) from None
+    except JobError as exc:
+        _fail(str(exc))
+
+
+@app.command("trim")
+def trim_cmd(
+    file: Annotated[
+        Path, typer.Argument(exists=True, dir_okay=False, help="The clip to cut from.")
+    ],
+    start: Annotated[str, typer.Option("--start", help="Start: seconds or [h:]mm:ss(.ms).")],
+    end: Annotated[str, typer.Option("--end", help="End: seconds or [h:]mm:ss(.ms).")],
+    out: Annotated[
+        Path,
+        typer.Option("--out", "-o", dir_okay=False, help="New file to write (never overwritten)."),
+    ],
+    precise: Annotated[
+        bool,
+        typer.Option(
+            "--precise",
+            help="Re-encode (HEVC, like compress) for a frame-exact cut. Default: lossless "
+            "copy, with the start moved back to the previous keyframe.",
+        ),
+    ] = False,
+    preset: Annotated[
+        str, typer.Option("--preset", "-p", help=f"{PRESET_HELP} Only with --precise.")
+    ] = DEFAULT_PRESET,
+    encoder: Annotated[
+        EncoderChoice,
+        typer.Option(
+            "--encoder", "-e", case_sensitive=False, help="Video encoder. Only with --precise."
+        ),
+    ] = EncoderChoice.AUTO,
+) -> None:
+    """Cut a time range out of a clip into a new file. The clip itself is never changed."""
+    console = Console()
+    start_s = _parse_time_option("--start", start)
+    end_s = _parse_time_option("--end", end)
+    assert start_s is not None and end_s is not None
+    options = None
+    if precise:
+        options = EncodeOptions(_load_preset(preset), _choose_encoder(console, encoder))
+        console.print(
+            f"[bold]Precise cut:[/] {options.preset.name} preset, "
+            f"{options.encoder.value} ({options.encoder.ffmpeg_name})"
+        )
+    result = _run_job(
+        console, lambda hooks: trim(file, out, start_s, end_s, precise=options, hooks=hooks)
+    )
+    console.print(
+        f"[green]done[/] {escape(str(result.output))}: "
+        f"{format_time(result.start)} - {format_time(result.end)} "
+        f"({format_duration(result.end - result.start)}), {format_size(result.size_bytes)}"
+    )
+    if result.snapped:
+        moved = result.requested_start - result.start
+        console.print(
+            f"[yellow]The start moved back {moved:.3f} s to the keyframe at "
+            f"{format_time(result.start)}[/] (a lossless cut must start on one; "
+            "--precise cuts exactly)."
+        )

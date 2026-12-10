@@ -510,3 +510,50 @@ def test_single_file_run_records_no_library_root(tmp_path: Path, clip_hevc_low: 
     result = invoke("compress", src / "Game One" / "clip.mp4", "--out", out, *FAST)
     assert result.exit_code == 0, result.output
     assert not (out / ".clipdump" / "library-root").exists()
+
+
+# --- trim -----------------------------------------------------------------------------------
+
+
+def test_trim_reports_the_snapped_range(clip_keyframes: Path, tmp_path: Path) -> None:
+    out = tmp_path / "cut.mp4"
+    result = invoke("trim", clip_keyframes, "--start", "0:02.5", "--end", "5", "--out", out)
+    assert result.exit_code == 0, result.output
+    text = plain(result)
+    assert "0:02.000 - 0:05.000" in text
+    assert "moved back 0.500 s" in text
+    assert out.is_file()
+
+
+def test_trim_bad_time_is_a_usage_error(clip_keyframes: Path, tmp_path: Path) -> None:
+    out = tmp_path / "cut.mp4"
+    result = invoke("trim", clip_keyframes, "--start", "1:75", "--end", "5", "--out", out)
+    assert result.exit_code == 2
+    assert "invalid time" in plain(result)
+    assert not out.exists()
+
+
+def test_trim_refuses_an_existing_output(clip_keyframes: Path, tmp_path: Path) -> None:
+    out = tmp_path / "cut.mp4"
+    out.write_bytes(b"precious")
+    result = invoke("trim", clip_keyframes, "--start", "1", "--end", "2", "--out", out)
+    assert result.exit_code == 2
+    assert "already exists" in plain(result)
+    assert out.read_bytes() == b"precious"
+
+
+def test_trim_ctrl_c_exits_130_and_cleans_up(
+    clip_keyframes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump.core import trim as trim_module
+
+    def interrupted(cmd: list[str], on_progress: object = None, **_: object) -> None:
+        Path(cmd[-1]).write_bytes(b"half")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(trim_module, "run_ffmpeg", interrupted)
+    out = tmp_path / "cut.mp4"
+    result = invoke("trim", clip_keyframes, "--start", "1", "--end", "2", "--out", out)
+    assert result.exit_code == 130
+    assert not out.exists()
+    assert not partial_path(out).exists()

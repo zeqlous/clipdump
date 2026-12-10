@@ -11,10 +11,11 @@ vault treats it as a new file and everything is recomputed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,10 +23,15 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, cast
 
+from clipdump.core.presets import Encoder, Preset, video_args
 from clipdump.core.scan import VideoFile
 
 VAULT_DIRNAME = ".clipdump"
 VAULT_FILENAME = "vault.db"
+
+# Outcome status text. Matches `batch.Status.LARGER`; kept as a plain string so the vault
+# does not import batch (batch imports the vault).
+LARGER = "larger"
 
 Clock = Callable[[], datetime]
 
@@ -59,6 +65,73 @@ def path_key(path: Path | str) -> str:
 
 def fingerprint(video: VideoFile) -> Fingerprint:
     return Fingerprint(path_key(video.path), video.size_bytes, video.mtime_ns)
+
+
+def settings_key(preset: Preset, encoder: Encoder, audio: str) -> str:
+    """A short hash of the *effective* encode settings: the real ffmpeg video args plus the
+    audio mode. Tuning a preset's numbers changes the key even if its name stays the same,
+    so a remembered "output was larger" is retried after calibration."""
+    payload = json.dumps([video_args(preset, encoder), audio])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+# --- Records --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    """One file's result in one run, as written to the ledger."""
+
+    fingerprint: Fingerprint
+    game: str
+    relative: str
+    status: str
+    preset: str
+    encoder: str
+    settings_key: str
+    detail: str = ""
+    output_path: str | None = None
+    output_bytes: int | None = None
+    ssim_scores: tuple[float, ...] = ()
+    elapsed: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class LargerRecord:
+    """A remembered "output was not smaller than the source" for one file version."""
+
+    recorded_at: datetime
+    preset: str
+    encoder: str
+    output_bytes: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class GameSnapshot:
+    """Storage for one game at the end of one run."""
+
+    game: str
+    files: int
+    source_bytes: int
+    compressed_files: int  # files that have a verified output (new this run or resumed)
+    compressed_source_bytes: int  # source size of those files
+    output_bytes: int  # size of their outputs
+    skipped: int
+    larger: int
+    failed: int
+
+    @property
+    def saved_bytes(self) -> int:
+        """Potential saving: what replacing the compressed originals would free."""
+        return self.compressed_source_bytes - self.output_bytes
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    run_id: int
+    taken_at: datetime
+    source_root: str
+    games: tuple[GameSnapshot, ...]
 
 
 # --- Schema ---------------------------------------------------------------------------------
@@ -284,3 +357,143 @@ class Vault:
                 " VALUES (?, ?, ?, ?, ?)",
                 (fp.path_key, fp.size_bytes, fp.mtime_ns, json.dumps(data), self._now()),
             )
+
+    # --- Runs and outcomes ---
+
+    def start_run(
+        self, *, source_root: Path | str, out_dir: Path | str, preset: str, encoder: str, audio: str
+    ) -> int:
+        """Log the start of a real compress run and return its id."""
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                "INSERT INTO runs (started_at, source_root, out_dir, preset, encoder, audio)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (self._now(), _root_text(source_root), _root_text(out_dir), preset, encoder, audio),
+            )
+        return int(cursor.lastrowid or 0)
+
+    def finish_run(self, run_id: int, *, interrupted: bool) -> None:
+        with self._transaction() as conn:
+            conn.execute(
+                "UPDATE runs SET finished_at = ?, interrupted = ? WHERE id = ?",
+                (self._now(), int(interrupted), run_id),
+            )
+
+    def record_outcome(self, run_id: int, outcome: Outcome) -> None:
+        """Append one file's result to the ledger (its own transaction)."""
+        fp = outcome.fingerprint
+        scores = outcome.ssim_scores
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT INTO outcomes (run_id, path_key, size_bytes, mtime_ns, game, relative,"
+                " status, preset, encoder, settings_key, output_path, output_bytes, ssim_worst,"
+                " ssim_scores, detail, elapsed, recorded_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    run_id, fp.path_key, fp.size_bytes, fp.mtime_ns, outcome.game,
+                    outcome.relative, outcome.status, outcome.preset, outcome.encoder,
+                    outcome.settings_key, outcome.output_path, outcome.output_bytes,
+                    min(scores) if scores else None, json.dumps(list(scores)) if scores else None,
+                    outcome.detail, outcome.elapsed, self._now(),
+                ),
+            )  # fmt: skip
+
+    def larger_before(self, fp: Fingerprint, settings_key: str) -> LargerRecord | None:
+        """If the latest outcome for this exact file version *and* these exact settings was
+        "output was not smaller", return it. A later success or failure cancels the memory."""
+        row = self._conn.execute(
+            "SELECT status, recorded_at, preset, encoder, output_bytes FROM outcomes"
+            " WHERE path_key = ? AND size_bytes = ? AND mtime_ns = ? AND settings_key = ?"
+            " ORDER BY id DESC LIMIT 1",
+            (fp.path_key, fp.size_bytes, fp.mtime_ns, settings_key),
+        ).fetchone()
+        if row is None or row["status"] != LARGER:
+            return None
+        return LargerRecord(
+            recorded_at=datetime.fromisoformat(row["recorded_at"]),
+            preset=row["preset"],
+            encoder=row["encoder"],
+            output_bytes=row["output_bytes"],
+        )
+
+    # --- Snapshots ---
+
+    def add_snapshot(
+        self, run_id: int, source_root: Path | str, games: Iterable[GameSnapshot]
+    ) -> None:
+        """Store one row per game, all with the same timestamp, in one transaction."""
+        taken_at = self._now()
+        root = _root_text(source_root)
+        with self._transaction() as conn:
+            conn.executemany(
+                "INSERT INTO snapshots (run_id, taken_at, source_root, game, files,"
+                " source_bytes, compressed_files, compressed_source_bytes, output_bytes,"
+                " skipped, larger, failed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        run_id, taken_at, root, g.game, g.files, g.source_bytes,
+                        g.compressed_files, g.compressed_source_bytes, g.output_bytes,
+                        g.skipped, g.larger, g.failed,
+                    )
+                    for g in games
+                ],
+            )  # fmt: skip
+
+    def latest_source_root(self) -> str | None:
+        """The library root of the most recent snapshot, if any."""
+        row = self._conn.execute(
+            "SELECT source_root FROM snapshots ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return None if row is None else str(row["source_root"])
+
+    def source_roots(self) -> list[str]:
+        """Every library root that has snapshots, most recent first."""
+        rows = self._conn.execute(
+            "SELECT source_root FROM snapshots GROUP BY source_root ORDER BY MAX(id) DESC"
+        ).fetchall()
+        return [str(r["source_root"]) for r in rows]
+
+    def snapshots(self, source_root: str, *, limit: int | None = None) -> list[Snapshot]:
+        """Snapshots of one library root, newest first. `limit` counts snapshots, not rows."""
+        run_sql = (
+            "SELECT run_id, taken_at FROM snapshots WHERE source_root = ?"
+            " GROUP BY run_id ORDER BY run_id DESC"
+        )
+        params: tuple[Any, ...] = (source_root,)
+        if limit is not None:
+            run_sql += " LIMIT ?"
+            params += (limit,)
+        result: list[Snapshot] = []
+        for run in self._conn.execute(run_sql, params).fetchall():
+            rows = self._conn.execute(
+                "SELECT * FROM snapshots WHERE run_id = ? AND source_root = ? ORDER BY id",
+                (run["run_id"], source_root),
+            ).fetchall()
+            result.append(
+                Snapshot(
+                    run_id=int(run["run_id"]),
+                    taken_at=datetime.fromisoformat(run["taken_at"]),
+                    source_root=source_root,
+                    games=tuple(_game_snapshot(r) for r in rows),
+                )
+            )
+        return result
+
+
+def _root_text(path: Path | str) -> str:
+    """Library roots are stored resolved but not case-folded, so they display nicely."""
+    return str(Path(path).resolve())
+
+
+def _game_snapshot(row: sqlite3.Row) -> GameSnapshot:
+    return GameSnapshot(
+        game=row["game"],
+        files=row["files"],
+        source_bytes=row["source_bytes"],
+        compressed_files=row["compressed_files"],
+        compressed_source_bytes=row["compressed_source_bytes"],
+        output_bytes=row["output_bytes"],
+        skipped=row["skipped"],
+        larger=row["larger"],
+        failed=row["failed"],
+    )

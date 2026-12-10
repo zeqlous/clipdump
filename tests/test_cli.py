@@ -118,7 +118,7 @@ def test_compress_help_lists_the_options() -> None:
     text = plain(result)
     for option in (
         "--out", "--preset", "--encoder", "--keep-audio-tracks", "--dry-run",
-        "--vault", "--no-vault", "--retry-larger",
+        "--vault", "--no-vault", "--retry-larger", "--library-root",
     ):  # fmt: skip
         assert option in text
 
@@ -417,3 +417,70 @@ def test_stats_with_no_snapshots_yet(tmp_path: Path, clip_hevc_low: Path) -> Non
     result = invoke("stats", "--out", out)
     assert result.exit_code == 0, result.output
     assert "No snapshots yet" in plain(result)
+
+
+# --- compress + library root --------------------------------------------------------------
+
+
+def two_games(tmp_path: Path, clip: Path) -> Path:
+    src = tmp_path / "src"
+    for game in ("Game One", "Game Two"):
+        (src / game).mkdir(parents=True)
+        shutil.copy2(clip, src / game / "clip.mp4")
+    return src
+
+
+def test_library_root_is_shown_enforced_and_overridable(
+    tmp_path: Path, clip_hevc_low: Path
+) -> None:
+    src = two_games(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+
+    first = invoke("compress", src / "Game One", "--out", out, *FAST)
+    assert first.exit_code == 0, first.output
+    assert "Library root:" in plain(first) and "(new)" in plain(first)
+
+    outside = invoke("compress", src, "--out", out, *FAST)
+    assert outside.exit_code == 2
+    assert "library root" in plain(outside) and "Game One" in plain(outside)
+
+    moved = invoke("compress", src, "--out", out, "--library-root", src, *FAST)
+    assert moved.exit_code == 0, moved.output
+    assert "(was " in plain(moved)
+
+    again = invoke("compress", src / "Game Two", "--out", out, *FAST)
+    assert again.exit_code == 0, again.output
+    assert "(new)" not in plain(again) and "(was " not in plain(again)
+
+
+def test_library_root_that_excludes_the_source_creates_nothing(
+    tmp_path: Path, clip_hevc_low: Path
+) -> None:
+    src = two_games(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    result = invoke("compress", src, "--out", out, "--library-root", src / "Game One", *FAST)
+    assert result.exit_code == 2
+    assert not out.exists()
+
+
+def test_conflict_is_reported_and_exits_1(tmp_path: Path, clip_single_audio: Path) -> None:
+    src = tree_with(tmp_path, clip_single_audio)
+    out = tmp_path / "out"
+    output = out / "Game" / "clip.mp4"
+    output.parent.mkdir(parents=True)
+    output.write_bytes(b"not ours")
+
+    for extra in (("--dry-run",), ()):
+        result = invoke("compress", src, "--out", out, *extra, *FAST)
+        assert result.exit_code == 1, result.output
+        assert "conflict" in plain(result).lower()
+    assert "nothing was changed" in plain(result)
+    assert output.read_bytes() == b"not ours"
+
+
+def test_single_file_run_records_no_library_root(tmp_path: Path, clip_hevc_low: Path) -> None:
+    src = two_games(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    result = invoke("compress", src / "Game One" / "clip.mp4", "--out", out, *FAST)
+    assert result.exit_code == 0, result.output
+    assert not (out / ".clipdump" / "library-root").exists()

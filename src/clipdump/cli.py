@@ -3,7 +3,7 @@
 This module parses arguments, calls the core library, and renders results with Rich.
 Anything that decides something (what to skip, what counts as verified) lives in the core.
 
-Exit codes: 0 success, 1 some files failed, 2 bad arguments or setup, 130 interrupted.
+Exit codes: 0 success, 1 some files failed or conflicted, 2 bad arguments or setup, 130 interrupted.
 """
 
 from __future__ import annotations
@@ -48,6 +48,7 @@ from clipdump.core.batch import (
 from clipdump.core.encoder import AudioMode, EncodeOptions
 from clipdump.core.encoder import Progress as EncodeProgress
 from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, resolve_encoder
+from clipdump.core.library import LibraryRoot
 from clipdump.core.presets import DEFAULT_PRESET, PRESETS, Encoder, Preset, get_preset
 from clipdump.core.probe import MediaInfo
 from clipdump.core.scan import ScanError, VideoFile
@@ -339,6 +340,8 @@ def _result_line(result: FileResult) -> str | None:
             return f"[yellow]kept[/]    {name}: {escape(result.detail)}"
         case Status.FAILED:
             return f"[bold red]FAILED[/]  {name}: {escape(result.detail)}"
+        case Status.CONFLICT:
+            return f"[bold red]CONFLICT[/] {name}: {escape(result.detail)}"
         case _:
             return None
 
@@ -399,10 +402,17 @@ def _choose_encoder(console: Console, requested: EncoderChoice) -> Encoder:
 
 
 def _execute(
-    path: Path, out: Path, options: BatchOptions, hooks: BatchHooks, vault: Vault | None
+    path: Path,
+    out: Path,
+    options: BatchOptions,
+    hooks: BatchHooks,
+    vault: Vault | None,
+    library_root: Path | None,
 ) -> BatchResult:
     try:
-        return run_batch(path, out, options, hooks, vault=vault)
+        # Pass the user's own option, not the resolved root: an explicit root is *recorded*,
+        # and a single-file run must not record its parent folder.
+        return run_batch(path, out, options, hooks, vault=vault, library_root=library_root)
     except (BatchError, ScanError) as exc:
         _fail(str(exc))
 
@@ -446,6 +456,10 @@ def _print_plan(console: Console, result: BatchResult) -> None:
                 )
             case Status.RESUMED:
                 table.add_row(name, format_size(size), "-", "-", "[dim]already done[/]")
+            case Status.CONFLICT:
+                table.add_row(
+                    name, format_size(size), "-", "-", f"[red]conflict: {escape(r.detail)}[/]"
+                )
             case Status.LARGER_KNOWN:
                 table.add_row(name, format_size(size), "-", "-", "[dim]skip: larger last time[/]")
             case _:
@@ -461,6 +475,7 @@ def print_summary(console: Console, result: BatchResult) -> None:
         (Status.RESUMED, "already done"),
         (Status.LARGER, "kept original (output was not smaller)"),
         (Status.LARGER_KNOWN, "kept original (larger last time; --retry-larger to try again)"),
+        (Status.CONFLICT, "conflicts (a different file is already at the output path)"),
         (Status.FAILED, "failed"),
     )
     console.print()
@@ -478,6 +493,12 @@ def print_summary(console: Console, result: BatchResult) -> None:
             f"{format_saving(result.saved_bytes, result.processed_bytes)}[/] "
             f"of {format_size(result.processed_bytes)} processed"
         )
+    if result.conflicts:
+        console.print("[bold red]Conflicts (nothing was changed):[/]")
+        for conflict in result.conflicts:
+            console.print(
+                f"  {escape(conflict.video.relative.as_posix())}: {escape(conflict.detail)}"
+            )
     if result.failures:
         console.print("[bold red]Failures:[/]")
         for failure in result.failures:
@@ -547,6 +568,16 @@ def compress_cmd(
             help="Re-encode files whose output was not smaller last time with these settings.",
         ),
     ] = False,
+    library_root: Annotated[
+        Path | None,
+        typer.Option(
+            "--library-root",
+            exists=True,
+            file_okay=False,
+            help="Folder that output paths are measured from. Recorded under --out and "
+            "reused; default: the first folder compressed into it.",
+        ),
+    ] = None,
 ) -> None:
     """Compress to HEVC, verify each output, and keep it only if verification passes."""
     console = Console()
@@ -554,7 +585,7 @@ def compress_cmd(
         _fail("--vault and --no-vault cannot be used together")
     preset_obj = _load_preset(preset)
     try:
-        check_paths(path, out)  # before the vault is created under --out
+        library = check_paths(path, out, library_root)  # before anything is created under --out
     except BatchError as exc:
         _fail(str(exc))
     chosen = _choose_encoder(console, encoder)
@@ -568,14 +599,24 @@ def compress_cmd(
     vault_path = vault_file or default_vault_path(out)
     vault = None if no_vault else _open_vault(vault_path, dry_run=dry_run)
     try:
-        result = _run_compress(console, path, out, options, vault, vault_path, no_vault=no_vault)
+        result = _run_compress(
+            console,
+            path,
+            out,
+            options,
+            vault,
+            vault_path,
+            library,
+            library_root,
+            no_vault=no_vault,
+        )
     finally:
         if vault is not None:
             vault.close()
 
     if result.interrupted:
         raise typer.Exit(130)
-    if result.failures:
+    if result.failures or result.conflicts:
         raise typer.Exit(1)
 
 
@@ -586,6 +627,8 @@ def _run_compress(
     options: BatchOptions,
     vault: Vault | None,
     vault_path: Path,
+    library: LibraryRoot,
+    library_root: Path | None,
     *,
     no_vault: bool,
 ) -> BatchResult:
@@ -600,6 +643,16 @@ def _run_compress(
     )
     note = "   [yellow](dry run: nothing will be written)[/]" if dry_run else ""
     console.print(f"[bold]Output:[/] {escape(str(out))}{note}")
+    if library.replaces is not None:
+        root_note = (
+            f" [yellow](was {escape(str(library.replaces))}; outputs made under the old root "
+            "stay where they are)[/]"
+        )
+    elif library.needs_write:
+        root_note = " [dim](new)[/]"
+    else:
+        root_note = ""
+    console.print(f"[bold]Library root:[/] {escape(str(library.path))}{root_note}")
     if no_vault:
         vault_text = "off"
     elif vault is None:
@@ -615,7 +668,8 @@ def _run_compress(
                 label = escape(video.relative.as_posix())
                 status.update(f"Analyzing ({index}/{total}) {label}")
 
-            result = _execute(path, out, options, BatchHooks(on_file=on_file), vault)
+            hooks = BatchHooks(on_file=on_file)
+            result = _execute(path, out, options, hooks, vault, library_root)
         _print_plan(console, result)
     else:
         progress = _encode_progress(console)
@@ -628,7 +682,7 @@ def _run_compress(
             on_result=view.on_result,
         )
         with progress:
-            result = _execute(path, out, options, hooks, vault)
+            result = _execute(path, out, options, hooks, vault, library_root)
 
     print_summary(console, result)
     return result

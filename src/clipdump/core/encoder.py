@@ -19,6 +19,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import IO, Literal
 
+from clipdump.core.outputs import tag_args
 from clipdump.core.presets import Encoder, Preset, video_args
 from clipdump.core.probe import MediaInfo
 
@@ -34,10 +35,13 @@ _NEW_PROCESS_GROUP: int = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 _STDERR_LINES_KEPT = 20
 
 # `-f` is required because ".partial" tells ffmpeg nothing about the container.
+# `use_metadata_tags` lets MP4/MOV keep custom tags such as clipdump's own (`outputs.py`);
+# without it the muxer silently drops them.
+_MP4_FLAGS = ["-movflags", "+faststart+use_metadata_tags"]
 _CONTAINER_ARGS: dict[str, list[str]] = {
-    ".mp4": ["-f", "mp4", "-movflags", "+faststart"],
-    ".m4v": ["-f", "mp4", "-movflags", "+faststart"],
-    ".mov": ["-f", "mov", "-movflags", "+faststart"],
+    ".mp4": ["-f", "mp4", *_MP4_FLAGS],
+    ".m4v": ["-f", "mp4", *_MP4_FLAGS],
+    ".mov": ["-f", "mov", *_MP4_FLAGS],
     ".mkv": ["-f", "matroska"],
 }
 
@@ -203,6 +207,26 @@ def cfr_rate(info: MediaInfo, encoder: Encoder) -> Fraction | None:
     return nominal
 
 
+def container_args(final: Path) -> list[str]:
+    """`-f` and muxer flags for the output's extension. Raises EncodeError if unsupported."""
+    suffix = final.suffix.lower()
+    try:
+        return list(_CONTAINER_ARGS[suffix])
+    except KeyError:
+        raise EncodeError(f"unsupported output container {suffix!r} for {final}") from None
+
+
+def hevc_args(options: EncodeOptions, final: Path, *, cfr: Fraction | None = None) -> list[str]:
+    """The preset's video arguments, adjusted for the container and an optional `cfr` rate."""
+    video = video_args(options.preset, options.encoder)
+    if final.suffix.lower() == ".mkv":
+        # Matroska identifies codecs by ID, not fourcc, so the hvc1 tag has no meaning there.
+        video = _without_option(video, "-tag:v")
+    if cfr is not None:
+        video += ["-fps_mode", "cfr", "-r", f"{cfr.numerator}/{cfr.denominator}"]
+    return video
+
+
 def build_command(
     source: Path,
     final: Path,
@@ -215,27 +239,17 @@ def build_command(
 
     Streams are mapped explicitly: the first video stream plus all (or the first) audio
     tracks, in their original order. Audio is copied, never re-encoded. With `cfr` (see
-    `cfr_rate`), the video is converted to that constant frame rate.
+    `cfr_rate`), the video is converted to that constant frame rate. The output is tagged as
+    a clipdump output.
     """
-    suffix = final.suffix.lower()
-    try:
-        container = list(_CONTAINER_ARGS[suffix])
-    except KeyError:
-        raise EncodeError(f"unsupported output container {suffix!r} for {final}") from None
-
-    video = video_args(options.preset, options.encoder)
-    if suffix == ".mkv":
-        # Matroska identifies codecs by ID, not fourcc, so the hvc1 tag has no meaning there.
-        video = _without_option(video, "-tag:v")
-    if cfr is not None:
-        video += ["-fps_mode", "cfr", "-r", f"{cfr.numerator}/{cfr.denominator}"]
-
+    container = container_args(final)
+    video = hevc_args(options, final, cfr=cfr)
     audio_map = "0:a:0?" if options.audio == "first" else "0:a?"  # "?" = fine if none exist
     return [
         ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-nostats", "-y",
         "-i", str(source),
         "-map", "0:v:0", "-map", audio_map,
-        "-map_metadata", "0", "-map_chapters", "0",
+        "-map_metadata", "0", "-map_chapters", "0", *tag_args("compress"),
         *video,
         "-c:a", "copy",
         *container,
@@ -293,7 +307,14 @@ def _stop(proc: subprocess.Popen[str]) -> None:
             proc.wait()
 
 
-def _run(cmd: list[str], on_progress: ProgressCallback | None) -> None:
+def run_ffmpeg(
+    cmd: list[str], on_progress: ProgressCallback | None = None, *, cwd: Path | None = None
+) -> None:
+    """Run an ffmpeg command that has `-progress pipe:1`, reporting progress as it goes.
+
+    Raises EncodeError if ffmpeg fails. On any exception, including Ctrl+C, ffmpeg is stopped
+    before the exception propagates; cleaning up its output is the caller's job.
+    """
     stderr_tail: collections.deque[str] = collections.deque(maxlen=_STDERR_LINES_KEPT)
     parser = ProgressParser()
     with subprocess.Popen(
@@ -305,6 +326,7 @@ def _run(cmd: list[str], on_progress: ProgressCallback | None) -> None:
         encoding="utf-8",
         errors="replace",
         creationflags=_NEW_PROCESS_GROUP,
+        cwd=cwd,
     ) as proc:
         drain = threading.Thread(target=_drain, args=(proc.stderr, stderr_tail), daemon=True)
         drain.start()
@@ -361,7 +383,7 @@ def encode(
 
     started = time.monotonic()
     try:
-        _run(cmd, on_progress)
+        run_ffmpeg(cmd, on_progress)
         size = partial.stat().st_size
     except BaseException:
         discard_partial(partial)

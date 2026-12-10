@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from clipdump.core.outputs import is_clipdump_output
 from clipdump.core.probe import MediaInfo
 
 
@@ -152,9 +153,12 @@ def video_args(preset: Preset, encoder: Encoder) -> list[str]:
 def skip_reason(info: MediaInfo, preset: Preset) -> str | None:
     """Why this file should not be re-encoded, or None if it should be.
 
-    Re-encoding something that is already HEVC/AV1 at a low bitrate usually makes it
-    bigger or visibly worse, so we leave those alone.
+    A file clipdump wrote itself (tagged, see `outputs.py`) is never re-encoded. Re-encoding
+    something that is already HEVC/AV1 at a low bitrate usually makes it bigger or visibly
+    worse, so we leave those alone too.
     """
+    if is_clipdump_output(info):
+        return "already a clipdump output"
     codec = info.video.codec_name
     if codec in _ALREADY_EFFICIENT:
         bitrate = info.estimated_video_bitrate

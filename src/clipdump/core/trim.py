@@ -34,6 +34,7 @@ from clipdump.core.job import (
     JobError,
     JobFailed,
     JobHooks,
+    check_range,
     prepare_output,
     seconds_arg,
     verify_new_file,
@@ -63,18 +64,6 @@ class TrimResult:
 
 
 # --- Pure helpers ---------------------------------------------------------------------------
-
-
-def check_range(start: float, end: float, duration: float) -> None:
-    """Raise JobError unless 0 <= start < end <= duration."""
-    if start < 0:
-        raise JobError("--start must not be negative")
-    if end <= start:
-        raise JobError(f"--end ({format_time(end)}) must be after --start ({format_time(start)})")
-    if end > duration + 1e-3:
-        raise JobError(
-            f"--end ({format_time(end)}) is past the end of the clip ({format_time(duration)})"
-        )
 
 
 def parse_keyframes(data: dict[str, Any], file_start: float = 0.0) -> list[float]:

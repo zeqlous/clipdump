@@ -557,3 +557,49 @@ def test_trim_ctrl_c_exits_130_and_cleans_up(
     assert result.exit_code == 130
     assert not out.exists()
     assert not partial_path(out).exists()
+
+
+# --- export ---------------------------------------------------------------------------------
+
+
+def test_export_fits_the_cap(clip_two_audio: Path, tmp_path: Path) -> None:
+    out = tmp_path / "share.mp4"
+    result = invoke("export", clip_two_audio, "--max-size", "200KB", "--out", out)
+    assert result.exit_code == 0, result.output
+    text = plain(result)
+    assert "Plan:" in text
+    assert "of the 200,000-byte cap" in text
+    assert "SSIM vs source" in text
+    assert out.stat().st_size <= 200_000
+
+
+def test_export_bad_size_is_a_usage_error(clip_two_audio: Path, tmp_path: Path) -> None:
+    result = invoke("export", clip_two_audio, "--max-size", "10", "--out", tmp_path / "s.mp4")
+    assert result.exit_code == 2
+    assert "invalid size" in plain(result)
+
+
+def test_export_impossible_cap_says_what_would_fit(clip_two_audio: Path, tmp_path: Path) -> None:
+    out = tmp_path / "s.mp4"
+    result = invoke("export", clip_two_audio, "--max-size", "20KB", "--out", out)
+    assert result.exit_code == 2
+    assert "longest that fits" in plain(result)
+    assert not out.exists()
+
+
+def test_export_ctrl_c_exits_130_and_cleans_up(
+    clip_two_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump.core import export as export_module
+
+    def interrupted(cmd: list[str], on_progress: object = None, **_: object) -> None:
+        if cmd[-1] != "-":
+            Path(cmd[-1]).write_bytes(b"half")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(export_module, "run_ffmpeg", interrupted)
+    out = tmp_path / "share.mp4"
+    result = invoke("export", clip_two_audio, "--max-size", "10MB", "--out", out)
+    assert result.exit_code == 130
+    assert not out.exists()
+    assert not partial_path(out).exists()

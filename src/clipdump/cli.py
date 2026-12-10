@@ -48,6 +48,7 @@ from clipdump.core.batch import (
 )
 from clipdump.core.encoder import AudioMode, EncodeOptions
 from clipdump.core.encoder import Progress as EncodeProgress
+from clipdump.core.export import Codec, ExportPlan, ExportResult, detect_export_encoders, export
 from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, resolve_encoder
 from clipdump.core.job import JobError, JobFailed, JobHooks
 from clipdump.core.library import LibraryRoot
@@ -56,7 +57,7 @@ from clipdump.core.probe import MediaInfo
 from clipdump.core.scan import ScanError, VideoFile
 from clipdump.core.stats import StatsError, StatsReport, build_report
 from clipdump.core.trim import trim
-from clipdump.core.units import format_time, parse_time
+from clipdump.core.units import format_time, parse_size, parse_time
 from clipdump.core.vault import GameSnapshot, Vault, VaultError, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
@@ -72,6 +73,16 @@ class EncoderChoice(StrEnum):
 class AudioChoice(StrEnum):
     ALL = "all"
     FIRST = "first"
+
+
+class MixChoice(StrEnum):
+    MIX = "mix"
+    FIRST = "first"
+
+
+class CodecChoice(StrEnum):
+    H264 = "h264"
+    HEVC = "hevc"
 
 
 PRESET_HELP = f"Quality preset: {', '.join(PRESETS)}."
@@ -943,3 +954,120 @@ def trim_cmd(
             f"{format_time(result.start)}[/] (a lossless cut must start on one; "
             "--precise cuts exactly)."
         )
+
+
+def _parse_size_option(text: str) -> int:
+    try:
+        return parse_size(text)
+    except ValueError as exc:
+        _fail(f"--max-size: {exc}")
+
+
+def _choose_export_encoder(console: Console, requested: EncoderChoice, codec: Codec) -> Encoder:
+    if requested is EncoderChoice.CPU:
+        return Encoder.CPU  # no hardware test needed
+    with console.status("Checking available encoders..."):
+        try:
+            return resolve_encoder(requested.value, detect_export_encoders(codec))
+        except (EncoderUnavailableError, ValueError) as exc:
+            _fail(str(exc))
+
+
+def _print_export_plan(console: Console, plan: ExportPlan) -> None:
+    audio = f"{plan.audio_bitrate // 1000} kbps AAC stereo" if plan.audio_bitrate else "none"
+    console.print(
+        f"[bold]Plan:[/] {plan.width}x{plan.height} at {float(plan.fps):g} fps, "
+        f"video {format_bitrate(plan.video_bitrate)}, audio {audio}, "
+        f"{format_duration(plan.duration)} ({format_time(plan.start)} - "
+        f"{format_time(plan.start + plan.duration)})"
+    )
+    for change in plan.changes:
+        console.print(f"[yellow]Changed to fit:[/] {escape(change)}")
+
+
+def _print_export_result(console: Console, result: ExportResult) -> None:
+    retries = f", after {result.attempts - 1} retr{'y' if result.attempts == 2 else 'ies'}"
+    console.print(
+        f"[green]done[/] {escape(str(result.output))}: {result.size_bytes:,} bytes "
+        f"({result.size_bytes / result.cap_bytes:.1%} of the {result.cap_bytes:,}-byte cap"
+        f"{retries if result.attempts > 1 else ''})"
+    )
+    if result.ssim_scores:
+        listed = ", ".join(f"{s:.4f}" for s in result.ssim_scores)
+        console.print(
+            f"SSIM vs source: worst {min(result.ssim_scores):.4f} ({listed}); "
+            "for information, not a pass/fail bar"
+        )
+    else:
+        console.print("[dim]SSIM vs source could not be measured.[/]")
+
+
+@app.command("export")
+def export_cmd(
+    file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="The clip to export.")],
+    max_size: Annotated[
+        str,
+        typer.Option("--max-size", help="Size cap, e.g. 10MB (1,000,000 bytes per MB) or 8MiB."),
+    ],
+    out: Annotated[
+        Path,
+        typer.Option("--out", "-o", dir_okay=False, help="New file to write (never overwritten)."),
+    ],
+    start: Annotated[
+        str | None, typer.Option("--start", help="Start: seconds or [h:]mm:ss(.ms).")
+    ] = None,
+    end: Annotated[
+        str | None, typer.Option("--end", help="End: seconds or [h:]mm:ss(.ms).")
+    ] = None,
+    codec: Annotated[
+        CodecChoice,
+        typer.Option(
+            "--codec", case_sensitive=False, help="h264 plays everywhere; hevc is smaller."
+        ),
+    ] = CodecChoice.H264,
+    encoder: Annotated[
+        EncoderChoice,
+        typer.Option(
+            "--encoder",
+            "-e",
+            case_sensitive=False,
+            help="cpu is two-pass and hits the size most accurately; hardware is one pass.",
+        ),
+    ] = EncoderChoice.CPU,
+    audio: Annotated[
+        MixChoice,
+        typer.Option(
+            "--audio",
+            case_sensitive=False,
+            help="mix: all tracks into one stereo track; first: track 1 only.",
+        ),
+    ] = MixChoice.MIX,
+) -> None:
+    """Export a clip (or part of it) as a new file at or under a size cap, e.g. for Discord."""
+    console = Console()
+    cap = _parse_size_option(max_size)
+    start_s = _parse_time_option("--start", start)
+    end_s = _parse_time_option("--end", end)
+    codec_obj = Codec(codec.value)
+    chosen = _choose_export_encoder(console, encoder, codec_obj)
+    console.print(
+        f"[bold]Export:[/] {codec_obj.value} via {chosen.value}, cap {cap:,} bytes, "
+        f"audio {audio.value}"
+    )
+    mix = "first" if audio is MixChoice.FIRST else "mix"
+    result = _run_job(
+        console,
+        lambda hooks: export(
+            file,
+            out,
+            cap,
+            start=start_s,
+            end=end_s,
+            codec=codec_obj,
+            encoder=chosen,
+            audio=mix,
+            hooks=hooks,
+            on_plan=lambda plan: _print_export_plan(console, plan),
+        ),
+    )
+    _print_export_result(console, result)

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from clipdump.core.encoder import EncodeError, Progress, container_args, partial_path
 from clipdump.core.probe import ProbeError, probe
+from clipdump.core.units import format_time
 from clipdump.core.verify import (
     Check,
     VerifyReport,
@@ -95,6 +96,18 @@ def verify_new_file(
     else:
         checks.append(Check("decode", False, explain_decode(decoded.messages)))
     return VerifyReport(tuple(checks))
+
+
+def check_range(start: float, end: float, duration: float) -> None:
+    """Raise JobError unless 0 <= start < end <= duration."""
+    if start < 0:
+        raise JobError("--start must not be negative")
+    if end <= start:
+        raise JobError(f"--end ({format_time(end)}) must be after --start ({format_time(start)})")
+    if end > duration + 1e-3:
+        raise JobError(
+            f"--end ({format_time(end)}) is past the end of the clip ({format_time(duration)})"
+        )
 
 
 def seconds_arg(value: float) -> str:

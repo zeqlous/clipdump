@@ -52,9 +52,26 @@ from clipdump.core.encoder import Progress as EncodeProgress
 from clipdump.core.export import Codec, ExportPlan, ExportResult, detect_export_encoders, export
 from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, resolve_encoder
 from clipdump.core.job import JobError, JobFailed, JobHooks
-from clipdump.core.library import LibraryRoot
+from clipdump.core.library import LibraryError, LibraryRoot, read_marker
 from clipdump.core.presets import DEFAULT_PRESET, PRESETS, Encoder, Preset, get_preset
 from clipdump.core.probe import MediaInfo
+from clipdump.core.quarantine import (
+    MoveResult,
+    PurgeReport,
+    QuarantineError,
+    ReplaceRefused,
+    State,
+    confirm_and_replace,
+    is_interactive,
+    load_manifest,
+    load_retention,
+    log_to_vault,
+    plan_replace,
+    purge,
+    quarantine_root,
+    restore,
+    save_retention,
+)
 from clipdump.core.scan import ScanError, VideoFile
 from clipdump.core.stats import StatsError, StatsReport, build_report
 from clipdump.core.trim import trim
@@ -605,6 +622,10 @@ def compress_cmd(
     except BatchError as exc:
         _fail(str(exc))
     chosen = _choose_encoder(console, encoder)
+    if not dry_run:  # a dry run writes (and deletes) nothing
+        _auto_purge(
+            console, library.path, None if no_vault else vault_file or default_vault_path(out)
+        )
     audio: AudioMode = "first" if keep_audio_tracks is AudioChoice.FIRST else "all"
     options = BatchOptions(
         encode=EncodeOptions(preset_obj, chosen, audio),
@@ -1174,3 +1195,270 @@ def compile_cmd(
         ),
     )
     _print_compile_result(console, result)
+
+
+# --- replace, quarantine, purge, restore ----------------------------------------------------
+
+OUT_HELP = "Output folder of earlier compress runs (its library root and vault are used)."
+
+
+def _is_interactive() -> bool:
+    """Whether a person is at the keyboard (a separate function so tests can stand in)."""
+    return is_interactive()
+
+
+def _library_root_for(out: Path) -> Path:
+    try:
+        root = read_marker(out)
+    except LibraryError as exc:
+        _fail(str(exc))
+    if root is None:
+        _fail(f"no library root is recorded under {out}; run `clipdump compress` into it first")
+    return root.resolve()
+
+
+def _log(vault_path: Path | None, root: Path, action: str, results: list[MoveResult]) -> None:
+    """Log to the vault if there is one. Never creates a vault; never fails the command."""
+    if vault_path is None or not vault_path.is_file() or not results:
+        return
+    try:
+        with Vault.open(vault_path) as vault:
+            warning = log_to_vault(vault, root, action, results)
+    except VaultError as exc:
+        warning = str(exc)
+    if warning:
+        Console(stderr=True).print(f"[yellow]Vault: {escape(warning)} (files are unaffected)[/]")
+
+
+def _print_purge(console: Console, report: PurgeReport) -> None:
+    for r in report.results:
+        if r.ok:
+            label = "would purge" if report.dry_run else "purged"
+            console.print(f"[magenta]{label}[/]  {escape(str(r.path))}: {escape(r.detail)}")
+        else:
+            console.print(f"[yellow]kept[/]    {escape(str(r.path))}: {escape(r.detail)}")
+
+
+def _auto_purge(console: Console, root: Path, vault_path: Path | None) -> None:
+    """Runs when a command touches a library root: deletes quarantined originals past the
+    user's retention period, and says so. With no retention period set, does nothing."""
+    try:
+        report = purge(root)
+    except QuarantineError as exc:
+        _fail(str(exc))
+    if not report.results:
+        return
+    console.print(
+        f"[bold]Quarantine purge[/] (retention {report.retention_days} day(s), "
+        "set with `clipdump quarantine --retention-days`):"
+    )
+    _print_purge(console, report)
+    _log(vault_path, root, "purge", [r for r in report.results if r.ok])
+
+
+def _retention_text(days: int | None) -> str:
+    if days is None:
+        return "off (originals are kept until you restore them or set a retention period)"
+    return f"{days} day(s) (older originals are deleted when a clipdump command runs)"
+
+
+@app.command("replace")
+def replace_cmd(
+    out: Annotated[Path, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)],
+    vault_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--vault", dir_okay=False, help="Vault file. Default: <out>/.clipdump/vault.db."
+        ),
+    ] = None,
+) -> None:
+    """Replace originals with their verified compressed outputs. Asks every time.
+
+    Each original moves into <library root>/.clipdump-quarantine (same drive, same folders);
+    nothing is deleted. `clipdump restore` undoes it.
+    """
+    console = Console()
+    root = _library_root_for(out)
+    vault_path = vault_file or default_vault_path(out)
+    if not vault_path.is_file():
+        _fail(f"no vault at {vault_path}: nothing is recorded as compressed")
+    _auto_purge(console, root, vault_path)
+    try:
+        with Vault.open(vault_path) as vault:
+            records = vault.compressed_outputs()
+    except VaultError as exc:
+        _fail(str(exc))
+    try:
+        with console.status("Checking outputs against their originals..."):
+            plan = plan_replace(root, records)
+    except QuarantineError as exc:
+        _fail(str(exc))
+
+    for skipped in plan.skipped:
+        console.print(f"[dim]not offered: {escape(str(skipped.path))}: {escape(skipped.reason)}[/]")
+    if not plan.candidates:
+        console.print("Nothing to replace.")
+        return
+    console.print(f"[bold]Library root:[/] {escape(str(root))}")
+    console.print(f"[bold]Quarantine:[/] {escape(str(quarantine_root(root)))}")
+    console.print(f"[bold]Retention:[/] {_retention_text(load_retention(root))}")
+    console.print(
+        f"[bold]{len(plan.candidates)} original(s)[/], {format_size(plan.source_bytes)}, can be "
+        f"replaced by verified outputs totalling {format_size(plan.output_bytes)}."
+    )
+    console.print(
+        f"Space freed: [bold green]{format_size(plan.freed_bytes)}[/] once the quarantined "
+        "originals are purged (until then they still use their space)."
+    )
+
+    def show(result: MoveResult) -> None:
+        tag = "[green]replaced[/]" if result.ok else "[bold red]NOT REPLACED[/]"
+        console.print(f"{tag} {escape(str(result.path))}: {escape(result.detail)}")
+
+    try:
+        results = confirm_and_replace(
+            plan, ask=input, interactive=_is_interactive(), on_result=show
+        )
+    except ReplaceRefused as exc:
+        console.print(f"[yellow]{escape(str(exc))}[/]")
+        raise typer.Exit(1) from None
+    except QuarantineError as exc:
+        _fail(str(exc))
+    _log(vault_path, root, "replace", results)
+    done = sum(1 for r in results if r.ok)
+    console.print(
+        f"\n{done} of {len(results)} replaced. Undo with `clipdump restore --out {out} --all`."
+    )
+    if done < len(results):
+        raise typer.Exit(1)
+
+
+def _parse_retention(text: str) -> int | None:
+    if text.strip().lower() == "off":
+        return None
+    try:
+        days = int(text)
+    except ValueError:
+        _fail(f"--retention-days: expected a whole number of days or 'off', got {text!r}")
+    if days < 1:
+        _fail("--retention-days must be at least 1 (or 'off')")
+    return days
+
+
+@app.command("quarantine")
+def quarantine_cmd(
+    out: Annotated[Path, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)],
+    retention_days: Annotated[
+        str | None,
+        typer.Option(
+            "--retention-days",
+            help="Delete quarantined originals after this many days, or 'off' (the default: "
+            "never delete).",
+            show_default=False,
+        ),
+    ] = None,
+) -> None:
+    """Show the quarantine of replaced originals, or set how long it keeps them."""
+    console = Console()
+    root = _library_root_for(out)
+    try:
+        if retention_days is not None:
+            days = _parse_retention(retention_days)
+            save_retention(root, days)
+            console.print(f"[bold]Retention set:[/] {_retention_text(days)}")
+        _auto_purge(console, root, default_vault_path(out))
+        entries = load_manifest(root)
+        days = load_retention(root)
+    except QuarantineError as exc:
+        _fail(str(exc))
+    except OSError as exc:
+        _fail(f"could not write the quarantine settings: {exc}")
+    held = [e for e in entries if e.state == State.REPLACED]
+    console.print(f"[bold]Quarantine:[/] {escape(str(quarantine_root(root)))}")
+    console.print(f"[bold]Retention:[/] {_retention_text(days)}")
+    console.print(
+        f"{len(held)} original(s) held, {format_size(sum(e.original_bytes for e in held))}; "
+        f"{sum(1 for e in entries if e.state == State.RESTORED)} restored, "
+        f"{sum(1 for e in entries if e.state == State.PURGED)} purged so far."
+    )
+    pending = [e for e in entries if e.state == State.PENDING]
+    if pending:
+        console.print(
+            f"[yellow]{len(pending)} replacement(s) were interrupted; "
+            "`clipdump restore --all` puts them back.[/]"
+        )
+    if held:
+        table = Table(header_style="bold")
+        table.add_column("Original", overflow="fold")
+        table.add_column("Size", justify="right")
+        table.add_column("Replaced", no_wrap=True)
+        for e in held:
+            table.add_row(
+                escape(e.original), format_size(e.original_bytes), _local_time(e.replaced_time)
+            )
+        console.print(table)
+
+
+@app.command("purge")
+def purge_cmd(
+    out: Annotated[Path, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)],
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show what would be deleted; delete nothing.")
+    ] = False,
+) -> None:
+    """Delete quarantined originals older than the retention period (if one is set)."""
+    console = Console()
+    root = _library_root_for(out)
+    try:
+        report = purge(root, dry_run=dry_run)
+    except QuarantineError as exc:
+        _fail(str(exc))
+    if report.retention_days is None:
+        console.print(
+            "Retention is off: nothing is ever deleted. Set a period with "
+            "`clipdump quarantine --out <dir> --retention-days N`."
+        )
+        return
+    if not report.results:
+        console.print(f"Nothing is older than {report.retention_days} day(s).")
+        return
+    _print_purge(console, report)
+    if not dry_run:
+        _log(default_vault_path(out), root, "purge", [r for r in report.results if r.ok])
+    if any(not r.ok for r in report.results):
+        raise typer.Exit(1)
+
+
+@app.command("restore")
+def restore_cmd(
+    files: Annotated[
+        list[Path] | None,
+        typer.Argument(
+            help="Replaced files (or their original paths) to put back.", show_default=False
+        ),
+    ] = None,
+    out: Annotated[Path | None, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)] = None,
+    restore_all: Annotated[
+        bool, typer.Option("--all", help="Restore every quarantined original.")
+    ] = False,
+) -> None:
+    """Put quarantined originals back; each replacement moves back into the output folder."""
+    console = Console()
+    if out is None:
+        _fail("--out is required: the output folder whose library you replaced files in")
+    if bool(files) == restore_all:
+        _fail("give the files to restore, or --all (not both)")
+    root = _library_root_for(out)
+    _auto_purge(console, root, default_vault_path(out))
+    try:
+        results = restore(root, None if restore_all else files)
+    except QuarantineError as exc:
+        _fail(str(exc))
+    for r in results:
+        tag = "[green]restored[/]" if r.ok else "[bold red]NOT RESTORED[/]"
+        console.print(f"{tag} {escape(str(r.path))}: {escape(r.detail)}")
+    if not results:
+        console.print("Nothing to restore.")
+    _log(default_vault_path(out), root, "restore", [r for r in results if r.entry is not None])
+    if any(not r.ok for r in results):
+        raise typer.Exit(1)

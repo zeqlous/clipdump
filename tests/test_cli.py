@@ -637,3 +637,134 @@ def test_compile_needs_two_clips(clip_single_audio: Path, tmp_path: Path) -> Non
     result = invoke("compile", clip_single_audio, "--out", tmp_path / "j.mp4")
     assert result.exit_code == 2
     assert "at least two" in plain(result)
+
+
+# --- replace / quarantine / purge / restore -------------------------------------------------
+
+
+def compressed_tree(tmp_path: Path, clip: Path) -> tuple[Path, Path]:
+    """src/Game/clip.mp4 compressed into out/. Returns (source file, out dir)."""
+    src = tree_with(tmp_path, clip)
+    out = tmp_path / "out"
+    result = invoke("compress", src, "--out", out, *FAST)
+    assert result.exit_code == 0, result.output
+    return src / "Game" / "clip.mp4", out
+
+
+def test_replace_refuses_without_a_terminal(clip_single_audio: Path, tmp_path: Path) -> None:
+    source, out = compressed_tree(tmp_path, clip_single_audio)
+    original = source.read_bytes()
+    result = invoke("replace", "--out", out)  # CliRunner's stdin is not a terminal
+    assert result.exit_code == 1
+    assert "interactive terminal" in plain(result)
+    assert source.read_bytes() == original
+    assert (out / "Game" / "clip.mp4").is_file()
+
+
+def test_replace_wrong_answer_changes_nothing(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump import cli
+
+    source, out = compressed_tree(tmp_path, clip_single_audio)
+    original = source.read_bytes()
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    result = runner.invoke(
+        app, ["replace", "--out", str(out)], input="yes\n", env={"COLUMNS": "200"}
+    )
+    assert result.exit_code == 1
+    assert "did not type 'replace'" in plain(result)
+    assert source.read_bytes() == original
+
+
+def test_replace_restore_cycle(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump import cli
+
+    source, out = compressed_tree(tmp_path, clip_single_audio)
+    original = source.read_bytes()
+    output = (out / "Game" / "clip.mp4").read_bytes()
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+
+    result = runner.invoke(
+        app, ["replace", "--out", str(out)], input="replace\n", env={"COLUMNS": "200"}
+    )
+    text = plain(result)
+    assert result.exit_code == 0, text
+    assert "1 original(s)" in text and "Space freed" in text
+    assert "1 of 1 replaced" in text
+    assert source.read_bytes() == output
+    quarantined = tmp_path / "src" / ".clipdump-quarantine" / "Game" / "clip.mp4"
+    assert quarantined.read_bytes() == original
+
+    status = invoke("quarantine", "--out", out)
+    assert "1 original(s) held" in plain(status)
+    assert "Retention: off" in plain(status)
+
+    again = invoke("compress", tmp_path / "src", "--out", out, *FAST)
+    assert again.exit_code == 0
+    assert "skipped" in plain(again)
+    assert not (out / "Game" / "clip.mp4").exists()  # never re-encoded
+
+    back = invoke("restore", "--out", out, "--all")
+    assert back.exit_code == 0, plain(back)
+    assert source.read_bytes() == original
+    assert (out / "Game" / "clip.mp4").read_bytes() == output
+
+
+def test_retention_setting_and_purge_preview(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump import cli
+
+    _source, out = compressed_tree(tmp_path, clip_single_audio)
+    off = invoke("purge", "--out", out, "--dry-run")
+    assert off.exit_code == 0
+    assert "Retention is off" in plain(off)
+
+    assert invoke("quarantine", "--out", out, "--retention-days", "0").exit_code == 2
+    assert invoke("quarantine", "--out", out, "--retention-days", "soon").exit_code == 2
+    set_result = invoke("quarantine", "--out", out, "--retention-days", "30")
+    assert set_result.exit_code == 0
+    assert "Retention set: 30 day(s)" in plain(set_result)
+
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    runner.invoke(app, ["replace", "--out", str(out)], input="replace\n")
+    preview = invoke("purge", "--out", out, "--dry-run")
+    assert "Nothing is older than 30 day(s)" in plain(preview)
+
+    assert invoke("quarantine", "--out", out, "--retention-days", "off").exit_code == 0
+    assert "Retention: off" in plain(invoke("quarantine", "--out", out))
+
+
+def test_restore_needs_files_or_all(tmp_path: Path) -> None:
+    result = invoke("restore", "--out", tmp_path)
+    assert result.exit_code == 2
+
+
+def test_any_library_command_purges_expired_originals_and_says_so(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from clipdump import cli
+
+    source, out = compressed_tree(tmp_path, clip_single_audio)
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    runner.invoke(app, ["replace", "--out", str(out)], input="replace\n")
+    q_root = tmp_path / "src" / ".clipdump-quarantine"
+    manifest = q_root / "manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["entries"][0]["replaced_at"] = "2020-01-01T00:00:00+00:00"  # long ago
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    still_off = invoke("quarantine", "--out", out)  # retention off: nothing deleted
+    assert (q_root / "Game" / "clip.mp4").is_file()
+    assert "purged" not in plain(still_off).replace("0 purged", "")
+
+    result = invoke("quarantine", "--out", out, "--retention-days", "7")
+    assert result.exit_code == 0
+    assert "purged" in plain(result) and "clip.mp4" in plain(result)
+    assert not (q_root / "Game" / "clip.mp4").exists()
+    assert source.is_file()  # the replacement stays

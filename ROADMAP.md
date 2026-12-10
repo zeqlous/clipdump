@@ -23,8 +23,11 @@ x265 and Steam licensing questions.
 
 **Safety**
 - Sources are only read. Encodes write `<name>.partial`; only `commit_output` renames, and
-  only after verification passes. "Final file exists" means "verified", so resume is a plain
-  existence check.
+  only after verification passes.
+- **Changed in v0.2:** resume was a plain existence check, which reported another source's
+  output (or a stale one) as done. Output paths are now relative to a recorded library root,
+  and an output is done only if its mtime_ns and duration match the source; otherwise it is a
+  conflict that is never overwritten.
 - Failure or Ctrl+C deletes the partial. ffmpeg runs in its own process group so Python alone
   handles Ctrl+C. One failed file never stops a batch.
 - An explicit `--encoder` is never silently downgraded; only `auto` falls back to CPU.

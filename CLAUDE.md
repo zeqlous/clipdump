@@ -32,6 +32,8 @@ src/clipdump/
   core/probe.py      ffprobe -> typed frozen dataclasses (parse is pure, run is a wrapper)
   core/presets.py    archive/balanced/quality, per-encoder ffmpeg flags, skip rule, estimate
   core/scan.py       find videos, game = top-level folder, output path mirroring
+  core/library.py    library root (what output paths are relative to) and its marker file
+  core/volume.py     timestamp precision of a volume (FAT/exFAT get 2 s)
   core/analyze.py    probe a library + estimate savings (backs `scan`)
   core/hwdetect.py   list encoders, then real test-encode each hardware encoder
   core/encoder.py    build command, parse `-progress pipe:1`, run, .partial handling
@@ -46,8 +48,10 @@ runner, so most logic is unit-tested without ffmpeg.
 
 ## Invariants (do not break; ask before changing any of these)
 1. Sources are never modified or deleted by default.
-2. Encodes write `<name>.partial`; only `commit_output` renames to the final name, and only
-   after verification passed. So "final file exists" means "verified" (the resume check).
+2. Encodes write `<name>.partial`; only `commit_output` renames to the final name, only after
+   verification passed, and never over an existing file. A final file counts as done only if
+   its mtime_ns matches the source's (2 s on FAT/exFAT output volumes) and its duration is
+   within 0.5 s; any other existing file is a conflict, never overwritten or deleted.
 3. Failure or Ctrl+C removes the partial; one failed file never stops a batch.
 4. An explicit `--encoder` is never silently downgraded; only `auto` falls back.
 5. Output extension is always lowercase; non-MP4/MKV/MOV/M4V sources are written as `.mkv`.
@@ -94,8 +98,12 @@ clipdump stats --out <dir>
 
 ## Known limits
 - The vault keys files by path, size and mtime: a moved or renamed source is forgotten.
-- Different source roots sharing one `--out` collide, because resume is an existence check on
-  a root-relative path (strict xfail tests in tests/test_batch_vault.py). Fix before v0.3.
+- With no library-root marker (an older `--out`, or deleted `.clipdump`), a first run on a
+  subfolder records that subfolder; `--library-root` fixes it.
+- Two different clips with the same mtime and a duration within 0.5 s still look alike to the
+  resume check.
+- Touching a source's mtime turns its existing output into a conflict. FAT32 stores local
+  time, so daylight-saving changes can do the same.
 - `scan` does not use the vault's probe cache yet.
 - Vault schema changes go in a new `MIGRATIONS` entry; never edit a released one.
 - Skipped files are not copied to the output folder.

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from clipdump.core.probe import ProbeError, parse_probe_output, probe
+from clipdump.core.probe import ProbeError, parse_probe_output, probe, run_ffprobe
 
 FAKE_PATH = Path("fake clip.mp4")
 
@@ -165,6 +165,12 @@ def test_probe_two_audio_clip_keeps_order_and_language(clip_two_audio: Path) -> 
     info = probe(clip_two_audio)
     assert [a.language for a in info.audio_streams] == ["eng", "jpn"]
     assert info.video.nb_frames == 120
+
+
+def test_run_ffprobe_returns_raw_json_that_parses_like_probe(clip_single_audio: Path) -> None:
+    data = run_ffprobe(clip_single_audio)
+    assert "streams" in data and "format" in data
+    assert parse_probe_output(data, clip_single_audio) == probe(clip_single_audio)
 
 
 def test_probe_hevc_clip(clip_hevc_low: Path) -> None:

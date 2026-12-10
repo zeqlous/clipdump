@@ -28,15 +28,19 @@ any dependency.**
 ## Layout
 ```
 src/clipdump/
-  cli.py             Typer app: `scan`, `compress`; Rich tables and progress
+  cli.py             Typer app: `scan`, `compress`, `stats`; Rich tables and progress
   core/probe.py      ffprobe -> typed frozen dataclasses (parse is pure, run is a wrapper)
   core/presets.py    archive/balanced/quality, per-encoder ffmpeg flags, skip rule, estimate
   core/scan.py       find videos, game = top-level folder, output path mirroring
+  core/library.py    library root (what output paths are relative to) and its marker file
+  core/volume.py     timestamp precision of a volume (FAT/exFAT get 2 s)
   core/analyze.py    probe a library + estimate savings (backs `scan`)
   core/hwdetect.py   list encoders, then real test-encode each hardware encoder
   core/encoder.py    build command, parse `-progress pipe:1`, run, .partial handling
   core/verify.py     duration, audio count, decode, frame count, 3-segment SSIM
   core/batch.py      per-file pipeline, resume, failure isolation, hooks for UIs
+  core/vault.py      SQLite cache + ledger: probes, outcomes, "larger" memory, snapshots
+  core/stats.py      aggregate vault snapshots by game and over time (backs `stats`)
 tests/               conftest.py generates fixture clips with ffmpeg (testsrc2 + sine)
 ```
 Pattern used everywhere: a pure layer (parse / build / decide) plus a thin subprocess or I/O
@@ -44,8 +48,10 @@ runner, so most logic is unit-tested without ffmpeg.
 
 ## Invariants (do not break; ask before changing any of these)
 1. Sources are never modified or deleted by default.
-2. Encodes write `<name>.partial`; only `commit_output` renames to the final name, and only
-   after verification passed. So "final file exists" means "verified" (the resume check).
+2. Encodes write `<name>.partial`; only `commit_output` renames to the final name, only after
+   verification passed, and never over an existing file. A final file counts as done only if
+   its mtime_ns matches the source's (2 s on FAT/exFAT output volumes) and its duration is
+   within 0.5 s; any other existing file is a conflict, never overwritten or deleted.
 3. Failure or Ctrl+C removes the partial; one failed file never stops a batch.
 4. An explicit `--encoder` is never silently downgraded; only `auto` falls back.
 5. Output extension is always lowercase; non-MP4/MKV/MOV/M4V sources are written as `.mkv`.
@@ -87,10 +93,19 @@ pip install -e ".[dev]"
 ruff format . ; ruff check . ; pyright ; pytest
 clipdump scan <path>
 clipdump compress <path> --out <dir> --preset archive --dry-run
+clipdump stats --out <dir>
 ```
 
-## Known limits (v0.1)
-- A file whose output is larger than the source is re-encoded on every run (v0.2 fixes this).
+## Known limits
+- The vault keys files by path, size and mtime: a moved or renamed source is forgotten.
+- With no library-root marker (an older `--out`, or deleted `.clipdump`), a first run on a
+  subfolder records that subfolder; `--library-root` fixes it.
+- Two different clips with the same mtime and a duration within 0.5 s still look alike to the
+  resume check.
+- Touching a source's mtime turns its existing output into a conflict. FAT32 stores local
+  time, so daylight-saving changes can do the same.
+- `scan` does not use the vault's probe cache yet.
+- Vault schema changes go in a new `MIGRATIONS` entry; never edit a released one.
 - Skipped files are not copied to the output folder.
 - Subtitle/data streams dropped; only the first video stream is mapped; 10-bit sources are
   converted to 8-bit; VFR sources may need `-fps_mode passthrough` if frame checks fail.

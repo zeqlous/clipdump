@@ -11,7 +11,16 @@ import pytest
 from typer.testing import CliRunner
 
 from clipdump import __version__
-from clipdump.cli import app, format_bitrate, format_duration, format_saving, format_size
+from clipdump.cli import (
+    app,
+    format_bitrate,
+    format_change,
+    format_duration,
+    format_saving,
+    format_size,
+)
+from clipdump.core import batch
+from clipdump.core.encoder import EncodeOptions, EncodeResult, partial_path
 from clipdump.core.hwdetect import detect_encoders
 from clipdump.core.presets import Encoder
 from clipdump.core.probe import probe
@@ -107,7 +116,10 @@ def test_compress_help_lists_the_options() -> None:
     result = invoke("compress", "--help")
     assert result.exit_code == 0
     text = plain(result)
-    for option in ("--out", "--preset", "--encoder", "--keep-audio-tracks", "--dry-run"):
+    for option in (
+        "--out", "--preset", "--encoder", "--keep-audio-tracks", "--dry-run",
+        "--vault", "--no-vault", "--retry-larger", "--library-root",
+    ):  # fmt: skip
         assert option in text
 
 
@@ -238,3 +250,237 @@ def test_keep_first_audio_track(tmp_path: Path, clip_two_audio: Path) -> None:
     assert result.exit_code == 0, result.output
     info = probe(out / "Game" / "clip.mp4")
     assert [a.language for a in info.audio_streams] == ["eng"]
+
+
+# --- compress + vault ---------------------------------------------------------------------
+
+
+def bloat_encodes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Make every encode produce an output bigger than its source; return the call log."""
+    calls: list[str] = []
+
+    def bloated(
+        source: Path | str,
+        final: Path | str,
+        options: EncodeOptions,
+        *,
+        on_progress: object = None,
+        ffmpeg: str = "ffmpeg",
+    ) -> EncodeResult:
+        calls.append(Path(source).name)
+        partial = partial_path(Path(final))
+        partial.parent.mkdir(parents=True, exist_ok=True)
+        partial.write_bytes(b"x" * (Path(source).stat().st_size + 1000))
+        return EncodeResult(partial=partial, size_bytes=partial.stat().st_size, elapsed=0.1)
+
+    monkeypatch.setattr(batch, "encode", bloated)
+    return calls
+
+
+def test_compress_creates_the_default_vault(tmp_path: Path, clip_hevc_low: Path) -> None:
+    src = tree_with(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    result = invoke("compress", src, "--out", out, *FAST)
+    assert result.exit_code == 0, result.output
+    assert "Vault:" in plain(result)
+    assert (out / ".clipdump" / "vault.db").is_file()
+
+
+def test_no_vault_and_custom_vault(tmp_path: Path, clip_hevc_low: Path) -> None:
+    src = tree_with(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    result = invoke("compress", src, "--out", out, "--no-vault", *FAST)
+    assert result.exit_code == 0, result.output
+    assert "Vault: off" in plain(result)
+    assert not (out / ".clipdump" / "vault.db").exists()
+
+    custom = tmp_path / "elsewhere" / "my.db"
+    result = invoke("compress", src, "--out", out, "--vault", custom, *FAST)
+    assert result.exit_code == 0, result.output
+    assert custom.is_file()
+    assert not (out / ".clipdump" / "vault.db").exists()
+
+    both = invoke("compress", src, "--out", out, "--vault", custom, "--no-vault", *FAST)
+    assert both.exit_code == 2
+    assert "cannot be used together" in plain(both)
+
+
+def test_larger_is_remembered_across_runs(
+    tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = bloat_encodes(monkeypatch)
+    src = tree_with(tmp_path, clip_single_audio)
+    out = tmp_path / "out"
+
+    first = invoke("compress", src, "--out", out, *FAST)
+    assert first.exit_code == 0, first.output
+    assert "output was not smaller" in plain(first)
+
+    second = invoke("compress", src, "--out", out, *FAST)
+    assert second.exit_code == 0, second.output
+    assert "larger last time" in plain(second)
+    assert len(calls) == 1
+
+    dry = invoke("compress", src, "--out", out, "--dry-run", *FAST)
+    assert "skip: larger last time" in plain(dry)
+
+    retry = invoke("compress", src, "--out", out, "--retry-larger", *FAST)
+    assert retry.exit_code == 0, retry.output
+    assert len(calls) == 2
+
+
+def test_unusable_vault_is_an_error_with_a_way_out(tmp_path: Path, clip_hevc_low: Path) -> None:
+    src = tree_with(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    broken = out / ".clipdump" / "vault.db"
+    broken.parent.mkdir(parents=True)
+    broken.write_bytes(b"not sqlite" * 100)
+
+    for extra in ((), ("--dry-run",)):
+        result = invoke("compress", src, "--out", out, *extra, *FAST)
+        assert result.exit_code == 2
+        assert "--no-vault" in plain(result)
+
+    result = invoke("compress", src, "--out", out, "--no-vault", *FAST)
+    assert result.exit_code == 0, result.output
+
+
+def test_same_source_and_output_creates_no_vault_in_the_source(
+    tmp_path: Path, clip_single_audio: Path
+) -> None:
+    src = tree_with(tmp_path, clip_single_audio)
+    result = invoke("compress", src, "--out", src, *FAST)
+    assert result.exit_code == 2
+    assert not (src / ".clipdump").exists()
+
+
+# --- stats --------------------------------------------------------------------------------
+
+
+def test_format_change() -> None:
+    assert format_change(None) == "-"
+    assert format_change(0) == "0 B"
+    assert format_change(1536) == "+1.5 KB"
+    assert format_change(-5 * 1024**2) == "-5.0 MB"
+
+
+def test_stats_needs_exactly_one_location(tmp_path: Path) -> None:
+    assert invoke("stats").exit_code == 2
+    both = invoke("stats", "--out", tmp_path, "--vault", tmp_path / "v.db")
+    assert both.exit_code == 2
+    assert "exactly one" in plain(both)
+
+
+def test_stats_without_a_vault_is_an_error_and_creates_nothing(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    result = invoke("stats", "--out", out)
+    assert result.exit_code == 2
+    assert "no vault" in plain(result)
+    assert not out.exists()
+
+
+def test_stats_after_two_runs(library: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    for _ in range(2):
+        run = invoke("compress", library, "--out", out, *FAST)
+        assert run.exit_code == 0, run.output
+
+    result = invoke("stats", "--out", out)
+    assert result.exit_code == 0, result.output
+    text = plain(result)
+    for expected in (
+        "By game", "Game One", "Ünïcode Game", "Already Small", "Total",
+        "Over time", "Potential saving", "Library change",
+    ):  # fmt: skip
+        assert expected in text, expected
+
+    by_vault = invoke("stats", "--vault", out / ".clipdump" / "vault.db", "--history", "0")
+    assert by_vault.exit_code == 0, by_vault.output
+    assert "By game" in plain(by_vault)
+    assert "Over time" not in plain(by_vault)
+
+    one = invoke("stats", "--out", out, "--game", "game one")
+    assert one.exit_code == 0, one.output
+    assert "Game One" in plain(one) and "Ünïcode Game" not in plain(one)
+
+    missing = invoke("stats", "--out", out, "--game", "Nope")
+    assert missing.exit_code == 2
+    assert "no game named" in plain(missing)
+
+
+def test_stats_with_no_snapshots_yet(tmp_path: Path, clip_hevc_low: Path) -> None:
+    src = tree_with(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    # A single-file run creates the vault but takes no snapshot.
+    run = invoke("compress", src / "Game" / "clip.mp4", "--out", out, *FAST)
+    assert run.exit_code == 0, run.output
+    result = invoke("stats", "--out", out)
+    assert result.exit_code == 0, result.output
+    assert "No snapshots yet" in plain(result)
+
+
+# --- compress + library root --------------------------------------------------------------
+
+
+def two_games(tmp_path: Path, clip: Path) -> Path:
+    src = tmp_path / "src"
+    for game in ("Game One", "Game Two"):
+        (src / game).mkdir(parents=True)
+        shutil.copy2(clip, src / game / "clip.mp4")
+    return src
+
+
+def test_library_root_is_shown_enforced_and_overridable(
+    tmp_path: Path, clip_hevc_low: Path
+) -> None:
+    src = two_games(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+
+    first = invoke("compress", src / "Game One", "--out", out, *FAST)
+    assert first.exit_code == 0, first.output
+    assert "Library root:" in plain(first) and "(new)" in plain(first)
+
+    outside = invoke("compress", src, "--out", out, *FAST)
+    assert outside.exit_code == 2
+    assert "library root" in plain(outside) and "Game One" in plain(outside)
+
+    moved = invoke("compress", src, "--out", out, "--library-root", src, *FAST)
+    assert moved.exit_code == 0, moved.output
+    assert "(was " in plain(moved)
+
+    again = invoke("compress", src / "Game Two", "--out", out, *FAST)
+    assert again.exit_code == 0, again.output
+    assert "(new)" not in plain(again) and "(was " not in plain(again)
+
+
+def test_library_root_that_excludes_the_source_creates_nothing(
+    tmp_path: Path, clip_hevc_low: Path
+) -> None:
+    src = two_games(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    result = invoke("compress", src, "--out", out, "--library-root", src / "Game One", *FAST)
+    assert result.exit_code == 2
+    assert not out.exists()
+
+
+def test_conflict_is_reported_and_exits_1(tmp_path: Path, clip_single_audio: Path) -> None:
+    src = tree_with(tmp_path, clip_single_audio)
+    out = tmp_path / "out"
+    output = out / "Game" / "clip.mp4"
+    output.parent.mkdir(parents=True)
+    output.write_bytes(b"not ours")
+
+    for extra in (("--dry-run",), ()):
+        result = invoke("compress", src, "--out", out, *extra, *FAST)
+        assert result.exit_code == 1, result.output
+        assert "conflict" in plain(result).lower()
+    assert "nothing was changed" in plain(result)
+    assert output.read_bytes() == b"not ours"
+
+
+def test_single_file_run_records_no_library_root(tmp_path: Path, clip_hevc_low: Path) -> None:
+    src = two_games(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    result = invoke("compress", src / "Game One" / "clip.mp4", "--out", out, *FAST)
+    assert result.exit_code == 0, result.output
+    assert not (out / ".clipdump" / "library-root").exists()

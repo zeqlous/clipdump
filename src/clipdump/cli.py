@@ -3,13 +3,14 @@
 This module parses arguments, calls the core library, and renders results with Rich.
 Anything that decides something (what to skip, what counts as verified) lives in the core.
 
-Exit codes: 0 success, 1 some files failed, 2 bad arguments or setup, 130 interrupted.
+Exit codes: 0 success, 1 some files failed or conflicted, 2 bad arguments or setup, 130 interrupted.
 """
 
 from __future__ import annotations
 
 import contextlib
 import sys
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -41,14 +42,18 @@ from clipdump.core.batch import (
     BatchResult,
     FileResult,
     Status,
+    check_paths,
     run_batch,
 )
 from clipdump.core.encoder import AudioMode, EncodeOptions
 from clipdump.core.encoder import Progress as EncodeProgress
 from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, resolve_encoder
+from clipdump.core.library import LibraryRoot
 from clipdump.core.presets import DEFAULT_PRESET, PRESETS, Encoder, Preset, get_preset
 from clipdump.core.probe import MediaInfo
 from clipdump.core.scan import ScanError, VideoFile
+from clipdump.core.stats import StatsError, StatsReport, build_report
+from clipdump.core.vault import GameSnapshot, Vault, VaultError, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
 
@@ -335,6 +340,8 @@ def _result_line(result: FileResult) -> str | None:
             return f"[yellow]kept[/]    {name}: {escape(result.detail)}"
         case Status.FAILED:
             return f"[bold red]FAILED[/]  {name}: {escape(result.detail)}"
+        case Status.CONFLICT:
+            return f"[bold red]CONFLICT[/] {name}: {escape(result.detail)}"
         case _:
             return None
 
@@ -394,11 +401,31 @@ def _choose_encoder(console: Console, requested: EncoderChoice) -> Encoder:
             _fail(str(exc))
 
 
-def _execute(path: Path, out: Path, options: BatchOptions, hooks: BatchHooks) -> BatchResult:
+def _execute(
+    path: Path,
+    out: Path,
+    options: BatchOptions,
+    hooks: BatchHooks,
+    vault: Vault | None,
+    library_root: Path | None,
+) -> BatchResult:
     try:
-        return run_batch(path, out, options, hooks)
+        # Pass the user's own option, not the resolved root: an explicit root is *recorded*,
+        # and a single-file run must not record its parent folder.
+        return run_batch(path, out, options, hooks, vault=vault, library_root=library_root)
     except (BatchError, ScanError) as exc:
         _fail(str(exc))
+
+
+def _open_vault(path: Path, *, dry_run: bool) -> Vault | None:
+    """Open the vault for a compress run. A dry run only reads it, and never creates it."""
+    try:
+        return Vault.open_readonly(path) if dry_run else Vault.open(path)
+    except VaultError as exc:
+        _fail(
+            f"{exc}\nRun with --no-vault, or delete the vault file: it only holds a cache "
+            "and a log, so deleting it is safe."
+        )
 
 
 def _print_plan(console: Console, result: BatchResult) -> None:
@@ -429,6 +456,12 @@ def _print_plan(console: Console, result: BatchResult) -> None:
                 )
             case Status.RESUMED:
                 table.add_row(name, format_size(size), "-", "-", "[dim]already done[/]")
+            case Status.CONFLICT:
+                table.add_row(
+                    name, format_size(size), "-", "-", f"[red]conflict: {escape(r.detail)}[/]"
+                )
+            case Status.LARGER_KNOWN:
+                table.add_row(name, format_size(size), "-", "-", "[dim]skip: larger last time[/]")
             case _:
                 table.add_row(name, format_size(size), "-", "-", f"[red]{escape(r.detail)}[/]")
     console.print(table)
@@ -441,6 +474,8 @@ def print_summary(console: Console, result: BatchResult) -> None:
         (Status.SKIPPED, "skipped (already efficient)"),
         (Status.RESUMED, "already done"),
         (Status.LARGER, "kept original (output was not smaller)"),
+        (Status.LARGER_KNOWN, "kept original (larger last time; --retry-larger to try again)"),
+        (Status.CONFLICT, "conflicts (a different file is already at the output path)"),
         (Status.FAILED, "failed"),
     )
     console.print()
@@ -458,6 +493,12 @@ def print_summary(console: Console, result: BatchResult) -> None:
             f"{format_saving(result.saved_bytes, result.processed_bytes)}[/] "
             f"of {format_size(result.processed_bytes)} processed"
         )
+    if result.conflicts:
+        console.print("[bold red]Conflicts (nothing was changed):[/]")
+        for conflict in result.conflicts:
+            console.print(
+                f"  {escape(conflict.video.relative.as_posix())}: {escape(conflict.detail)}"
+            )
     if result.failures:
         console.print("[bold red]Failures:[/]")
         for failure in result.failures:
@@ -467,6 +508,11 @@ def print_summary(console: Console, result: BatchResult) -> None:
     if result.interrupted:
         console.print(
             "[yellow]Interrupted. Finished files are kept; the partial file was removed.[/]"
+        )
+    if result.vault_warning:
+        console.print(
+            f"[yellow]Vault problem: {escape(result.vault_warning)}. "
+            "Outputs are unaffected; only caching and the log stopped.[/]"
         )
 
 
@@ -504,17 +550,90 @@ def compress_cmd(
             help="Minimum SSIM (worst of 3 sampled segments) for an output to be kept.",
         ),
     ] = DEFAULT_SSIM,
+    vault_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--vault",
+            dir_okay=False,
+            help="Vault file (cache and log). Default: <out>/.clipdump/vault.db.",
+        ),
+    ] = None,
+    no_vault: Annotated[
+        bool, typer.Option("--no-vault", help="Run without the vault: no cache, memory or log.")
+    ] = False,
+    retry_larger: Annotated[
+        bool,
+        typer.Option(
+            "--retry-larger",
+            help="Re-encode files whose output was not smaller last time with these settings.",
+        ),
+    ] = False,
+    library_root: Annotated[
+        Path | None,
+        typer.Option(
+            "--library-root",
+            exists=True,
+            file_okay=False,
+            help="Folder that output paths are measured from. Recorded under --out and "
+            "reused; default: the first folder compressed into it.",
+        ),
+    ] = None,
 ) -> None:
     """Compress to HEVC, verify each output, and keep it only if verification passes."""
     console = Console()
+    if no_vault and vault_file is not None:
+        _fail("--vault and --no-vault cannot be used together")
     preset_obj = _load_preset(preset)
+    try:
+        library = check_paths(path, out, library_root)  # before anything is created under --out
+    except BatchError as exc:
+        _fail(str(exc))
     chosen = _choose_encoder(console, encoder)
     audio: AudioMode = "first" if keep_audio_tracks is AudioChoice.FIRST else "all"
     options = BatchOptions(
         encode=EncodeOptions(preset_obj, chosen, audio),
         verify=VerifyOptions(ssim_threshold=ssim_threshold),
         dry_run=dry_run,
+        retry_larger=retry_larger,
     )
+    vault_path = vault_file or default_vault_path(out)
+    vault = None if no_vault else _open_vault(vault_path, dry_run=dry_run)
+    try:
+        result = _run_compress(
+            console,
+            path,
+            out,
+            options,
+            vault,
+            vault_path,
+            library,
+            library_root,
+            no_vault=no_vault,
+        )
+    finally:
+        if vault is not None:
+            vault.close()
+
+    if result.interrupted:
+        raise typer.Exit(130)
+    if result.failures or result.conflicts:
+        raise typer.Exit(1)
+
+
+def _run_compress(
+    console: Console,
+    path: Path,
+    out: Path,
+    options: BatchOptions,
+    vault: Vault | None,
+    vault_path: Path,
+    library: LibraryRoot,
+    library_root: Path | None,
+    *,
+    no_vault: bool,
+) -> BatchResult:
+    preset_obj, chosen, audio = options.encode.preset, options.encode.encoder, options.encode.audio
+    dry_run = options.dry_run
 
     track_text = "all tracks" if audio == "all" else "first track"
     console.print(
@@ -524,6 +643,23 @@ def compress_cmd(
     )
     note = "   [yellow](dry run: nothing will be written)[/]" if dry_run else ""
     console.print(f"[bold]Output:[/] {escape(str(out))}{note}")
+    if library.replaces is not None:
+        root_note = (
+            f" [yellow](was {escape(str(library.replaces))}; outputs made under the old root "
+            "stay where they are)[/]"
+        )
+    elif library.needs_write:
+        root_note = " [dim](new)[/]"
+    else:
+        root_note = ""
+    console.print(f"[bold]Library root:[/] {escape(str(library.path))}{root_note}")
+    if no_vault:
+        vault_text = "off"
+    elif vault is None:
+        vault_text = f"{escape(str(vault_path))} [dim](none yet)[/]"
+    else:
+        vault_text = escape(str(vault_path))
+    console.print(f"[bold]Vault:[/] {vault_text}")
 
     if dry_run:
         with console.status("Analyzing...") as status:
@@ -532,7 +668,8 @@ def compress_cmd(
                 label = escape(video.relative.as_posix())
                 status.update(f"Analyzing ({index}/{total}) {label}")
 
-            result = _execute(path, out, options, BatchHooks(on_file=on_file))
+            hooks = BatchHooks(on_file=on_file)
+            result = _execute(path, out, options, hooks, vault, library_root)
         _print_plan(console, result)
     else:
         progress = _encode_progress(console)
@@ -545,10 +682,137 @@ def compress_cmd(
             on_result=view.on_result,
         )
         with progress:
-            result = _execute(path, out, options, hooks)
+            result = _execute(path, out, options, hooks, vault, library_root)
 
     print_summary(console, result)
-    if result.interrupted:
-        raise typer.Exit(130)
-    if result.failures:
-        raise typer.Exit(1)
+    return result
+
+
+# --- stats ----------------------------------------------------------------------------------
+
+
+def format_change(change: int | None) -> str:
+    """`+1.2 GB`, `-300.0 MB`, `0 B`, or `-` when there is nothing to compare with."""
+    if change is None:
+        return "-"
+    if change == 0:
+        return "0 B"
+    sign = "+" if change > 0 else "-"
+    return f"{sign}{format_size(abs(change))}"
+
+
+def _local_time(moment: datetime) -> str:
+    return moment.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def _stats_game_table(report: StatsReport) -> Table:
+    table = Table(title="By game (latest snapshot)", header_style="bold")
+    table.add_column("Game", overflow="fold")
+    table.add_column("Files", justify="right")
+    table.add_column("Library size", justify="right")
+    table.add_column("Compressed", justify="right")
+    table.add_column("Compressed size", justify="right")
+    table.add_column("Potential saving", justify="right")
+    table.add_column("Skipped", justify="right")
+    table.add_column("Larger", justify="right")
+    table.add_column("Failed", justify="right")
+
+    def add(row: GameSnapshot, *, bold: bool = False) -> None:
+        name = f"[bold]{escape(row.game)}[/]" if bold else escape(row.game)
+        table.add_row(
+            name,
+            str(row.files),
+            format_size(row.source_bytes),
+            str(row.compressed_files),
+            format_size(row.output_bytes),
+            format_saving(row.saved_bytes, row.source_bytes),
+            str(row.skipped),
+            str(row.larger),
+            str(row.failed),
+        )
+
+    for row in report.games:
+        add(row)
+    if len(report.games) > 1:
+        table.add_section()
+        add(report.totals, bold=True)
+    return table
+
+
+def _stats_history_table(report: StatsReport) -> Table:
+    table = Table(title="Over time (newest first)", header_style="bold")
+    table.add_column("Date", no_wrap=True)
+    table.add_column("Files", justify="right")
+    table.add_column("Library size", justify="right")
+    table.add_column("Compressed", justify="right")
+    table.add_column("Potential saving", justify="right")
+    table.add_column("Library change", justify="right")
+    for point in report.history:
+        t = point.totals
+        table.add_row(
+            _local_time(point.taken_at),
+            str(t.files),
+            format_size(t.source_bytes),
+            str(t.compressed_files),
+            format_saving(t.saved_bytes, t.source_bytes),
+            format_change(point.library_change),
+        )
+    return table
+
+
+@app.command("stats")
+def stats_cmd(
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", "-o", help="Output folder of earlier compress runs."),
+    ] = None,
+    vault_file: Annotated[
+        Path | None,
+        typer.Option("--vault", dir_okay=False, help="Vault file, instead of --out."),
+    ] = None,
+    game: Annotated[
+        str | None, typer.Option("--game", "-g", help="Only this game (case-insensitive).")
+    ] = None,
+    history_rows: Annotated[
+        int,
+        typer.Option("--history", min=0, help="Snapshots to list over time (0 hides the table)."),
+    ] = 10,
+) -> None:
+    """Storage by game and over time, from the vault. Read-only."""
+    console = Console()
+    if out is not None and vault_file is None:
+        path = default_vault_path(out)
+    elif vault_file is not None and out is None:
+        path = vault_file
+    else:
+        _fail("give exactly one of --out or --vault")
+    try:
+        vault = Vault.open_readonly(path)
+    except VaultError as exc:
+        _fail(str(exc))
+    if vault is None:
+        _fail(f"no vault at {path}; run `clipdump compress` first")
+    with vault:
+        try:
+            report = build_report(vault, game=game, history_limit=history_rows)
+        except StatsError as exc:
+            _fail(str(exc))
+
+    console.print(f"[bold]Vault:[/] {escape(str(path))}")
+    if report is None:
+        console.print("No snapshots yet. One is taken at the end of each complete `compress` run.")
+        return
+    console.print(f"[bold]Library:[/] {escape(report.source_root)}")
+    console.print(f"[bold]Latest snapshot:[/] {_local_time(report.taken_at)}")
+    if report.other_roots:
+        console.print(
+            f"[dim]This vault also has snapshots for {len(report.other_roots)} other "
+            "folder(s); showing the most recent one.[/]"
+        )
+    console.print(_stats_game_table(report))
+    if history_rows:
+        console.print(_stats_history_table(report))
+    console.print(
+        "[dim]Potential saving: what replacing the compressed originals would free (originals "
+        "are kept for now). Snapshots are taken at the end of each complete `compress` run.[/]"
+    )

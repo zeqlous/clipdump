@@ -36,7 +36,8 @@ def snapshot(root: Path) -> dict[str, tuple[int, int, str]]:
 
 
 def files_under(root: Path) -> list[Path]:
-    return [p for p in root.rglob("*") if p.is_file()]
+    """Files under `root`, ignoring clipdump's own bookkeeping folder."""
+    return [p for p in root.rglob("*") if p.is_file() and ".clipdump" not in p.parts]
 
 
 def one_clip_tree(tmp_path: Path, clip: Path, name: str = "clip.mp4") -> Path:

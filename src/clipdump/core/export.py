@@ -49,7 +49,7 @@ from clipdump.core.job import (
 from clipdump.core.outputs import OutputExistsError, commit_new, tag_args
 from clipdump.core.presets import Encoder
 from clipdump.core.probe import MediaInfo, ProbeError, probe
-from clipdump.core.units import format_time
+from clipdump.core.units import format_bitrate, format_time
 from clipdump.core.verify import Check, VerifyError, VerifyReport, measure_ssim, plan_segments
 
 AudioMix = Literal["mix", "first"]
@@ -156,6 +156,8 @@ def plan_export(
 ) -> ExportPlan:
     """Decide resolution, frame rate and bitrates for `start`..`end` under `cap_bytes`.
 
+    The video bitrate is never planned above the source's: more bits than the source has
+    cannot add quality, so a short clip comes out smaller than the cap instead of filling it.
     Raises JobError, naming the longest duration that would fit, if even 480p cannot.
     """
     duration = end - start
@@ -182,6 +184,12 @@ def plan_export(
                 changes.append(f"frame rate {float(fps):g} -> {float(rate):g} fps")
             if has_audio and audio < 128_000:
                 changes.append(f"audio {audio // 1000} kbps")
+            source_video = info.estimated_video_bitrate
+            if 0 < source_video < video:
+                video = source_video
+                changes.append(
+                    f"video {format_bitrate(video)}, the source's bitrate (smaller than the cap)"
+                )
             return ExportPlan(start, duration, w, h, rate, audio, video, tuple(changes))
 
     # Nothing fits. The smallest step with the smallest audio sets the longest duration.

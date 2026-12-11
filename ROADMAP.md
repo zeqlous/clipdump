@@ -149,8 +149,8 @@ chart). Core additions: a cancel token with Ctrl+C's guarantees, the confirmatio
 `docs/v0.4-progress.md`.
 
 Leftovers noticed in v0.4:
-- `plan_export` can plan a video bitrate far above the source's for a short clip (it spends
-  the whole cap). Capping at the source bitrate would make small exports smaller.
+- (done) `plan_export` could plan a video bitrate far above the source's for a short clip (it
+  spent the whole cap). The video bitrate is now capped at the source's.
 - The preview player steps by one frame's duration (QMediaPlayer has no frame step), so on
   VFR sources a step can land between frames.
 

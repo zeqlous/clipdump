@@ -13,9 +13,10 @@ Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 - **v0.3 (done, 0.3.0):** trim, size-capped
   export, compilations, opt-in replace-original with quarantine. Decisions:
   `docs/v0.3-decisions.md`; run log: `docs/v0.3-progress.md`.
-- **v0.4 (done on branch v0.4, not released):** PySide6 GUI (`clipdump-gui`). Decisions:
+- **v0.4 (done, 0.4.0, not tagged yet):** PySide6 GUI (`clipdump-gui`). Decisions:
   `docs/v0.4-decisions.md`; run log: `docs/v0.4-progress.md`.
-- **Next:** libmpv evaluation, packaging as an .exe, possibly a GUI-only distribution.
+- **Next (v0.5):** draft plan in `docs/v0.5-plan.md` (.exe packaging, encoder order,
+  VFR frame step, scan probe cache; cross-drive replace later).
 - All logic lives in the UI-free core (`clipdump.core`). `cli.py` and `gui/` are thin clients.
 
 ## Environment

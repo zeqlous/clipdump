@@ -139,7 +139,7 @@ Leftovers and ideas from v0.3:
 - Audio mix level: `amix` scales each track down; a smarter mix (or `--audio` choices) later.
 - A trim/export/compile size or SSIM goal ("best quality under 10 MB") is a natural GUI feature.
 
-## v0.4: desktop GUI (done on branch v0.4, not released)
+## v0.4: desktop GUI (done, version 0.4.0; tag `v0.4.0` after human testing)
 
 PySide6 app (`clipdump-gui`) over the unchanged core: Library (scan, per-game table and size
 chart, file details), Compress (options, selection, preview, progress, cancel, summary), Clip
@@ -160,6 +160,7 @@ Leftovers noticed in v0.4:
 - Evaluate libmpv for the preview (exact frame stepping, every codec ffmpeg plays).
 - Package as a Windows `.exe` (ffmpeg alongside or a clear "install ffmpeg" message).
 - Possibly a GUI-only distribution for people who never use a terminal.
+- Draft plan with effort, risk and a recommended scope: `docs/v0.5-plan.md`.
 
 ## Later / out of scope for now
 

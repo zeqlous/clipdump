@@ -9,8 +9,8 @@ size cap (for Discord, say), and joins clips into compilations. It is built for 
 (hundreds of GB, dozens of games) and long clips: video is streamed through FFmpeg, never loaded
 into memory.
 
-> Status: v0.3.0 released (core library and CLI). The v0.4 branch adds a desktop GUI
-> (`clipdump-gui`) over the same core; it is not released yet.
+> Status: v0.4.0 (core library, CLI and the desktop app `clipdump-gui`). v0.3.0 was the
+> last tagged release; v0.4.0 is tagged once human testing on real clips is done.
 
 ## Requirements
 
@@ -37,7 +37,7 @@ pip install -e ".[gui]"
 clipdump-gui            # or: python -m clipdump.gui
 ```
 
-## The desktop app (v0.4, in progress)
+## The desktop app
 
 The GUI does everything the CLI does, using the same core and the same safety rules; long work
 runs in the background with a Cancel button (which stops ffmpeg and removes the unfinished

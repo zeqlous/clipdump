@@ -181,8 +181,8 @@ clipdump-gui                            # or: python -m clipdump.gui (needs .[gu
 - VFR sources are converted to constant rate on QSV only (`encoder.cfr_rate`); encode and
   verify must get the same rate (the batch passes one value to both). A VFR source whose
   nominal rate is implausible is left as is, so QSV may still fail verification on it.
-- Savings estimates are rough: over-optimistic on tiny files (container overhead) and on
-  120 fps game footage (`estimated_ratio` not calibrated yet).
+- Savings estimates are rough: over-optimistic on tiny files (container overhead), and one
+  ratio per preset set for AMF (see `presets.py`), so QSV saves more than scan promises.
 - QSV and AMF presets are calibrated on real clips (see the comment in `presets.py`); CPU and
   NVENC values are still starting values.
 - SSIM pairing (`measure_ssim`): nearest timestamp for normal encodes, latest-at-or-before for

@@ -92,8 +92,9 @@ Files are never deleted or replaced unless the user opts in. When they do:
    - Open: on machines with both AMF and QSV, QSV gives better SSIM per size on this content (QSV
      balanced 26 vs AMF QP 32 at the same size on the excerpt: 0.9665 vs 0.9614), but `auto`
      tries AMF first. Consider a config default for the encoder (see "Config file" below).
-   - Open: `estimated_ratio` is optimistic for these sources (balanced estimates 0.40x; QSV gave
-     0.40-0.72x). 10-bit preservation: not seen in real clips yet.
+   - Done (v0.4): `estimated_ratio` calibrated on the test vaults for AMF (archive 0.52,
+     balanced 0.70, quality 0.78); QSV results come out smaller than estimated. Balanced AMF
+     and quality are scaled, not measured yet. 10-bit preservation: not seen in real clips yet.
 3. **(done) `core/vault.py`:** stdlib `sqlite3`, schema versioned with `PRAGMA user_version`.
    Probe cache keyed by path + size + mtime_ns (raw ffprobe JSON, so parser fixes apply to
    cached entries), outcomes (compressed / larger / failed; skips are not logged), and per-game

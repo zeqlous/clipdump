@@ -674,10 +674,32 @@ def purge(
     after a confirmation, exactly the files the user was shown.
     """
     root = Path(library_root).resolve()
-    q_root = quarantine_root(root)
-    if not q_root.is_dir():
+    if not quarantine_root(root).is_dir():
         return PurgeReport(None, (), dry_run)
-    days = load_retention(root)
+    return _purge(root, load_retention(root), now=now, dry_run=dry_run, only=only)
+
+
+def retention_preview(
+    library_root: Path, days: int | None, *, now: datetime | None = None
+) -> PurgeReport:
+    """A dry-run purge as if `days` were the retention period, without saving it: what
+    setting that period would make due at once."""
+    root = Path(library_root).resolve()
+    if not quarantine_root(root).is_dir():
+        return PurgeReport(days, (), True)
+    return _purge(root, days, now=now, dry_run=True, only=None)
+
+
+def _purge(
+    root: Path,
+    days: int | None,
+    *,
+    now: datetime | None,
+    dry_run: bool,
+    only: frozenset[str] | None,
+) -> PurgeReport:
+    """`purge` with the retention period given instead of read from the settings file."""
+    q_root = quarantine_root(root)
     if days is None:
         return PurgeReport(None, (), dry_run)
     moment = now or _now()
@@ -743,12 +765,42 @@ def confirm_and_purge(
     nothing deleted) unless `confirm` returns the word `purge`, and when no `confirm`
     callback is given at all.
     """
+    _require_purge_confirmation(preview, confirm)
+    return purge(library_root, now=now, only=_ids(preview))
+
+
+def confirm_and_set_retention(
+    library_root: Path,
+    days: int | None,
+    preview: PurgeReport,
+    *,
+    confirm: Confirm | None,
+    now: datetime | None = None,
+) -> PurgeReport:
+    """Set a new retention period, asking first if it makes originals due at once.
+
+    `preview` is `retention_preview(library_root, days)`. If it would delete nothing, the
+    period is simply saved. Otherwise the user must type `purge`; only then is the period
+    saved and exactly the previewed files deleted. Refused or cancelled: PurgeRefused, and
+    the previous period stays in place (nothing saved, nothing deleted).
+    """
+    if preview.removed:
+        _require_purge_confirmation(preview, confirm)
+    save_retention(library_root, days)
+    if not preview.removed:
+        return PurgeReport(days, (), dry_run=False)
+    return purge(library_root, now=now, only=_ids(preview))
+
+
+def _require_purge_confirmation(preview: PurgeReport, confirm: Confirm | None) -> None:
     if confirm is None:
         raise PurgeRefused("no way to ask for confirmation was given, so nothing was purged")
     if not _confirmed(purge_request(preview), confirm):
         raise PurgeRefused(f"you did not type {PURGE_WORD!r}, so nothing was purged")
-    ids = frozenset(r.entry.id for r in preview.removed if r.entry is not None)
-    return purge(library_root, now=now, only=ids)
+
+
+def _ids(preview: PurgeReport) -> frozenset[str]:
+    return frozenset(r.entry.id for r in preview.removed if r.entry is not None)
 
 
 # --- Logging ----------------------------------------------------------------------------------

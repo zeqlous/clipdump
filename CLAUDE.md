@@ -62,7 +62,10 @@ src/clipdump/
   core/export.py     size-capped export: plan, two-pass/capped VBR, retries, SSIM report
   core/compile.py    join clips: concat copy when they match, else normalised re-encode
   core/quarantine.py replace/restore/purge, manifest + retention in .clipdump-quarantine,
-                     ConfirmRequest + the confirmation callback (confirm_and_replace/_purge)
+                     ConfirmRequest + the confirmation callback (confirm_and_replace/_purge;
+                     confirm_and_set_retention: a refused new period is not saved)
+  core/proc.py       run_process/start_process: the only way to start ffmpeg/ffprobe (hides
+                     console windows when there is no console, i.e. the GUI exe)
   core/cancel.py     CancelToken / Cancelled: stops ffmpeg like Ctrl+C (GUI Cancel button)
   core/overview.py   per-file and per-game state of a library (backs the GUI Library page)
   gui/app.py         `clipdump-gui` entry point; gui/__main__.py for `python -m clipdump.gui`

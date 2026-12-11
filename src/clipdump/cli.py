@@ -64,6 +64,7 @@ from clipdump.core.quarantine import (
     State,
     confirm_and_purge,
     confirm_and_replace,
+    confirm_and_set_retention,
     is_interactive,
     load_manifest,
     load_retention,
@@ -72,6 +73,7 @@ from clipdump.core.quarantine import (
     purge,
     quarantine_root,
     restore,
+    retention_preview,
     save_retention,
     terminal_confirmation,
 )
@@ -1311,8 +1313,8 @@ def replace_cmd(
 
 
 def _purge_after_setting(console: Console, root: Path, vault_path: Path) -> None:
-    """After a new retention period is saved: list what it makes due now, and delete it
-    only if the user types `purge` at an interactive terminal."""
+    """Without a terminal, after a new retention period is saved: list what it makes due now.
+    The confirmation then refuses (nobody to ask), so nothing is deleted."""
     preview = purge(root, dry_run=True)
     if not preview.results:
         return
@@ -1333,6 +1335,36 @@ def _purge_after_setting(console: Console, root: Path, vault_path: Path) -> None
         return
     _print_purge(console, report)
     _log(vault_path, root, "purge", [r for r in report.results if r.ok])
+
+
+def _set_retention(console: Console, root: Path, days: int | None, vault_path: Path) -> None:
+    """Change the retention period. Never the silent auto-purge here: a new period can make
+    files due at once, and deleting those needs its own confirmation (the typed `purge`)."""
+    if not _is_interactive():
+        # Nobody can be asked: the setting is saved, nothing is deleted now, and what it made
+        # due goes in the next run's automatic purge (unchanged since 0.3.0).
+        save_retention(root, days)
+        console.print(f"[bold]Retention set:[/] {_retention_text(days)}")
+        _purge_after_setting(console, root, vault_path)
+        return
+    preview = retention_preview(root, days)
+    if preview.results:
+        console.print("[bold]With this period, these quarantined originals are due now:[/]")
+        _print_purge(console, preview)
+    try:
+        report = confirm_and_set_retention(
+            root, days, preview, confirm=terminal_confirmation(input, interactive=True)
+        )
+    except PurgeRefused as exc:
+        console.print(
+            f"[yellow]Retention not changed, {escape(str(exc))}.[/] It stays "
+            f"{_retention_text(load_retention(root))}."
+        )
+        return
+    console.print(f"[bold]Retention set:[/] {_retention_text(days)}")
+    if report.results:
+        _print_purge(console, report)
+        _log(vault_path, root, "purge", [r for r in report.results if r.ok])
 
 
 def _parse_retention(text: str) -> int | None:
@@ -1365,12 +1397,7 @@ def quarantine_cmd(
     root = _library_root_for(out)
     try:
         if retention_days is not None:
-            days = _parse_retention(retention_days)
-            save_retention(root, days)
-            console.print(f"[bold]Retention set:[/] {_retention_text(days)}")
-            # Never the silent auto-purge here: a new period can make files due at once, and
-            # deleting those needs its own confirmation.
-            _purge_after_setting(console, root, default_vault_path(out))
+            _set_retention(console, root, _parse_retention(retention_days), default_vault_path(out))
         else:
             _auto_purge(console, root, default_vault_path(out))
         entries = load_manifest(root)

@@ -215,21 +215,26 @@ def test_setting_a_retention_asks_before_the_purge_it_causes(
     page.refresh()
     idle(qtbot, page)
 
-    answers.word = None  # cancel: the setting is saved, nothing is deleted
+    answers.word = None  # cancel: nothing saved, nothing deleted
     page.retention_on.setChecked(True)
     page.retention_days.setValue(5)
     page.apply_retention()
     idle(qtbot, page)
     assert answers.requests[-1].action == "purge" and answers.requests[-1].files == 2
-    assert q.load_retention(root) == 5
+    assert q.load_retention(root) is None  # the previous setting (off) stays
+    assert not page.retention_on.isChecked()  # and the controls show it again
     assert len(list((q.quarantine_root(root) / "Game").iterdir())) == 2
+    assert "Retention not changed" in page.status.text()
     assert "nothing was purged" in page.status.text()
 
     answers.word = "purge"
+    page.retention_on.setChecked(True)
+    page.retention_days.setValue(5)
     page.apply_retention()
     idle(qtbot, page)
     assert not (q.quarantine_root(root) / "Game" / "a.mp4").exists()
     assert page.held.rowCount() == 0
+    assert q.load_retention(root) == 5
 
 
 def test_retention_that_frees_nothing_does_not_ask(

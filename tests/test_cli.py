@@ -765,9 +765,12 @@ def test_any_library_command_purges_expired_originals_and_says_so(
     assert "purged" not in plain(still_off).replace("0 purged", "")
 
     # Setting the period lists what is due but, with no terminal to confirm, deletes nothing.
+    # The setting itself is saved (nobody can be asked), so a later command purges.
+    monkeypatch.setattr(cli, "_is_interactive", lambda: False)
     setting = invoke("quarantine", "--out", out, "--retention-days", "7")
     assert setting.exit_code == 0
     assert "due now" in plain(setting) and "nothing was purged" in plain(setting)
+    assert "interactive terminal" in plain(setting) and "Retention: 7 day(s)" in plain(setting)
     assert (q_root / "Game" / "clip.mp4").is_file()
 
     result = invoke("quarantine", "--out", out)  # a later command: automatic purge, as designed
@@ -821,7 +824,29 @@ def test_setting_retention_wrong_answer_purges_nothing(
     text = plain(result)
     assert result.exit_code == 0, text
     assert "did not type 'purge'" in text
-    assert "Retention: 7 day(s)" in text  # the setting itself is saved
+    assert "Retention not changed" in text
+    assert "Retention: off" in text  # the previous setting stays
+    assert quarantined.is_file()
+    later = invoke("quarantine", "--out", out)  # so no later command purges it either
+    assert later.exit_code == 0
+    assert quarantined.is_file()
+
+
+def test_cancelling_a_new_retention_keeps_the_previous_one(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump.core.quarantine import load_retention, save_retention
+
+    quarantined, out = _expired_replacement(tmp_path, clip_single_audio, monkeypatch)
+    root = tmp_path / "src"
+    save_retention(root, 10_000)  # longer than the backdating: nothing due yet
+    result = runner.invoke(
+        app, ["quarantine", "--out", str(out), "--retention-days", "7"], input="\n",
+        env={"COLUMNS": "200"},
+    )  # fmt: skip
+    assert result.exit_code == 0, plain(result)
+    assert "Retention: 10000 day(s)" in plain(result)
+    assert load_retention(root) == 10_000
     assert quarantined.is_file()
 
 

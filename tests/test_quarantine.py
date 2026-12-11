@@ -450,6 +450,68 @@ def test_purge_confirmation_deletes_exactly_what_was_listed(lib: Library) -> Non
     assert sorted(remaining) == [False, True]
 
 
+# --- Setting a retention period (asks first; a cancel keeps the previous period) --------------
+
+
+def _replaced_long_ago(lib: Library, previous: int | None) -> None:
+    lib.replace_all(now=NOW - timedelta(days=10))
+    save_retention(lib.root, previous)
+
+
+def test_retention_preview_uses_the_new_period_without_saving_it(lib: Library) -> None:
+    _replaced_long_ago(lib, 30)
+    preview = q.retention_preview(lib.root, 1, now=NOW)
+    assert preview.dry_run and preview.retention_days == 1 and len(preview.removed) == 2
+    assert load_retention(lib.root) == 30
+    assert lib.quarantined("a.mp4").is_file()
+
+
+@pytest.mark.parametrize("previous", [None, 30])
+@pytest.mark.parametrize("answer", [None, "", "yes", "replace"])
+def test_a_refused_retention_keeps_the_previous_period(
+    lib: Library, previous: int | None, answer: str | None
+) -> None:
+    _replaced_long_ago(lib, previous)
+    preview = q.retention_preview(lib.root, 1, now=NOW)
+    with pytest.raises(PurgeRefused):
+        q.confirm_and_set_retention(lib.root, 1, preview, confirm=lambda _r: answer, now=NOW)
+    assert load_retention(lib.root) == previous
+    assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
+    assert purge(lib.root, now=NOW).removed == ()  # nothing became due through the back door
+
+
+def test_retention_without_a_callback_is_refused_and_kept(lib: Library) -> None:
+    _replaced_long_ago(lib, None)
+    preview = q.retention_preview(lib.root, 1, now=NOW)
+    with pytest.raises(PurgeRefused, match="no way to ask"):
+        q.confirm_and_set_retention(lib.root, 1, preview, confirm=None, now=NOW)
+    assert load_retention(lib.root) is None
+
+
+def test_a_confirmed_retention_saves_and_purges_what_was_shown(lib: Library) -> None:
+    _replaced_long_ago(lib, None)
+    preview = q.retention_preview(lib.root, 1, now=NOW)
+    asked: list[q.ConfirmRequest] = []
+    report = q.confirm_and_set_retention(
+        lib.root, 1, preview, confirm=lambda r: asked.append(r) or "purge", now=NOW
+    )
+    assert [r.action for r in asked] == ["purge"] and asked[0].files == 2
+    assert load_retention(lib.root) == 1
+    assert len(report.removed) == 2 and not report.dry_run
+    assert not lib.quarantined("a.mp4").exists()
+
+
+def test_a_retention_that_makes_nothing_due_is_saved_without_asking(lib: Library) -> None:
+    _replaced_long_ago(lib, None)
+    preview = q.retention_preview(lib.root, 30, now=NOW)
+    asked: list[q.ConfirmRequest] = []
+    report = q.confirm_and_set_retention(
+        lib.root, 30, preview, confirm=lambda r: asked.append(r) or None, now=NOW
+    )
+    assert asked == [] and report.results == ()
+    assert load_retention(lib.root) == 30
+
+
 # --- The confirmation callback (invariant 7, shared by the CLI and the GUI) --------------------
 
 

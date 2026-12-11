@@ -37,8 +37,8 @@ from clipdump.core.quarantine import (
     PurgeReport,
     ReplacePlan,
     State,
-    confirm_and_purge,
     confirm_and_replace,
+    confirm_and_set_retention,
     load_manifest,
     load_retention,
     log_to_vault,
@@ -46,6 +46,7 @@ from clipdump.core.quarantine import (
     purge,
     quarantine_root,
     restore,
+    retention_preview,
     save_retention,
 )
 from clipdump.core.units import format_size
@@ -153,14 +154,22 @@ def run_restore(
     return results
 
 
-def run_purge(
-    out_dir: Path, preview: PurgeReport | None, ask: Confirm | None, _t: CancelToken, _r: Report
-) -> PurgeReport:
-    """`preview` + `ask`: the confirmed purge after setting a retention period (exactly the
-    files previewed). Without them: the ordinary purge of everything due (`clipdump purge`)."""
+def run_purge(out_dir: Path, _t: CancelToken, _r: Report) -> PurgeReport:
+    """The ordinary purge of everything due (`clipdump purge`)."""
     root = library_root_of(out_dir)
-    confirmed = preview is not None
-    result = confirm_and_purge(root, preview, confirm=ask) if confirmed else purge(root)
+    result = purge(root)
+    _log(out_dir, root, "purge", [r for r in result.results if r.ok])
+    return result
+
+
+def run_set_retention(
+    out_dir: Path, days: int | None, preview: PurgeReport, ask: Confirm, _t: CancelToken, _r: Report
+) -> PurgeReport:
+    """Like `clipdump quarantine --retention-days`: the new period is saved, and the files it
+    makes due are purged, only once the user typed `purge`. Cancelled: PurgeRefused, and the
+    previous period stays."""
+    root = library_root_of(out_dir)
+    result = confirm_and_set_retention(root, days, preview, confirm=ask)
     _log(out_dir, root, "purge", [r for r in result.results if r.ok])
     return result
 
@@ -517,8 +526,9 @@ class QuarantinePage(Page):
         days = self.retention_days.value() if self.retention_on.isChecked() else None
         root = self.state.library_root
         try:
-            save_retention(root, days)
-            preview = purge(root, dry_run=True)
+            preview = retention_preview(root, days)
+            if not preview.removed:
+                save_retention(root, days)
         except Exception as exc:
             self.show_error(exc)
             return
@@ -528,23 +538,20 @@ class QuarantinePage(Page):
             self.refresh()  # not busy here: refresh at once
             return
         # A new period can make originals due at once: deleting those needs its own
-        # confirmation (the typed word `purge`), never the silent automatic purge.
+        # confirmation (the typed word `purge`), never the silent automatic purge. The period
+        # itself is only saved once the user confirmed.
         out = self.session.out_dir
-        self.status.setText(f"Retention set to {setting}. Waiting for your confirmation...")
+        self.status.setText(f"Retention {setting} would purge originals now. Waiting for you...")
         self.start(
-            lambda t, r: run_purge(out, preview, self.bridge.ask, t, r),
+            lambda t, r: run_set_retention(out, days, preview, self.bridge.ask, t, r),
             self._purged,
             on_failed=self._purge_refused,
         )
 
     def _purge_refused(self, exc: object) -> None:
         if isinstance(exc, PurgeRefused):
-            self.status.setText(
-                f"The retention period was saved, but {exc}. The next time clipdump "
-                "compresses or replaces in this library, they will be purged automatically; to "
-                "keep them, set a longer period or turn retention off."
-            )
-            self._after_change()
+            self.status.setText(f"Retention not changed: {exc}.")
+            self._after_change()  # re-reads the saved (previous) period into the controls
             return
         self._action_failed(exc)
 
@@ -560,7 +567,7 @@ class QuarantinePage(Page):
         )
         if not dialogs.ask_yes_no(self, "Purge now", question):
             return
-        self.start(lambda t, r: run_purge(out, None, None, t, r), self._purged)
+        self.start(lambda t, r: run_purge(out, t, r), self._purged)
 
     def _purged(self, report: object) -> None:
         assert isinstance(report, PurgeReport)

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -41,6 +40,7 @@ from clipdump.core.job import (
 )
 from clipdump.core.outputs import OutputExistsError, commit_new, tag_args
 from clipdump.core.probe import MediaInfo, ProbeError, probe
+from clipdump.core.proc import run_process
 from clipdump.core.units import format_time
 from clipdump.core.verify import VerifyReport
 
@@ -137,7 +137,7 @@ def _ffprobe_packets(path: Path, interval: str, ffprobe: str) -> dict[str, Any]:
         exe, "-v", "error", "-select_streams", "v:0", "-read_intervals", interval,
         "-show_entries", "packet=pts_time,flags", "-of", "json", "-i", str(path),
     ]  # fmt: skip
-    result = subprocess.run(
+    result = run_process(
         cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
     )
     if result.returncode != 0:

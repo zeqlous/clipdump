@@ -23,6 +23,7 @@ from clipdump.core.cancel import CancelToken, stop_on_cancel, stop_process
 from clipdump.core.outputs import tag_args
 from clipdump.core.presets import Encoder, Preset, video_args
 from clipdump.core.probe import MediaInfo
+from clipdump.core.proc import start_process
 
 AudioMode = Literal["all", "first"]
 
@@ -313,7 +314,7 @@ def run_ffmpeg(
     """
     stderr_tail: collections.deque[str] = collections.deque(maxlen=_STDERR_LINES_KEPT)
     parser = ProgressParser()
-    with subprocess.Popen(
+    with start_process(
         cmd,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,

@@ -18,6 +18,7 @@ from pathlib import Path
 from clipdump.core.cancel import CancelToken, stop_on_cancel
 from clipdump.core.encoder import AudioMode, ProgressParser
 from clipdump.core.probe import MediaInfo, ProbeError, probe
+from clipdump.core.proc import run_process, start_process
 
 _SSIM_ALL = re.compile(r"\bAll:(\d+(?:\.\d+)?)")
 
@@ -188,7 +189,7 @@ def _run(cmd: list[str], cancel: CancelToken | None = None) -> subprocess.Comple
     """Run a tool to completion and capture its output. With `cancel`, the tool is stopped as
     soon as the token is cancelled, and `Cancelled` is raised (see `cancel.py`)."""
     if cancel is None:
-        return subprocess.run(
+        return run_process(
             cmd,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -197,7 +198,7 @@ def _run(cmd: list[str], cancel: CancelToken | None = None) -> subprocess.Comple
             errors="replace",
             check=False,
         )
-    with subprocess.Popen(
+    with start_process(
         cmd,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,

@@ -14,6 +14,8 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, cast
 
+from clipdump.core.proc import run_process
+
 
 class ProbeError(Exception):
     """ffprobe could not read the file, or it is not usable video."""
@@ -219,7 +221,7 @@ def run_ffprobe(
         "-show_format", "-show_streams", "-i", str(path),
     ]  # fmt: skip
     try:
-        result = subprocess.run(
+        result = run_process(
             cmd,
             capture_output=True,
             text=True,

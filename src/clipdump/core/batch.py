@@ -38,6 +38,7 @@ from clipdump.core.library import (
     resolve_library_root,
     write_marker,
 )
+from clipdump.core.outputs import OutputExistsError
 from clipdump.core.presets import estimate_output_size, skip_reason
 from clipdump.core.probe import MediaInfo, ProbeError, parse_probe_output, run_ffprobe
 from clipdump.core.quarantine import QuarantineError, replaced_paths
@@ -385,11 +386,13 @@ def process_file(
             discard_partial(partial)
             detail = "the source changed while it was being compressed; run again"
             return FileResult(video, Status.FAILED, detail, elapsed=time.monotonic() - started)
-        if final.exists():  # appeared since we started: never overwrite
+        try:
+            # The commit itself refuses an existing file. Checking `final.exists()` first would
+            # leave a moment in which a file that appears could be overwritten.
+            commit_output(encoded.partial, final, video.path)
+        except OutputExistsError:
             discard_partial(partial)
             return _conflict(video, final, "it appeared while this file was being compressed")
-
-        commit_output(encoded.partial, final, video.path)
     except EncodeError as exc:
         return FileResult(video, Status.FAILED, str(exc), elapsed=time.monotonic() - started)
     except BaseException:  # includes Ctrl+C/Cancelled: never leave a partial, then re-raise

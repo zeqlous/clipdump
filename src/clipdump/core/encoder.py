@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import IO, Literal
 
 from clipdump.core.cancel import CancelToken, stop_on_cancel, stop_process
-from clipdump.core.outputs import tag_args
+from clipdump.core.outputs import commit_new, tag_args
 from clipdump.core.presets import Encoder, Preset, video_args
 from clipdump.core.probe import MediaInfo
 from clipdump.core.proc import start_process
@@ -282,11 +282,12 @@ def commit_output(partial: Path, final: Path, source: Path) -> None:
     """Give `partial` the source's timestamps, then rename it to `final`.
 
     The mtime is set *before* the rename so `final` never exists with the wrong date.
-    Call this only after verification has passed.
+    Call this only after verification has passed. Never overwrites: raises OutputExistsError
+    if anything is at `final` by now, even if it appeared a moment ago (see `move_new`).
     """
     stat = source.stat()
     os.utime(partial, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    os.replace(partial, final)
+    commit_new(partial, final)
 
 
 def _drain(stream: IO[str] | None, sink: collections.deque[str]) -> None:

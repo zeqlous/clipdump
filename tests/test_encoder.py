@@ -21,6 +21,7 @@ from clipdump.core.encoder import (
     partial_path,
 )
 from clipdump.core.hwdetect import HARDWARE_PRIORITY, detect_encoders
+from clipdump.core.outputs import OutputExistsError
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.probe import MediaInfo, VideoStream, probe
 from conftest import VFR_CFR_FRAMES
@@ -295,6 +296,16 @@ def test_commit_sets_mtime_and_renames(
     assert not result.partial.exists()
     assert final.stat().st_mtime == pytest.approx(fixture_mtime, abs=1.0)
     assert clip_single_audio.stat().st_mtime == pytest.approx(fixture_mtime, abs=1.0)
+
+
+def test_commit_never_overwrites(clip_single_audio: Path, tmp_path: Path) -> None:
+    final = tmp_path / "a.mp4"
+    partial_path(final).write_bytes(b"verified output")
+    final.write_bytes(b"theirs")
+    with pytest.raises(OutputExistsError):
+        commit_output(partial_path(final), final, clip_single_audio)
+    assert final.read_bytes() == b"theirs"
+    assert partial_path(final).read_bytes() == b"verified output"
 
 
 def test_unicode_and_space_paths(library: Path, tmp_path: Path) -> None:

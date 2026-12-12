@@ -252,16 +252,17 @@ clipdump restore --out E:\Compressed D:\Clips\Apex\match.mp4
   another drive, the file is not offered (a copy could be cut off midway). If the second move
   fails, the first is undone.
 - **Retention is yours to set, and off by default.** With it off, quarantined originals are
-  kept forever. With `--retention-days N`, any `compress`, `replace`, `restore`, `quarantine`
-  or `purge` run deletes originals that have been in quarantine longer than N days, and lists
-  each one. An original is only deleted while its replacement still exists unchanged.
+  kept forever. With `--retention-days N`, any `compress`, `replace`, `quarantine` or `purge`
+  run deletes originals that have been in quarantine longer than N days, and lists each one
+  (`restore` never does). An original is only deleted if its replacement is still good: the
+  size it had when it was put in place, the original's modified time, a duration within 0.5 s
+  of the original's, and clipdump's tag. Otherwise it is kept and listed with the reason.
   `--retention-days off` turns it off again.
 - **Setting a period never deletes silently.** If the new period makes some originals due at
   once, `quarantine --retention-days N` lists them and deletes them only if you type `purge`.
   Any other answer (or Cancel in the app) changes nothing: the previous period stays and
-  nothing is deleted. Without an interactive terminal the setting is saved but nothing is
-  deleted, and it tells you that the next command will purge them unless you change the
-  period first. `scan`, `stats` and dry runs never delete.
+  nothing is deleted. Without an interactive terminal (a script or scheduled task) the period
+  cannot be changed at all. `scan`, `stats` and dry runs never delete.
 - **`restore`** moves each replacement back into the output folder (never over an existing
   file) and the original back to where it was.
 - The quarantine folder holds `manifest.json`, the record of every move. With the files
@@ -291,6 +292,10 @@ footage at the same file size: on real Apex Legends clips, QSV `balanced` scored
 - Sources are only ever read. Output goes to a separate folder.
 - Each file is encoded to `name.mp4.partial` and renamed to its final name **only after
   verification passes**, and never over an existing file.
+- Only one run at a time can work on an output folder, from the command line or the app. A
+  second one stops with a message naming the first, and changes nothing. Dry runs, `scan` and
+  `stats` only read, so they always work. If a run crashes or is killed, the next one just
+  starts; there is no lock file to delete.
 - If the output isn't smaller than the source, it is discarded and the original kept (the
   vault remembers this, so it isn't re-encoded on every run).
 - Ctrl+C (or Cancel in the GUI) stops ffmpeg, deletes the partial file, and reports what

@@ -61,15 +61,16 @@ Files are never deleted or replaced unless the user opts in. When they do:
   button only enables once `replace` (or `purge`) is typed. Both clients go through the
   core's confirmation callback, which checks the word itself.
 - **No terminal, no replace.** A run without an interactive terminal (script, scheduled task)
-  refuses to replace anything.
+  refuses to replace anything, and to change the retention period.
 - **Only after verification,** and only for outputs that passed every check and are recorded
   in the vault.
 - **Quarantine, not deletion.** The original moves into an app-managed quarantine folder that
   mirrors the folder structure. The vault logs the swap so it can be audited and undone.
   The output keeps the source's mtime.
 - **Timed purge, user-controlled.** The user sets a retention period in days. Until they set
-  one, nothing is auto-deleted. Purge runs whenever a clipdump command runs (clipdump is not a
-  background service) and prints what it removed. `clipdump purge --dry-run` previews it.
+  one, nothing is auto-deleted. Purge runs whenever a clipdump command other than `restore`
+  works on the library (clipdump is not a background service) and prints what it removed. It
+  first checks that the replacement is still good. `clipdump purge --dry-run` previews it.
 - **Settled in v0.3:** quarantine lives inside the library root (same drive; other drives are
   refused); `scan` excludes it; `clipdump restore` puts originals back. Details in
   `docs/v0.3-decisions.md`.
@@ -148,6 +149,11 @@ behind the typed-word dialog, restore, retention, purge) and Stats (per-game tab
 chart). Core additions: a cancel token with Ctrl+C's guarantees, the confirmation callback,
 `run_batch(only=...)`, a library overview. Decisions: `docs/v0.4-decisions.md`; run log:
 `docs/v0.4-progress.md`.
+
+Hardened after a critical review (`docs/v0.4-review.md`): outputs are committed without ever
+overwriting, one run at a time per output folder, absolute paths everywhere, stricter purge,
+and a test for every safety guard. The review's other findings are ranked in
+`docs/v0.5-plan.md`.
 
 Leftovers noticed in v0.4:
 - (done) `plan_export` could plan a video bitrate far above the source's for a short clip (it

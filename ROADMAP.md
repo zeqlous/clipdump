@@ -113,6 +113,9 @@ Further candidates:
 
 ## Later / out of scope for now
 
+- Important-moment detection (a future idea, not planned): suggest the part of a long recording
+  worth keeping, for example from loud moments in the audio or bursts of motion. It would only
+  propose marks; the user decides.
 - Folder watcher for the OBS output folder: opt-in only, with file-stability detection (size
   unchanged, file not locked) so it never touches a recording in progress. Needs the vault first.
 - Parallel jobs (`--jobs`): benchmark single-stream throughput first; hardware encoders,

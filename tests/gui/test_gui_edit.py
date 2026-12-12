@@ -389,6 +389,21 @@ def test_dragging_seeks_about_ten_times_a_second_and_exactly_on_release(
     assert seeks[-1] == 6000 and not player._seek_timer.isActive()
 
 
+def test_sharing_says_how_good_it_will_look(
+    qtbot: QtBot, page: EditPage, clip_keyframes: Path
+) -> None:
+    open_clip(qtbot, page, clip_keyframes)
+    page.make.choose("share")
+    page.player.set_marks(1.0, 3.0)
+    settle(qtbot, page)
+    assert not page.quality_box.isHidden()
+    assert page.quality_head.text().startswith("0:02 selected. Quality: good")
+    assert "Looks good up to about" in page.quality_note.text()
+    page.make.choose("same")  # no size limit, so nothing to say about it
+    settle(qtbot, page)
+    assert page.quality_box.isHidden()
+
+
 @pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])
 def test_nothing_is_cut(
     qtbot: QtBot, qapp: QApplication, page: EditPage, clip_keyframes: Path,

@@ -13,7 +13,8 @@ How the size is hit:
 - An output over the cap is retried up to twice with the bitrate cut by the measured
   overshoot plus 3%. Then the export fails. Nothing over the cap is ever kept.
 
-Pure layer: `plan_export`, `next_bitrate`, `build_export_commands`. Runner: `export`.
+Pure layer: `plan_export`, `quality_hint`, `next_bitrate`, `build_export_commands`. Runner:
+`export`.
 """
 
 from __future__ import annotations
@@ -70,6 +71,13 @@ _AUDIO_FLOOR = 64_000
 _MIN_BPP = {"h264": 0.02, "hevc": 0.012}
 _LADDER = (720, 480)  # resolutions (short side) to step down to, in order
 _DOWNSCALED_MAX_FPS = Fraction(60)
+
+# The quality hint: video bits per pixel of a reference picture (the source's, but at most
+# 720p and 60 fps), as (at least this is good, at least this is fair), per codec. HEVC needs
+# about 60% of H.264's bits. These are rules of thumb for game footage, not measurements.
+_HINT_BPP = {"h264": (0.06, 0.03), "hevc": (0.036, 0.018)}
+_HINT_PIXELS = 1280 * 720
+_HINT_FPS = 60.0
 
 
 class Codec(StrEnum):
@@ -201,6 +209,59 @@ def plan_export(
         f"{w}x{h}: the longest that fits is about {format_time(longest)}. Choose a "
         "shorter part or a larger size."
     )
+
+
+class Quality(StrEnum):
+    GOOD = "good"
+    FAIR = "fair"
+    POOR = "poor"
+
+
+@dataclass(frozen=True, slots=True)
+class QualityHint:
+    quality: Quality
+    longest_good: float  # seconds: the longest part that is still "good" under this cap
+
+
+def _hint_pixel_rate(info: MediaInfo) -> float:
+    pixels = min(info.video.width * info.video.height, _HINT_PIXELS)
+    return pixels * min(float(source_fps(info)), _HINT_FPS)
+
+
+def quality_hint(info: MediaInfo, plan: ExportPlan, cap_bytes: int, codec: Codec) -> QualityHint:
+    """How good `plan` is likely to look, and how long a part may be and still look good.
+
+    Judged against one reference picture per source rather than the plan's own, so that a
+    longer part never gets a better grade just because it was scaled down further. A plan at
+    the source's own bitrate is good: nothing more could be had from it.
+    """
+    good, fair = _HINT_BPP[codec.value]
+    rate = _hint_pixel_rate(info)
+    source = info.estimated_video_bitrate
+    needed = good * rate
+    if source > 0:
+        needed = min(needed, source)
+    if plan.video_bitrate >= needed:
+        quality = Quality.GOOD
+    elif plan.video_bitrate >= fair * rate:
+        quality = Quality.FAIR
+    else:
+        quality = Quality.POOR
+    return QualityHint(quality, _longest_at(int(needed) + 1, info, cap_bytes))
+
+
+def _longest_at(video_bitrate: int, info: MediaInfo, cap_bytes: int) -> float:
+    """The longest duration whose plan under `cap_bytes` still gets `video_bitrate`."""
+    budget = cap_bytes * SIZE_MARGIN * 8
+    if not info.audio_streams:
+        return budget / video_bitrate
+    longest = 0.0
+    # The audio bitrate depends on the budget per second, so try each step and keep what fits.
+    for audio in (_AUDIO_FLOOR, *(rate for _threshold, rate in _AUDIO_STEPS)):
+        duration = budget / (video_bitrate + audio)
+        if audio_bitrate_for(budget / duration) <= audio:
+            longest = max(longest, duration)
+    return longest
 
 
 def next_bitrate(current: int, size_bytes: int, cap_bytes: int) -> int:

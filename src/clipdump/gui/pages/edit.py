@@ -27,9 +27,12 @@ from clipdump.core.export import (
     Codec,
     ExportPlan,
     ExportResult,
+    Quality,
+    QualityHint,
     detect_export_encoders,
     export,
     plan_export,
+    quality_hint,
     source_fps,
 )
 from clipdump.core.hwdetect import HardwareReport, detect_encoders, resolve_encoder
@@ -216,6 +219,24 @@ def describe_plan(plan: ExportPlan, info: MediaInfo) -> tuple[str, str]:
     if 0 < info.estimated_video_bitrate <= plan.video_bitrate:
         return head, "About as sharp as the original. It comes out smaller than the limit."
     return head, "Same picture size as the original, with less detail in fast scenes."
+
+
+QUALITY_TONES = {Quality.GOOD: "good", Quality.FAIR: "warn", Quality.POOR: "error"}
+QUALITY_WORDS = {
+    Quality.GOOD: "good",
+    Quality.FAIR: "fair, some detail is lost",
+    Quality.POOR: "poor, expect blur and blocks",
+}
+
+
+def describe_hint(hint: QualityHint, selected: float, cap: int) -> tuple[str, str]:
+    """(the selection and how it will look, how long it may be and still look good)"""
+    head = f"{format_duration(selected)} selected. Quality: {QUALITY_WORDS[hint.quality]}."
+    longest = int(hint.longest_good)  # rounded down: it has to be true
+    size = f"{cap / 1_000_000:g} MB"
+    if longest < 1:
+        return head, f"{size} is too small for a part of this clip to look good."
+    return head, f"Looks good up to about {format_duration(longest)} at {size}."
 
 
 def describe_trim(result: TrimResult) -> str:
@@ -438,7 +459,13 @@ class EditPage(Page):
         )
         self.plan_head = text("", "strong", wrap=True)
         self.plan_note = text("", "small", wrap=True)
-        self.plan_box = box("well", self.plan_head, self.plan_note, gap=XS, margin=M)
+        self.quality_head = text("", "strong", wrap=True)
+        self.quality_note = text("", "small", wrap=True)
+        self.quality_box = holder(column(self.quality_head, self.quality_note, gap=XS))
+        self.quality_box.hide()
+        self.plan_box = box(
+            "well", self.plan_head, self.plan_note, self.quality_box, gap=XS, margin=M
+        )
         self.more_row = holder(row(self.more_link, text("encoder", "small"), None))
         what = card(
             text("What to make", "section"),
@@ -634,6 +661,7 @@ class EditPage(Page):
         self, head: str, note: str = "", *, problem: bool = False, ready: bool = False
     ) -> None:
         """Fill the box that tells what will be saved. `ready`: it can be saved now."""
+        self.quality_box.hide()  # `_plan_share` shows it again
         set_text(self.plan_head, head, "error" if problem else "text")
         self.plan_note.setText(note)
         self.plan_note.setVisible(bool(note))
@@ -675,14 +703,19 @@ class EditPage(Page):
             )
 
     def _plan_share(self, info: MediaInfo, start: float, end: float) -> None:
+        codec = Codec(self.format.currentData())
         try:
-            plan = plan_export(
-                info, self.limit.cap(), start, end, Codec(self.format.currentData())
-            )  # fmt: skip
+            cap = self.limit.cap()
+            plan = plan_export(info, cap, start, end, codec)
         except (JobError, ValueError) as exc:
             self._say("This does not work yet", str(exc), problem=True)
         else:
             self._say(*describe_plan(plan, info), ready=True)
+            hint = quality_hint(info, plan, cap, codec)
+            head, note = describe_hint(hint, end - start, cap)
+            set_text(self.quality_head, head, QUALITY_TONES[hint.quality])
+            self.quality_note.setText(note)
+            self.quality_box.show()
 
     def _keyframe_found(self, found: object) -> None:
         requested, keyframe = found  # type: ignore[misc]

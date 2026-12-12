@@ -164,10 +164,6 @@ class VaultSession:
         self.run_id: int | None = None
 
     @property
-    def active(self) -> bool:
-        return self._vault is not None
-
-    @property
     def writable(self) -> bool:
         """Dry runs never write, even when handed a writable vault."""
         return self._vault is not None and not self._vault.readonly and not self._dry_run

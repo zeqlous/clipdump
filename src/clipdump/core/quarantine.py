@@ -974,23 +974,6 @@ def purge_prompt(preview: PurgeReport) -> str:
     )
 
 
-def confirm_and_purge(
-    out_dir: Path | str,
-    preview: PurgeReport,
-    *,
-    confirm: Confirm | None,
-    now: datetime | None = None,
-) -> PurgeReport:
-    """Ask, then purge exactly the files `preview` (a dry run) listed as deletable.
-
-    Used when setting a retention period would delete files at once: refuses (PurgeRefused,
-    nothing deleted) unless `confirm` returns the word `purge`, and when no `confirm`
-    callback is given at all.
-    """
-    _require_purge_confirmation(preview, confirm)
-    return purge(out_dir, now=now, only=_ids(preview))
-
-
 def confirm_and_set_retention(
     out_dir: Path | str,
     days: int | None,

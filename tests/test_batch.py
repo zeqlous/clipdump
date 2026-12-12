@@ -53,6 +53,7 @@ def one_clip_tree(tmp_path: Path, clip: Path, name: str = "clip.mp4") -> Path:
     return src
 
 
+@pytest.mark.slow
 def test_compress_then_resume(library: Path, fixture_mtime: float) -> None:
     out = library / "compressed"  # inside the source tree on purpose: scan must exclude it
     before = snapshot(library)
@@ -95,6 +96,7 @@ def test_compress_then_resume(library: Path, fixture_mtime: float) -> None:
     assert second.count(Status.SKIPPED) == 1
 
 
+@pytest.mark.slow
 def test_failed_verification_leaves_no_output_and_source_untouched(
     tmp_path: Path, clip_single_audio: Path
 ) -> None:
@@ -113,6 +115,7 @@ def test_failed_verification_leaves_no_output_and_source_untouched(
     assert snapshot(src) == before
 
 
+@pytest.mark.slow
 def test_an_output_that_decodes_with_errors_is_not_kept(
     tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -131,6 +134,7 @@ def test_an_output_that_decodes_with_errors_is_not_kept(
     assert files_under(tmp_path / "out") == []
 
 
+@pytest.mark.slow
 def test_a_failed_file_does_not_stop_the_batch(tmp_path: Path, clip_single_audio: Path) -> None:
     src = one_clip_tree(tmp_path, clip_single_audio, name="b good.mp4")
     (src / "Game" / "a bad.mp4").write_bytes(b"this is not a video" * 100)
@@ -187,6 +191,7 @@ def test_dry_run_writes_nothing(library: Path, tmp_path: Path) -> None:
     assert not out.exists()
 
 
+@pytest.mark.slow
 def test_ctrl_c_stops_cleanly(library: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
 
@@ -207,6 +212,7 @@ def test_output_directory_must_differ_from_source(tmp_path: Path, clip_single_au
         run_batch(src, src, OPTIONS)
 
 
+@pytest.mark.slow
 def test_hooks_see_each_stage(tmp_path: Path, clip_single_audio: Path) -> None:
     src = one_clip_tree(tmp_path, clip_single_audio)
     events: list[str] = []
@@ -226,6 +232,7 @@ def test_hooks_see_each_stage(tmp_path: Path, clip_single_audio: Path) -> None:
     assert updates[-1].done
 
 
+@pytest.mark.slow
 def test_batch_hands_the_same_cfr_rate_to_encode_and_verify(
     tmp_path: Path, clip_vfr_gaps: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -239,6 +246,7 @@ def test_batch_hands_the_same_cfr_rate_to_encode_and_verify(
     assert probe(tmp_path / "out" / "Game" / "clip.mp4").video.nb_frames == VFR_CFR_FRAMES
 
 
+@pytest.mark.slow
 @pytest.mark.hardware
 def test_qsv_compresses_a_vfr_source(tmp_path: Path, clip_vfr_gaps: Path) -> None:
     if Encoder.QSV not in detect_encoders().working:

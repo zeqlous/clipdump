@@ -16,9 +16,10 @@ import pytest
 
 from clipdump.core.batch import BatchOptions, Status, run_batch
 from clipdump.core.encoder import EncodeOptions
-from clipdump.core.lock import LOCK_FILENAME, LockError, lock_path, output_lock
+from clipdump.core.lock import LOCK_FILENAME, LockError, folder_lock, lock_path, output_lock
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.quarantine import (
+    Candidate,
     ReplacePlan,
     confirm_and_replace,
     confirm_and_set_retention,
@@ -29,6 +30,7 @@ from clipdump.core.quarantine import (
     retention_preview,
     save_retention,
 )
+from clipdump.core.sources import resolve_scope, save_layout
 from clipdump.core.verify import VerifyOptions
 
 Held = Callable[..., AbstractContextManager[None]]  # the `held_elsewhere` fixture
@@ -162,26 +164,38 @@ def test_compress_is_refused_while_the_output_folder_is_in_use(
 
 
 def test_the_quarantine_is_locked_for_every_output_folder(tmp_path: Path) -> None:
-    """Two output folders of one library share its quarantine and manifest."""
-    root = (tmp_path / "lib").resolve()
-    q_root = quarantine_root(root)
-    q_root.mkdir(parents=True)
-    save_retention(root, 30)
-    preview = retention_preview(root, 1)
-    with other_process(q_root / LOCK_FILENAME):
+    """Two output folders can share a game, and so its quarantine and manifest. With several
+    games, one busy quarantine is enough to leave all of them alone."""
+    out = tmp_path / "out"
+    games = [(tmp_path / "lib" / name).resolve() for name in ("A", "B")]
+    for game in games:
+        quarantine_root(game).mkdir(parents=True)
+        (game / "clip.mp4").write_bytes(b"x")
+    save_layout(resolve_scope(out, tmp_path / "lib").layout)
+    save_retention(out, 30)
+    preview = retention_preview(out, 1)
+    candidates = tuple(
+        Candidate(g, g.name, g / "clip.mp4", out / "c.mp4", g / "clip.mp4", g / "q", 1, 1, 1)
+        for g in games
+    )
+    with other_process(quarantine_root(games[1]) / LOCK_FILENAME):
         with pytest.raises(LockError):
-            confirm_and_replace(ReplacePlan(root, (), ()), confirm=lambda r: r.word)
+            confirm_and_replace(ReplacePlan(out, candidates, ()), confirm=lambda r: r.word)
         with pytest.raises(LockError):
-            restore(root, None)
+            restore(out, None)
         with pytest.raises(LockError):
-            purge(root)
+            purge(out)
         with pytest.raises(LockError):
-            confirm_and_set_retention(root, 1, preview, confirm=None)
-        assert load_retention(root) == 30
-        assert purge(root, dry_run=True).results == ()  # only reads
+            confirm_and_set_retention(out, 1, preview, confirm=None)
+        assert load_retention(out) == 30
+        assert purge(out, dry_run=True).results == ()  # only reads
+        assert all((g / "clip.mp4").read_bytes() == b"x" for g in games)
+        with folder_lock(quarantine_root(games[0]) / LOCK_FILENAME, games[0], "test"):
+            pass  # the first one was let go again
 
 
 def test_restore_without_a_quarantine_creates_nothing(tmp_path: Path) -> None:
     (tmp_path / "lib").mkdir()
-    assert restore(tmp_path / "lib", None) == []
-    assert list((tmp_path / "lib").iterdir()) == []
+    (tmp_path / "out").mkdir()
+    assert restore(tmp_path / "out", None) == []
+    assert list((tmp_path / "lib").iterdir()) == list((tmp_path / "out").iterdir()) == []

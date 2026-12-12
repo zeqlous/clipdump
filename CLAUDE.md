@@ -10,14 +10,15 @@ Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 - **v0.1 (done):** core library + CLI for batch HEVC compression with verification.
 - **v0.2 (done, 0.2.0):** SQLite vault, "larger" memory, `stats`, library root and conflict
   rules, real-clip calibration (QSV VFR fix, per-preset SSIM thresholds, QSV/AMF values).
-- **v0.3 (done, 0.3.0):** trim, size-capped
-  export, compilations, opt-in replace-original with quarantine. Decisions:
-  `docs/v0.3-decisions.md`; run log: `docs/v0.3-progress.md`.
-- **v0.4 (done, 0.4.0, not tagged yet):** PySide6 GUI (`clipdump-gui`). Decisions:
-  `docs/v0.4-decisions.md`; run log: `docs/v0.4-progress.md`. Critical review and the fixes
-  for its HIGH findings: `docs/v0.4-review.md`.
-- **Next (v0.5):** draft plan in `docs/v0.5-plan.md` (.exe packaging, encoder order,
-  VFR frame step, scan probe cache; cross-drive replace later; ranked review leftovers).
+- **v0.3 (done, 0.3.0):** trim, size-capped export, compilations, opt-in replace-original with
+  quarantine.
+- **v0.4 (done, 0.4.0):** PySide6 GUI (`clipdump-gui`).
+- **v0.5 (done, 0.5.0):** usability; source folders, output paths that depend on the clip, a
+  redesigned app (design in `docs/ux/`).
+- **v0.6 (next):** `docs/v0.5-plan.md` (.exe packaging, encoder order, VFR frame step, scan probe
+  cache; cross-drive replace later; ranked review leftovers).
+- The record of each finished version (decisions, run log, reviews) is in `docs/history/`. While a
+  version is being built, its files are `docs/vX.Y-*.md`.
 - All logic lives in the UI-free core (`clipdump.core`). `cli.py` and `gui/` are thin clients.
 
 ## Environment
@@ -43,12 +44,16 @@ any dependency.**
 ## Layout
 ```
 src/clipdump/
-  cli.py             Typer app: scan, compress, stats, trim, export, compile, replace,
-                     quarantine, purge, restore; Rich tables and progress
+  cli.py             Typer app: scan, compress, sources, migrate, stats, trim, export, compile,
+                     replace, quarantine, purge, restore; Rich tables and progress
+  core/paths.py      names of clipdump's own files and folders, video extensions, atomic JSON
   core/probe.py      ffprobe -> typed frozen dataclasses (parse is pure, run is a wrapper)
   core/presets.py    archive/balanced/quality, per-encoder ffmpeg flags, skip rule, estimate
-  core/scan.py       find videos, game = top-level folder, output path mirroring
-  core/library.py    library root (what output paths are relative to) and its marker file
+  core/sources.py    the source folders (game or collection), which game a clip belongs to, output
+                     names, kind detection, <out>/.clipdump/sources.json (invariant 13)
+  core/scan.py       find the clips of the source folders, output path per clip
+  core/migrate.py    move finished copies when their address changes: the update of old (0.4)
+                     output folders and edits of the source folders, with a journal (resume/undo)
   core/lock.py       one run at a time per output folder / quarantine: an OS lock on
                      <out>/.clipdump/clipdump.lock (re-entrant per thread, LockError)
   core/volume.py     timestamp precision of a volume (FAT/exFAT get 2 s)
@@ -66,21 +71,30 @@ src/clipdump/
   core/export.py     size-capped export: plan, two-pass/capped VBR, retries, SSIM report
   core/compile.py    join clips: concat copy when they match, else normalised re-encode
   core/quarantine.py replace/restore/purge, manifest + retention in .clipdump-quarantine,
-                     ConfirmRequest + the confirmation callback (confirm_and_replace/_purge;
+                     ConfirmRequest + the confirmation callback (confirm_and_replace;
                      confirm_and_set_retention: a refused new period is not saved)
   core/proc.py       run_process/start_process: the only way to start ffmpeg/ffprobe (hides
                      console windows when there is no console, i.e. the GUI exe)
   core/cancel.py     CancelToken / Cancelled: stops ffmpeg like Ctrl+C (GUI Cancel button)
-  core/overview.py   per-file and per-game state of a library (backs the GUI Library page)
+  core/overview.py   per-file and per-game state over all source folders (backs Overview, Compress
+                     and Savings)
+  core/setup.py      what a choice of folders means, before it is saved (first start, add a folder)
   gui/app.py         `clipdump-gui` entry point; gui/__main__.py for `python -m clipdump.gui`
   gui/tasks.py       Task (QThread running a core call with a CancelToken), ConfirmBridge
-  gui/session.py     shared folders/choices, QSettings persistence
-  gui/dialogs.py     error/info dialogs (`describe` maps core errors to plain messages)
+  gui/session.py     what the pages share: output folder, source folders, last scan, selection;
+                     QSettings persistence
+  gui/main_window.py the sidebar, shortcuts and which page opens first
+  gui/theme.py       colors (light/dark, following Windows), fonts and the one style sheet
+  gui/controls.py    building blocks: text, buttons, cards, tiles, segments, notices
+  gui/table.py       the one table: whole-row ticks, sorting, columns that are never cut
+  gui/charts.py      bars and the line chart, painted with QPainter
+  gui/words.py       states, results, sizes and dates in words
+  gui/dialogs.py     the Dialog frame, error/info dialogs (`describe` maps core errors to words)
+  gui/folder_dialogs.py  add a folder, same name, rename, update, interrupted move
   gui/confirm.py     the typed-word dialog for replace/purge (invariant 7)
-  gui/widgets.py     tables, folder picker, theme colors, size-per-game bars
   gui/player.py      QtMultimedia preview with timeline, frame step, in/out marks
-  gui/history_chart.py  QPainter line chart for Stats
-  gui/pages/         library, compress, clip_tools, quarantine, stats (one Page each)
+  gui/pages/         overview, compress, edit, quarantine, savings, folders (one Page each; the
+                     shared frame with the action bar is in base.py)
 tests/               conftest.py generates fixture clips with ffmpeg (testsrc2 + sine)
 tests/gui/           pytest-qt tests (offscreen); conftest records dialogs instead of showing them
 ```
@@ -90,9 +104,12 @@ runner, so most logic is unit-tested without ffmpeg.
 ## Invariants (do not break; ask before changing any of these)
 1. Sources are never modified or deleted by default.
 2. Encodes write `<name>.partial`; only `commit_output` renames to the final name, only after
-   verification passed, and never over an existing file. A final file counts as done only if
-   its mtime_ns matches the source's (2 s on FAT/exFAT output volumes) and its duration is
-   within 0.5 s; any other existing file is a conflict, never overwritten or deleted.
+   verification passed, and never over an existing file. The only other thing that moves a
+   finished output inside the output folder is a confirmed layout move (the one-time update, or
+   an edit of the source folders); it never overwrites, never leaves the output folder and never
+   touches a source. A final file counts as done only if its mtime_ns matches the source's (2 s
+   on FAT/exFAT output volumes) and its duration is within 0.5 s; any other existing file is a
+   conflict, never overwritten or deleted.
 3. Failure or Ctrl+C removes the partial; one failed file never stops a batch.
 4. An explicit `--encoder` is never silently downgraded; only `auto` falls back.
 5. Output extension is always lowercase; non-MP4/MKV/MOV/M4V sources are written as `.mkv`.
@@ -106,15 +123,16 @@ runner, so most logic is unit-tested without ffmpeg.
    size and space freed, where the user must type `replace` (or `purge`) before the button
    enables. No setting, checkbox or "don't ask again" may skip it, and there is no flag (such
    as `--yes`). Both clients go through the core's confirmation callback
-   (`quarantine.confirm_and_replace` / `confirm_and_purge`), which checks the typed word
+   (`quarantine.confirm_and_replace` / `confirm_and_set_retention`), which checks the typed word
    itself and refuses when no callback is given.
 8. Replacement never deletes immediately: the original moves into an app-managed quarantine
-   folder first. Auto-purge only happens if the user explicitly set a retention period (days);
-   with none set, nothing is ever auto-deleted. Purge runs when a clipdump command that works
-   on the library runs (`compress`, `replace`, `quarantine`, `purge`; never `restore`), and it
-   reports what it removed. Right before deleting an original it checks the replacement again:
-   same size as when it was put in place, the original's mtime and duration (as resume does),
-   and the `clipdump` tag. If any check fails, the original is kept.
+   folder inside its own game folder first. Auto-purge only happens if the user explicitly set a
+   retention period (days); with none set, nothing is ever auto-deleted. The period is set per
+   output folder and applies only to originals replaced from that output folder. Purge runs when a
+   clipdump command that works on the output folder runs (`compress`, `replace`, `quarantine`,
+   `purge`; never `restore`), and it reports what it removed. Right before deleting an original
+   it checks the replacement again: same size as when it was put in place, the original's mtime
+   and duration (as resume does), and the `clipdump` tag. If any check fails, the original is kept.
 9. Size-capped exports, trims, and compilations create new files. They never delete or replace
    their sources.
 10. The vault is a ledger and cache, not the source of truth. The filesystem stays
@@ -124,8 +142,14 @@ runner, so most logic is unit-tested without ffmpeg.
     generated fixtures only. Never run clipdump against paths outside this repo or temp dirs
     unless the user explicitly gives you the path in that conversation.
 12. Every file clipdump writes carries the `clipdump` container tag (`outputs.tag_args`;
-    MP4/MOV need `use_metadata_tags`). `compress` never re-encodes a tagged file or a path the
-    quarantine manifest lists as a replacement.
+    MP4/MOV need `use_metadata_tags`). `compress` never re-encodes a tagged file or a path that
+    the manifest of any quarantine folder known for its game lists as a replacement.
+13. **An output path depends only on the clip: `<out>\<game folder name>\<path inside the game
+    folder>`.** It is the same whichever source folder the clip was reached through. Two different
+    source files never map to one output: game folders with the same name get different output
+    names chosen by the user, and clips that would still collide are reported as conflicts.
+    `sources.json` records the folders and names; it is never used to decide whether a clip is
+    done.
 
 ## GUI rules
 - No business logic in `gui/`: pages collect choices, call `clipdump.core` and show results.
@@ -135,18 +159,40 @@ runner, so most logic is unit-tested without ffmpeg.
   Short read-only side lookups use `Page.lookup`. Tasks have no Qt parent (Python owns them).
 - Replace and the retention purge ask only through the core's callback, answered by
   `gui/confirm.py` via `ConfirmBridge`. Never add a way around the typed word.
-- QSettings stores only folders and choices (preset, encoder, ...), never anything that changes
-  what counts as verified.
+- Looks come from `theme.py`, `controls.py` and `table.py` only (`docs/ux/design-system.md`): no
+  colors, fonts or pixel sizes in pages. `tests/gui/test_theme.py` checks this.
+- No text may be cut: `support.cut_texts` runs over every page and dialog at the smallest window
+  size, light and dark, and `test_gui_layout.py` walks every page state at the default size. Add new
+  pages, states and dialogs. Drop-downs come from `controls.combo` only. Zeros are shown as `0`.
+- After anything that changes files, emit `session.library_changed`; every page listens to it.
+- QSettings stores only the last output folder and choices (preset, encoder, ...), never anything
+  that changes what counts as verified. The source folders live in `sources.json`, shared with the
+  CLI.
 - Core errors are shown with `dialogs.show_error` (plain message, details folded away), never
   as tracebacks.
 - Tests: `QT_QPA_PLATFORM=offscreen`; dialogs are monkeypatched by `tests/gui/conftest.py`.
   Offscreen screenshots need `QT_QPA_FONTDIR=C:\Windows\Fonts` for text to render.
 
+## How agent runs are sized (token and time budget)
+- Each version is split into runs: a design proposal (Opus, plan only), then one run per phase
+  (Sonnet), then a sabotage review run. Each run starts with /clear and continues from
+  docs/vX.Y-progress.md.
+- Core changes that affect where files go get their own run, separate from UI work.
+- A run ends at its stop point: commit, push, report, stop. Never continue into the next phase.
+- Per commit run `pytest -m "not slow"`; run the full suite at the end of each phase.
+- Sabotage runs cover only the guards added or changed in that version. A full sabotage run of
+  every guard happens only when the author asks for it.
+- No screenshot rendering or image review unless the author asks; layout is checked by the
+  layout tests and by the author on a real screen.
+- Read only the files the current phase needs.
+
 ## Workflow rules for the agent
 - Work on a git branch per feature (`git switch -c v0.2-vault`). Never commit to `main`
   directly. Commit small, logical steps with clear messages.
 - Before every commit run, and fix until clean:
-  `ruff format . ; ruff check . ; pyright ; pytest`
+  `ruff format . ; ruff check . ; pyright ; pytest -m "not slow"`
+  The full `pytest` runs at the end of each phase (and in CI). Mark a new test `slow` when it
+  encodes or decodes real video.
 - Write tests alongside code, not afterwards. Hardware tests must skip when no encoder works.
 - For anything that touches an invariant, the CLI's public behavior, or the vault schema:
   propose the design first (plan mode) and wait for approval.
@@ -159,14 +205,19 @@ runner, so most logic is unit-tested without ffmpeg.
 ```powershell
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-ruff format . ; ruff check . ; pyright ; pytest
+ruff format . ; ruff check . ; pyright ; pytest -m "not slow"
+pytest                                  # all, at the end of a phase
 clipdump scan <path>
-clipdump compress <path> --out <dir> --preset archive --dry-run
+clipdump compress [<path>...] --out <dir> --preset archive --dry-run   # no path: all sources
+clipdump sources --out <dir>
+clipdump sources add <folder> --out <dir> [--as game|collection] [--name <name>]
+clipdump sources remove <folder> --out <dir>
+clipdump migrate --out <dir> [--dry-run] [--undo]   # output folders made by 0.4 or older
 clipdump stats --out <dir>
 clipdump trim <file> --start 1:02.5 --end 1:30 --out <new file> [--precise]
 clipdump export <file> --max-size 10MB --out <new file> [--start/--end] [--codec] [--encoder]
 clipdump compile <file> <file> ... --out <new file> [--max-size 10MB]
-clipdump replace --out <dir>            # asks; type `replace`
+clipdump replace --out <dir> [--game <name>]   # asks; type `replace`
 clipdump quarantine --out <dir> [--retention-days N|off]
 clipdump purge --out <dir> [--dry-run]
 clipdump restore --out <dir> (<file>... | --all)
@@ -175,8 +226,9 @@ clipdump-gui                            # or: python -m clipdump.gui (needs .[gu
 
 ## Known limits
 - The vault keys files by path, size and mtime: a moved or renamed source is forgotten.
-- With no library-root marker (an older `--out`, or deleted `.clipdump`), a first run on a
-  subfolder records that subfolder; `--library-root` fixes it.
+- An output folder from 0.4 (a `library-root` marker, no `sources.json`) can be looked at and
+  restored from, but compress, replace and purge stop until `migrate` (or the app) updated it.
+  One from 0.1 has no marker: `migrate --root <old library root>`.
 - Two different clips with the same mtime and a duration within 0.5 s still look alike to the
   resume check.
 - Touching a source's mtime turns its existing output into a conflict. FAT32 stores local

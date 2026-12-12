@@ -56,6 +56,11 @@ def analyze_file(video: VideoFile, preset: Preset, *, ffprobe: str = "ffprobe") 
         while message.startswith(prefix):
             message = message[len(prefix) :]
         return FileAnalysis(video, error=message)
+    return judge(video, info, preset)
+
+
+def judge(video: VideoFile, info: MediaInfo, preset: Preset) -> FileAnalysis:
+    """What `preset` would do with a clip that was probed already."""
     return FileAnalysis(
         video,
         info=info,

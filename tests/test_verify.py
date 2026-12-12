@@ -171,6 +171,7 @@ def good_output(tmp_path_factory: pytest.TempPathFactory, clip_two_audio: Path) 
     return encode(clip_two_audio, final, ARCHIVE_CPU).partial
 
 
+@pytest.mark.slow
 def test_good_encode_passes_every_check(clip_two_audio: Path, good_output: Path) -> None:
     report = verify_output(probe(clip_two_audio), good_output, OPTIONS)
     assert report.passed, report.summary()
@@ -189,6 +190,7 @@ def test_wrong_duration_and_audio_fail_before_the_expensive_checks(
     assert report.ssim_scores == ()  # never got as far as SSIM
 
 
+@pytest.mark.slow
 def test_audio_mode_is_respected(clip_two_audio: Path, tmp_path: Path) -> None:
     first_only = encode(
         clip_two_audio, tmp_path / "a.mp4", dataclasses.replace(ARCHIVE_CPU, audio="first")
@@ -202,6 +204,7 @@ def test_audio_mode_is_respected(clip_two_audio: Path, tmp_path: Path) -> None:
     assert right.passed, right.summary()
 
 
+@pytest.mark.slow
 def test_ssim_below_threshold_fails(clip_two_audio: Path, good_output: Path) -> None:
     strict = VerifyOptions(ssim_threshold=1.0, segment_seconds=1.0)  # lossy output can't be perfect
     report = verify_output(probe(clip_two_audio), good_output, strict)
@@ -209,6 +212,7 @@ def test_ssim_below_threshold_fails(clip_two_audio: Path, good_output: Path) -> 
     assert len(report.ssim_scores) == 3
 
 
+@pytest.mark.slow
 def test_truncated_output_fails(clip_two_audio: Path, good_output: Path, tmp_path: Path) -> None:
     data = good_output.read_bytes()
     cut = tmp_path / "cut.mp4"
@@ -218,6 +222,7 @@ def test_truncated_output_fails(clip_two_audio: Path, good_output: Path, tmp_pat
     assert report.failures
 
 
+@pytest.mark.slow
 def test_damage_in_the_middle_fails_the_decode_check(
     clip_two_audio: Path, good_output: Path, tmp_path: Path
 ) -> None:
@@ -239,6 +244,7 @@ def test_non_video_output_fails_at_probe(clip_two_audio: Path, tmp_path: Path) -
     assert [c.name for c in report.failures] == ["probe"]
 
 
+@pytest.mark.slow
 def test_decode_video_counts_frames(good_output: Path) -> None:
     decoded = decode_video(good_output)
     assert decoded.ok, decoded.messages
@@ -252,6 +258,7 @@ def vfr_cfr_output(tmp_path_factory: pytest.TempPathFactory, clip_vfr_gaps: Path
     return encode(clip_vfr_gaps, final, ARCHIVE_CPU, cfr=Fraction(60)).partial
 
 
+@pytest.mark.slow
 def test_cfr_output_passes_with_the_converted_frame_count(
     clip_vfr_gaps: Path, vfr_cfr_output: Path
 ) -> None:
@@ -261,6 +268,7 @@ def test_cfr_output_passes_with_the_converted_frame_count(
     assert frames.detail.startswith(f"constant 60/1 fps {VFR_CFR_FRAMES} frames")
 
 
+@pytest.mark.slow
 def test_cfr_output_still_fails_against_the_source_count(
     clip_vfr_gaps: Path, vfr_cfr_output: Path
 ) -> None:
@@ -270,6 +278,7 @@ def test_cfr_output_still_fails_against_the_source_count(
     assert [c.name for c in report.failures] == ["frames"]
 
 
+@pytest.mark.slow
 def test_cfr_output_fails_against_the_wrong_rate(clip_vfr_gaps: Path, vfr_cfr_output: Path) -> None:
     report = verify_output(probe(clip_vfr_gaps), vfr_cfr_output, OPTIONS, cfr_rate=Fraction(50))
     assert [c.name for c in report.failures] == ["frames"]
@@ -289,6 +298,7 @@ def plain_scores(
     return report.ssim_scores
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("name", "kwargs"),
     [

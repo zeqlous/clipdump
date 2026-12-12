@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -23,10 +22,10 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, cast
 
+from clipdump.core.paths import VAULT_DIRNAME, path_key
 from clipdump.core.presets import Encoder, Preset, video_args
 from clipdump.core.scan import VideoFile
 
-VAULT_DIRNAME = ".clipdump"
 VAULT_FILENAME = "vault.db"
 
 # Outcome status text. Matches `batch.Status.LARGER`; kept as a plain string so the vault
@@ -55,12 +54,6 @@ class Fingerprint:
     path_key: str
     size_bytes: int
     mtime_ns: int
-
-
-def path_key(path: Path | str) -> str:
-    """Absolute, case-normalised path text. Windows paths are case-insensitive, so `normcase`
-    makes `D:\\Clips\\A.mp4` and `d:\\clips\\a.mp4` the same key (it is a no-op elsewhere)."""
-    return os.path.normcase(str(Path(path).resolve()))
 
 
 def fingerprint(video: VideoFile) -> Fingerprint:
@@ -94,6 +87,8 @@ class Outcome:
     output_bytes: int | None = None
     ssim_scores: tuple[float, ...] = ()
     elapsed: float = 0.0
+    source_path: Path | None = None  # the clip
+    game_folder: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,9 +96,9 @@ class CompressedOutput:
     """A ledger entry for a file that was compressed and committed: candidates for replace."""
 
     fingerprint: Fingerprint  # the source as it was when compressed
-    source_root: str  # the library root of that run; `relative` is measured from it
-    relative: str
-    output_path: str
+    source: Path  # the clip that was compressed
+    output_path: str  # where its copy was written; a layout move may have moved it since
+    output_bytes: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,19 +136,48 @@ class GameSnapshot:
     skipped: int
     larger: int
     failed: int
+    # Clips whose original was replaced by its compressed copy (and is held or deleted).
+    replaced_files: int = 0
+    replaced_source_bytes: int = 0  # size of those originals
+    replaced_bytes: int = 0  # size of the copies in their place (part of `source_bytes`)
+    folder: str = ""  # the game folder; empty in snapshots made by clipdump 0.4 or older
 
     @property
     def saved_bytes(self) -> int:
-        """Potential saving: what replacing the compressed originals would free."""
-        return self.compressed_source_bytes - self.output_bytes
+        """Originals minus their compressed copies, whether or not they are replaced yet."""
+        return (
+            self.compressed_source_bytes
+            - self.output_bytes
+            + self.replaced_source_bytes
+            - self.replaced_bytes
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class Snapshot:
+    """What one run saw: the games it looked at completely, which need not be all of them."""
+
     run_id: int
     taken_at: datetime
-    source_root: str
+    source_root: str  # the library root of a run by clipdump 0.4 or older, else empty
     games: tuple[GameSnapshot, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RunRecord:
+    """One compress run, for the history."""
+
+    run_id: int
+    started_at: datetime
+    preset: str
+    encoder: str
+    finished: bool  # False: it was killed, or is still running
+    interrupted: bool
+    games: tuple[tuple[str, str], ...]  # (name, game folder or "") of the clips it worked on
+    compressed: int
+    failed: int
+    saved_bytes: int
+    elapsed: float  # seconds spent encoding and checking
 
 
 # --- Schema ---------------------------------------------------------------------------------
@@ -218,7 +242,18 @@ CREATE TABLE snapshots (
 CREATE INDEX snapshots_by_run ON snapshots (run_id);
 """
 
-MIGRATIONS: tuple[str, ...] = (_V1,)
+# 0.5: output paths follow the game folder, not a library root. Clips and games are recorded by
+# their full path; rows written before have NULL there and are read through `source_root`.
+_V2 = """
+ALTER TABLE outcomes  ADD COLUMN source_path TEXT;
+ALTER TABLE outcomes  ADD COLUMN game_folder TEXT;
+ALTER TABLE snapshots ADD COLUMN game_folder TEXT;
+ALTER TABLE snapshots ADD COLUMN replaced_files INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE snapshots ADD COLUMN replaced_source_bytes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE snapshots ADD COLUMN replaced_bytes INTEGER NOT NULL DEFAULT 0;
+"""
+
+MIGRATIONS: tuple[str, ...] = (_V1, _V2)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
@@ -383,16 +418,17 @@ class Vault:
     # --- Runs and outcomes ---
 
     def start_run(
-        self, *, source_root: Path | str, out_dir: Path | str, preset: str, encoder: str, audio: str
+        self, *, out_dir: Path | str, preset: str, encoder: str, audio: str, source_root: str = ""
     ) -> int:
-        """Log the start of a real compress run and return its id."""
+        """Log the start of a real compress run and return its id. `source_root` only exists
+        for runs of clipdump 0.4 and older."""
         with self._transaction() as conn:
             cursor = conn.execute(
                 "INSERT INTO runs (started_at, source_root, out_dir, preset, encoder, audio)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     self._now(),
-                    _absolute_text(source_root),
+                    source_root,
                     _absolute_text(out_dir),
                     preset,
                     encoder,
@@ -417,14 +453,15 @@ class Vault:
             conn.execute(
                 "INSERT INTO outcomes (run_id, path_key, size_bytes, mtime_ns, game, relative,"
                 " status, preset, encoder, settings_key, output_path, output_bytes, ssim_worst,"
-                " ssim_scores, detail, elapsed, recorded_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " ssim_scores, detail, elapsed, recorded_at, source_path, game_folder)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     run_id, fp.path_key, fp.size_bytes, fp.mtime_ns, outcome.game,
                     outcome.relative, outcome.status, outcome.preset, outcome.encoder,
                     outcome.settings_key, output, outcome.output_bytes,
                     min(scores) if scores else None, json.dumps(list(scores)) if scores else None,
                     outcome.detail, outcome.elapsed, self._now(),
+                    _optional_text(outcome.source_path), _optional_text(outcome.game_folder),
                 ),
             )  # fmt: skip
 
@@ -472,87 +509,104 @@ class Vault:
         """Every "compressed" outcome that recorded an output path, newest first."""
         rows = self._conn.execute(
             "SELECT o.path_key, o.size_bytes, o.mtime_ns, o.relative, o.output_path,"
-            " r.source_root FROM outcomes o JOIN runs r ON r.id = o.run_id"
+            " o.output_bytes, o.source_path, r.source_root"
+            " FROM outcomes o JOIN runs r ON r.id = o.run_id"
             " WHERE o.status = 'compressed' AND o.output_path IS NOT NULL ORDER BY o.id DESC"
         ).fetchall()
         return [
             CompressedOutput(
                 Fingerprint(r["path_key"], r["size_bytes"], r["mtime_ns"]),
-                r["source_root"],
-                r["relative"],
+                Path(r["source_path"] or Path(r["source_root"]) / r["relative"]),
                 r["output_path"],
+                r["output_bytes"],
             )
             for r in rows
         ]
 
+    def compress_runs(self) -> list[RunRecord]:
+        """Every compress run, newest first. Replace, restore and purge are logged as runs too
+        (see quarantine.log_to_vault) and left out here."""
+        outcomes: dict[int, list[sqlite3.Row]] = {}
+        for row in self._conn.execute(
+            "SELECT run_id, game, game_folder, size_bytes, output_bytes, status, elapsed"
+            " FROM outcomes ORDER BY id"
+        ):
+            outcomes.setdefault(row["run_id"], []).append(row)
+        runs = self._conn.execute(
+            "SELECT * FROM runs WHERE preset NOT IN ('replace', 'restore', 'purge')"
+            " ORDER BY id DESC"
+        ).fetchall()
+        records: list[RunRecord] = []
+        for run in runs:
+            rows = outcomes.get(run["id"], [])
+            done = [r for r in rows if r["status"] == "compressed"]
+            records.append(
+                RunRecord(
+                    run_id=run["id"],
+                    started_at=datetime.fromisoformat(run["started_at"]),
+                    preset=run["preset"],
+                    encoder=run["encoder"],
+                    finished=run["finished_at"] is not None,
+                    interrupted=bool(run["interrupted"]),
+                    games=tuple(dict.fromkeys((r["game"], r["game_folder"] or "") for r in rows)),
+                    compressed=len(done),
+                    failed=sum(1 for r in rows if r["status"] == "failed"),
+                    saved_bytes=sum(r["size_bytes"] - (r["output_bytes"] or 0) for r in done),
+                    elapsed=sum(r["elapsed"] for r in rows),
+                )
+            )
+        return records
+
     # --- Snapshots ---
 
     def add_snapshot(
-        self, run_id: int, source_root: Path | str, games: Iterable[GameSnapshot]
+        self, run_id: int, games: Iterable[GameSnapshot], *, source_root: str = ""
     ) -> None:
-        """Store one row per game, all with the same timestamp, in one transaction."""
+        """Store one row per game, all with the same timestamp, in one transaction. Only games
+        the run saw completely: a part of a game would look like the whole of it."""
         taken_at = self._now()
-        root = _absolute_text(source_root)
         with self._transaction() as conn:
             conn.executemany(
                 "INSERT INTO snapshots (run_id, taken_at, source_root, game, files,"
                 " source_bytes, compressed_files, compressed_source_bytes, output_bytes,"
-                " skipped, larger, failed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " skipped, larger, failed, replaced_files, replaced_source_bytes,"
+                " replaced_bytes, game_folder)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
-                        run_id, taken_at, root, g.game, g.files, g.source_bytes,
+                        run_id, taken_at, source_root, g.game, g.files, g.source_bytes,
                         g.compressed_files, g.compressed_source_bytes, g.output_bytes,
-                        g.skipped, g.larger, g.failed,
+                        g.skipped, g.larger, g.failed, g.replaced_files,
+                        g.replaced_source_bytes, g.replaced_bytes, g.folder or None,
                     )
                     for g in games
                 ],
             )  # fmt: skip
 
-    def latest_source_root(self) -> str | None:
-        """The library root of the most recent snapshot, if any."""
-        row = self._conn.execute(
-            "SELECT source_root FROM snapshots ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        return None if row is None else str(row["source_root"])
-
-    def source_roots(self) -> list[str]:
-        """Every library root that has snapshots, most recent first."""
-        rows = self._conn.execute(
-            "SELECT source_root FROM snapshots GROUP BY source_root ORDER BY MAX(id) DESC"
-        ).fetchall()
-        return [str(r["source_root"]) for r in rows]
-
-    def snapshots(self, source_root: str, *, limit: int | None = None) -> list[Snapshot]:
-        """Snapshots of one library root, newest first. `limit` counts snapshots, not rows."""
-        run_sql = (
-            "SELECT run_id, taken_at FROM snapshots WHERE source_root = ?"
-            " GROUP BY run_id ORDER BY run_id DESC"
-        )
-        params: tuple[Any, ...] = (source_root,)
-        if limit is not None:
-            run_sql += " LIMIT ?"
-            params += (limit,)
-        result: list[Snapshot] = []
-        for run in self._conn.execute(run_sql, params).fetchall():
-            rows = self._conn.execute(
-                "SELECT * FROM snapshots WHERE run_id = ? AND source_root = ? ORDER BY id",
-                (run["run_id"], source_root),
-            ).fetchall()
-            result.append(
-                Snapshot(
-                    run_id=int(run["run_id"]),
-                    taken_at=datetime.fromisoformat(run["taken_at"]),
-                    source_root=source_root,
-                    games=tuple(_game_snapshot(r) for r in rows),
-                )
+    def snapshots(self) -> list[Snapshot]:
+        """Every snapshot, newest first."""
+        grouped: dict[int, list[sqlite3.Row]] = {}
+        for row in self._conn.execute("SELECT * FROM snapshots ORDER BY id"):
+            grouped.setdefault(row["run_id"], []).append(row)
+        return [
+            Snapshot(
+                run_id=run_id,
+                taken_at=datetime.fromisoformat(rows[0]["taken_at"]),
+                source_root=rows[0]["source_root"],
+                games=tuple(_game_snapshot(r) for r in rows),
             )
-        return result
+            for run_id, rows in sorted(grouped.items(), reverse=True)
+        ]
 
 
 def _absolute_text(path: Path | str) -> str:
     """Every path is stored absolute (it is read back from other working folders), but not
     case-folded, so it displays nicely."""
     return str(Path(path).resolve())
+
+
+def _optional_text(path: Path | None) -> str | None:
+    return None if path is None else _absolute_text(path)
 
 
 def _game_snapshot(row: sqlite3.Row) -> GameSnapshot:
@@ -566,4 +620,8 @@ def _game_snapshot(row: sqlite3.Row) -> GameSnapshot:
         skipped=row["skipped"],
         larger=row["larger"],
         failed=row["failed"],
+        replaced_files=row["replaced_files"],
+        replaced_source_bytes=row["replaced_source_bytes"],
+        replaced_bytes=row["replaced_bytes"],
+        folder=row["game_folder"] or "",
     )

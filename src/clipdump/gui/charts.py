@@ -1,39 +1,37 @@
-"""A small line chart of sizes over time (the Stats page's history), painted with QPainter.
+"""The charts of the Savings page, painted with QPainter so they follow the theme: sizes over
+time (`HistoryChart`) and a plain share bar (`ShareBar`).
 
-Hand-drawn rather than QtCharts so it follows the light/dark palette like the Library page's
-bars. Following the chart guidance used for the bars: one axis (every series is bytes),
-2 px lines, markers with a surface ring, a legend plus the latest value labelled at each
-line's end, recessive grid, and a hover crosshair with a tooltip. The page shows the same
-numbers in a table, so nothing is readable only from color.
+Hand-drawn rather than QtCharts. One axis (every line is bytes), 2 px lines, a recessive grid, a
+legend, the latest value at each line's end, and a hover crosshair with the exact values. The
+page shows the same numbers in a table, so nothing is readable only from color.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
-    QColor,
     QFontMetrics,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPaintEvent,
-    QPalette,
     QPen,
 )
 from PySide6.QtWidgets import QToolTip, QWidget
 
 from clipdump.core.units import format_size
+from clipdump.gui import theme
 
 
 @dataclass(frozen=True, slots=True)
 class Line:
     name: str
     values: tuple[int, ...]  # bytes, one per time
-    color: Callable[[QWidget], QColor]  # resolved at paint time, so it follows the theme
+    token: str  # a color of theme.py, looked up while painting so it follows the theme
 
 
 def nice_ceiling(value: float) -> float:
@@ -62,7 +60,7 @@ def nice_size_ceiling(size: float) -> float:
 
 class HistoryChart(QWidget):
     LEFT_PAD = 8
-    TOP = 34  # below the legend
+    TOP = 10
     BOTTOM_AXIS = 26
     GRID_LINES = 4
 
@@ -73,7 +71,7 @@ class HistoryChart(QWidget):
         self._hover: int | None = None
         self.empty_text = "No history yet."
         self.setMouseTracking(True)
-        self.setMinimumHeight(220)
+        self.setMinimumHeight(200)
 
     def set_data(self, times: Sequence[datetime], lines: Sequence[Line]) -> None:
         """`times` oldest first; each line has one value per time."""
@@ -132,7 +130,7 @@ class HistoryChart(QWidget):
     def _index_at(self, x: float) -> int | None:
         if not self._times:
             return None
-        plot = self._plot(QFontMetrics(self.font()))
+        plot = self._plot(QFontMetrics(theme.font("small")))
         if not plot.adjusted(-12, 0, 12, 0).contains(int(x), plot.center().y()):
             return None
         return min(range(len(self._times)), key=lambda i: abs(self._x(plot, i) - x))
@@ -142,26 +140,16 @@ class HistoryChart(QWidget):
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pal = self.palette()
-        text = pal.color(QPalette.ColorRole.WindowText)
-        muted = pal.color(QPalette.ColorRole.PlaceholderText)
-        surface = pal.color(QPalette.ColorRole.Window)
-        grid = QColor(muted)
-        grid.setAlpha(70)
-        metrics = QFontMetrics(self.font())
-
-        x = self.LEFT_PAD
-        for line in self._lines:
-            painter.setPen(QPen(line.color(self), 2))
-            mid = 8 + metrics.ascent() // 2
-            painter.drawLine(x, mid, x + 14, mid)
-            painter.setPen(text)
-            painter.drawText(x + 20, 8 + metrics.ascent() - 1, line.name)
-            x += 20 + metrics.horizontalAdvance(line.name) + 18
+        text, muted = theme.color("text"), theme.color("text2")
+        surface, grid = theme.color("surface"), theme.color("grid")
+        painter.setFont(theme.font("small"))
+        metrics = QFontMetrics(theme.font("small"))
 
         if not self._times:
             painter.setPen(muted)
-            painter.drawText(self.LEFT_PAD, self.TOP + metrics.ascent(), self.empty_text)
+            area = self.rect().adjusted(self.LEFT_PAD, 0, -self.LEFT_PAD, 0)
+            flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
+            painter.drawText(area, flags, self.empty_text)
             return
 
         plot = self._plot(metrics)
@@ -199,9 +187,8 @@ class HistoryChart(QWidget):
             painter.setPen(QPen(muted, 1, Qt.PenStyle.DashLine))
             painter.drawLine(QPointF(hx, plot.top()), QPointF(hx, plot.bottom()))
 
-        marker = len(self._times) <= 40
         for line in self._lines:
-            color = line.color(self)
+            color = theme.color(line.token)
             points = [
                 QPointF(self._x(plot, i), self._y(plot, v)) for i, v in enumerate(line.values)
             ]
@@ -216,7 +203,7 @@ class HistoryChart(QWidget):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawPath(path)
             for i, p in enumerate(points):
-                if marker or i == len(points) - 1 or i == self._hover:
+                if i in (len(points) - 1, self._hover):
                     painter.setPen(QPen(surface, 2))
                     painter.setBrush(color)
                     painter.drawEllipse(p, 4.5, 4.5)
@@ -254,3 +241,27 @@ class HistoryChart(QWidget):
     def leaveEvent(self, event: object) -> None:
         self._hover = None
         self.update()
+
+
+class ShareBar(QWidget):
+    """A 10 px bar whose length says how large a count is next to the others. The count itself
+    is printed beside it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.share = 0.0
+        self.setFixedHeight(10)
+        self.setMinimumWidth(60)
+
+    def set_share(self, share: float) -> None:
+        self.share = min(max(share, 0.0), 1.0)
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        if not self.share:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(theme.color("done"))
+        painter.drawRoundedRect(QRectF(0, 0, max(self.width() * self.share, 3), 10), 3, 3)

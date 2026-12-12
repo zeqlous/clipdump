@@ -8,23 +8,36 @@ import traceback
 from pathlib import Path
 from types import TracebackType
 
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices, QShowEvent
+from PySide6.QtWidgets import (
+    QDialog,
+    QFileDialog,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from clipdump.core.batch import BatchError
 from clipdump.core.hwdetect import EncoderUnavailableError
 from clipdump.core.job import JobError, JobFailed
-from clipdump.core.library import LibraryError
 from clipdump.core.lock import LockError
+from clipdump.core.migrate import MigrationError
 from clipdump.core.probe import ProbeError
 from clipdump.core.quarantine import PurgeRefused, QuarantineError, ReplaceRefused
 from clipdump.core.scan import ScanError
+from clipdump.core.sources import SourcesError
 from clipdump.core.stats import StatsError
 from clipdump.core.vault import VaultError
+from clipdump.gui.controls import Item, column, row, text
+from clipdump.gui.theme import XL, L, S
 
 # Errors the core raises on purpose, with a message written for the user.
 _EXPECTED: tuple[type[BaseException], ...] = (
     BatchError,
-    LibraryError,
+    SourcesError,
+    MigrationError,
     ScanError,
     JobError,
     QuarantineError,
@@ -34,11 +47,6 @@ _EXPECTED: tuple[type[BaseException], ...] = (
     ProbeError,
     OSError,
     ValueError,
-)
-
-_ROOT_HINT = (
-    "\n\nIn the app: choose the library folder that this output folder was first used "
-    "with, or choose a different output folder."
 )
 
 
@@ -56,10 +64,6 @@ def describe(exc: BaseException) -> tuple[str, str, str | None]:
             "vault file is safe and does not change what counts as compressed."
         )
         return "The vault could not be opened", message, None
-    if isinstance(
-        exc, BatchError | LibraryError
-    ) and "outside this output folder's library root" in str(exc):
-        return "Library and output folder don't match", _sentence(str(exc)) + _ROOT_HINT, None
     if isinstance(exc, _EXPECTED):
         return "Could not do that", _sentence(str(exc)), None
     details = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
@@ -70,9 +74,9 @@ def describe(exc: BaseException) -> tuple[str, str, str | None]:
     return "Unexpected error", message, details
 
 
-def _sentence(text: str) -> str:
-    text = text.strip()
-    return text[:1].upper() + text[1:] if text else "Unknown error."
+def _sentence(words: str) -> str:
+    words = words.strip()
+    return words[:1].upper() + words[1:] if words else "Unknown error."
 
 
 def show_error(parent: QWidget | None, exc: BaseException) -> None:
@@ -102,6 +106,22 @@ def ask_yes_no(parent: QWidget | None, title: str, question: str) -> bool:
         QMessageBox.StandardButton.No,
     )
     return answer == QMessageBox.StandardButton.Yes
+
+
+def ask_folder(parent: QWidget | None, caption: str, start: Path | None = None) -> Path | None:
+    name = QFileDialog.getExistingDirectory(parent, caption, str(start or ""))
+    return Path(name) if name else None
+
+
+def open_folder(path: Path) -> None:
+    """Show a folder (or the folder of a file) in the file manager."""
+    folder = path if path.is_dir() else path.parent
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+
+def open_file(path: Path) -> None:
+    """Open a file in the app Windows uses for it."""
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
 
 VIDEO_FILTER = "Videos (*.mp4 *.mkv *.mov *.m4v *.avi *.webm *.flv *.ts *.wmv);;All files (*)"
@@ -146,3 +166,40 @@ def install_excepthook() -> None:
             previous(kind, exc, tb)
 
     sys.excepthook = hook
+
+
+class Dialog(QDialog):
+    """The frame of every dialog: title, content, buttons at the bottom right. Esc cancels."""
+
+    def __init__(
+        self, title: str, *content: Item, buttons: tuple[QPushButton, ...], width: int = 640,
+        parent: QWidget | None = None,
+    ) -> None:  # fmt: skip
+        super().__init__(parent)
+        self.setWindowTitle("clipdump")
+        self.setModal(True)
+        self.setFixedWidth(width)
+        self.title_label = text(title, "title", wrap=True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(
+            column(
+                self.title_label, *content, S, row(None, *buttons, gap=S), gap=L, margin=XL
+            )
+        )  # fmt: skip
+
+    def fit(self) -> None:
+        """Just high enough for the content. Qt guesses the height of wrapped text too high."""
+        layout = self.layout()
+        if layout is not None:
+            layout.activate()
+            self.setFixedHeight(layout.totalHeightForWidth(self.width()))
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self.fit()
+
+
+def run(dialog: QDialog) -> None:
+    """Show a dialog that only informs."""
+    dialog.exec()

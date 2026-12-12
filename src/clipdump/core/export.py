@@ -198,8 +198,8 @@ def plan_export(
     longest = budget / smallest
     raise JobError(
         f"{format_time(duration)} does not fit in {cap_bytes / 1_000_000:g} MB even at "
-        f"{w}x{h}: the longest that fits is about {format_time(longest)}. Shorten it with "
-        "--start/--end, or raise --max-size."
+        f"{w}x{h}: the longest that fits is about {format_time(longest)}. Choose a "
+        "shorter part or a larger size."
     )
 
 

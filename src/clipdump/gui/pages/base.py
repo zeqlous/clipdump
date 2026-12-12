@@ -1,17 +1,78 @@
-"""What every page has in common: the shared session, and running one background task at a
-time with errors shown as dialogs."""
+"""What every page has in common: the same frame (title, one-line purpose, content that scrolls
+as a whole, and a bar with the page's one main action at the bottom), the shared session, and
+running one background task at a time with errors shown as dialogs."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Signal
-from PySide6.QtGui import QPalette
-from PySide6.QtWidgets import QLabel, QWidget
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtGui import QResizeEvent
+from PySide6.QtWidgets import QFrame, QScrollArea, QVBoxLayout, QWidget
 
 from clipdump.gui import dialogs
+from clipdump.gui.controls import Item, column, row, set_text, text
 from clipdump.gui.session import Session
 from clipdump.gui.tasks import Task, Work
+from clipdump.gui.theme import XL, XS, XXL, L, M, S
+
+
+class ActionBar(QFrame):
+    """The bar at the bottom of a page: what is selected on the left, the action on the right."""
+
+    def __init__(self, *actions: Item) -> None:
+        super().__init__()
+        self.setProperty("look", "bar")
+        self.summary = text("", "strong")
+        self.note = text("", "small")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(XXL, M, XXL, M)
+        content = row(column(self.summary, self.note, gap=0), None, *actions, gap=L)
+        layout.addLayout(content)
+        self.setFixedHeight(60)
+
+    def say(self, summary: str, note: str = "", *, tone: str = "text") -> None:
+        """`summary` in bold, with `note` below it. Either may be empty."""
+        set_text(self.summary, summary, tone)
+        self.summary.setVisible(bool(summary))
+        self.note.setText(note)
+        self.note.setVisible(bool(note))
+
+
+class PageScroll(QScrollArea):
+    """Scrolls a page only if its content does not fit even at its smallest. Qt's own resizing
+    gives the content its preferred height, so a page with a long table would always scroll
+    as a whole instead of inside the table."""
+
+    def __init__(self, body: QWidget, layout: QVBoxLayout) -> None:
+        super().__init__()
+        self._body, self._layout = body, layout
+        layout.addStretch(0)  # takes what is left when nothing else wants it
+        self.setWidget(body)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body.installEventFilter(self)
+
+    def _fit(self) -> None:
+        view, bar = self.maximumViewportSize(), self.verticalScrollBar().sizeHint().width()
+        width = view.width()
+        if self._needed(width) > view.height():
+            width -= bar
+        self._body.resize(width, max(self._needed(width), view.height()))
+
+    def _needed(self, width: int) -> int:
+        layout = self._layout
+        if layout.hasHeightForWidth():
+            return layout.minimumHeightForWidth(width)
+        return layout.minimumSize().height()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._body and event.type() == QEvent.Type.LayoutRequest:
+            self._fit()
+        return super().eventFilter(watched, event)
 
 
 class Page(QWidget):
@@ -29,6 +90,33 @@ class Page(QWidget):
         # its own `ended` signal is running.
         self._last_task: Task | None = None
         self._lookups: list[Task] = []
+        self._next: Callable[[], object] | None = None
+
+    def compose(
+        self,
+        title: str,
+        purpose: str,
+        *content: Item,
+        right: tuple[Item, ...] = (),
+        crumb: QWidget | None = None,
+        bar: ActionBar | None = None,
+        gap: int = XL,
+    ) -> None:
+        """Lay the page out in the one frame all pages share."""
+        self.title_label = text(title, "title")
+        self.purpose_label = text(purpose, tone="text2", wrap=True)
+        head: list[Item] = [crumb] if crumb is not None else []
+        head += [row(self.title_label, None, *right, gap=S), self.purpose_label]
+        body = QWidget()
+        body_layout = column(column(*head, gap=XS), *content, gap=gap, margin=(XXL, XL, XXL, XL))
+        body.setLayout(body_layout)
+        self.scroller = PageScroll(body, body_layout)
+        frame = QVBoxLayout(self)
+        frame.setContentsMargins(0, 0, 0, 0)
+        frame.setSpacing(0)
+        frame.addWidget(self.scroller, 1)
+        if bar is not None:
+            frame.addWidget(bar)
 
     @property
     def busy(self) -> bool:
@@ -70,6 +158,17 @@ class Page(QWidget):
             task.wait()  # `ended` is the last thing run() does; this returns at once
         self._last_task = task
         self.busy_changed.emit(False)
+        following, self._next = self._next, None
+        if following is not None:
+            following()
+
+    def when_idle(self, following: Callable[[], object]) -> None:
+        """Call `following` once no task runs: now, or when the running one has ended. A task's
+        result slot runs while the page is still busy, so this is how it starts the next one."""
+        if self.task is None:
+            following()
+        else:
+            self._next = following
 
     def lookup(
         self,
@@ -108,18 +207,8 @@ class Page(QWidget):
     def refresh(self) -> None:
         """Called when the page is shown. Default: nothing."""
 
+    def focus_search(self) -> None:
+        """Ctrl+F. Default: the page has no search field."""
 
-def heading(text: str) -> QLabel:
-    label = QLabel(text)
-    font = label.font()
-    font.setPointSizeF(font.pointSizeF() * 1.4)
-    font.setBold(True)
-    label.setFont(font)
-    return label
-
-
-def hint(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setWordWrap(True)
-    label.setForegroundRole(QPalette.ColorRole.PlaceholderText)
-    return label
+    def go_back(self) -> None:
+        """Esc. Default: there is nothing to go back from."""

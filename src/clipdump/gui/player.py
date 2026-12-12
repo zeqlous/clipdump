@@ -1,7 +1,7 @@
 """The clip preview: QtMultimedia player, a scrubbable timeline that shows the in/out range,
 frame stepping, and in/out marks (buttons, or the I and O keys).
 
-The marks are plain seconds; the Clip tools page hands them straight to the core (`trim`,
+The marks are plain seconds; the Edit clips page hands them straight to the core (`trim`,
 `export`), which checks them. Nothing here decides anything about the file.
 
 Keys while the player has focus: Space play/pause, I mark in, O mark out, Left/Right (or
@@ -13,60 +13,71 @@ from __future__ import annotations
 from fractions import Fraction
 from pathlib import Path
 
-from PySide6.QtCore import QRect, Qt, QUrl, Signal
-from PySide6.QtGui import QKeyEvent, QPainter, QPaintEvent
+from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
+from PySide6.QtGui import QKeyEvent, QMouseEvent, QPainter, QPaintEvent, QPen, QResizeEvent
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import (
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QSizePolicy,
-    QSlider,
-    QStyle,
-    QStyleOptionSlider,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QSizePolicy, QSlider, QWidget
 
 from clipdump.core.units import format_time
-from clipdump.gui.widgets import accent
+from clipdump.gui import theme
+from clipdump.gui.controls import box, button, column, row, text
 
 
 class Timeline(QSlider):
-    """A horizontal slider in milliseconds that also paints the in..out range."""
+    """A slider in milliseconds that also shows the part to keep. A click or a drag anywhere on
+    it moves the position there."""
+
+    EDGE = 8  # room for the handle at both ends
 
     def __init__(self) -> None:
         super().__init__(Qt.Orientation.Horizontal)
         self.mark_in: float | None = None
         self.mark_out: float | None = None
         self.setRange(0, 0)
+        self.setFixedHeight(28)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # keys go to the player
 
-    def _x_of(self, ms: int) -> int:
-        option = QStyleOptionSlider()
-        self.initStyleOption(option)
-        groove = self.style().subControlRect(
-            QStyle.ComplexControl.CC_Slider, option, QStyle.SubControl.SC_SliderGroove, self
-        )
-        handle = self.style().subControlRect(
-            QStyle.ComplexControl.CC_Slider, option, QStyle.SubControl.SC_SliderHandle, self
-        )
-        span = groove.width() - handle.width()
-        position = QStyle.sliderPositionFromValue(self.minimum(), self.maximum(), ms, span)
-        return groove.x() + handle.width() // 2 + position
+    def x_of(self, ms: float) -> float:
+        share = min(max(ms / self.maximum(), 0.0), 1.0) if self.maximum() else 0.0
+        return self.EDGE + share * (self.width() - 2 * self.EDGE)
+
+    def _ms_at(self, x: float) -> int:
+        share = (x - self.EDGE) / max(self.width() - 2 * self.EDGE, 1)
+        return round(min(max(share, 0.0), 1.0) * self.maximum())
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setValue(self._ms_at(event.position().x()))
+            self.setSliderDown(True)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self.isSliderDown():
+            self.setSliderPosition(self._ms_at(event.position().x()))
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self.setSliderDown(False)
 
     def paintEvent(self, event: QPaintEvent) -> None:
-        if self.maximum() > 0 and (self.mark_in is not None or self.mark_out is not None):
-            painter = QPainter(self)
-            color = accent(self)
-            color.setAlpha(170)
-            start = self._x_of(int((self.mark_in or 0) * 1000))
-            end_ms = self.maximum() if self.mark_out is None else int(self.mark_out * 1000)
-            end = self._x_of(end_ms)
-            painter.fillRect(QRect(start, 2, max(end - start, 2), self.height() - 4), color)
-            painter.end()
-        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        middle = self.height() / 2
+        left, right = self.EDGE, self.width() - self.EDGE
+        painter.setBrush(theme.color("sunken"))
+        painter.drawRoundedRect(QRectF(left, middle - 4, right - left, 8), 4, 4)
+        if not self.maximum():
+            return
+        if self.mark_in is not None or self.mark_out is not None:
+            start = self.x_of((self.mark_in or 0) * 1000)
+            end = right if self.mark_out is None else self.x_of(self.mark_out * 1000)
+            painter.setBrush(theme.color("done"))
+            painter.drawRect(QRectF(start, middle - 4, max(end - start, 2), 8))
+            for x in (start, end):
+                painter.drawRoundedRect(QRectF(x - 2, middle - 12, 4, 24), 2, 2)
+        painter.setPen(QPen(theme.color("page"), 2))  # a ring, so it stands out on the part
+        painter.setBrush(theme.color("text"))
+        painter.drawEllipse(QPointF(self.x_of(self.sliderPosition()), middle), 8, 8)
 
 
 class ClipPlayer(QWidget):
@@ -81,10 +92,8 @@ class ClipPlayer(QWidget):
         self.mark_out: float | None = None
 
         self.video = QVideoWidget()
-        self.video.setMinimumHeight(240)
+        self.video.setMinimumHeight(200)
         self.video.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.video.setStyleSheet("background-color: black;")
-        self.video.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.audio = QAudioOutput()
         self.player = QMediaPlayer()
         self.player.setAudioOutput(self.audio)
@@ -97,37 +106,32 @@ class ClipPlayer(QWidget):
         self.timeline = Timeline()
         self.timeline.sliderMoved.connect(self.player.setPosition)
         self.timeline.sliderPressed.connect(lambda: self.player.setPosition(self.timeline.value()))
-        self.time_label = QLabel("0:00.000 / 0:00.000")
-        self.play_button = QPushButton("Play")
-        self.play_button.clicked.connect(self.toggle_play)
-        back = QPushButton("< Frame")
-        back.setToolTip("One frame back (Left or ,)")
-        back.clicked.connect(lambda: self.step_frames(-1))
-        forward = QPushButton("Frame >")
-        forward.setToolTip("One frame forward (Right or .)")
-        forward.clicked.connect(lambda: self.step_frames(1))
-        mark_in = QPushButton("Mark in (I)")
-        mark_in.clicked.connect(self.set_in)
-        mark_out = QPushButton("Mark out (O)")
-        mark_out.clicked.connect(self.set_out)
-        clear = QPushButton("Clear marks")
-        clear.clicked.connect(self.clear_marks)
-        self.status = QLabel()
-        self.status.setWordWrap(True)
-        for button in (self.play_button, back, forward, mark_in, mark_out, clear):
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        controls = QHBoxLayout()
-        for button in (self.play_button, back, forward, mark_in, mark_out, clear):
-            controls.addWidget(button)
-        controls.addStretch()
-        controls.addWidget(self.time_label)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.video, 1)
-        layout.addWidget(self.timeline)
-        layout.addLayout(controls)
-        layout.addWidget(self.status)
+        self.time_label = text("0:00.000 of 0:00.000")
+        self.play_button = button("Play", self.toggle_play, tip="Space")
+        self.play_button.setMinimumWidth(80)
+        back = button("\u2039 Frame", lambda: self.step_frames(-1), tip="One frame back (Left)")
+        forward = button(
+            "Frame \u203a", lambda: self.step_frames(1), tip="One frame forward (Right)"
+        )
+        mark_in = button("Start here (I)", self.set_in)
+        mark_out = button("End here (O)", self.set_out)
+        clear = button("Clear", self.clear_marks, kind="link")
+        self.status = text("", "small", "warn", wrap=True)
+        self.status.hide()
+        self._buttons = (self.play_button, back, forward, mark_in, mark_out, clear)
+        for widget in self._buttons:
+            widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            widget.setEnabled(False)  # until a clip is open
+        self.frame = box("screen", (self.video, 1), margin=0)
+        layout = column(
+            (self.frame, 1),
+            self.timeline,
+            row(self.play_button, back, forward, None, self.time_label),
+            row(mark_in, mark_out, clear, None),
+            self.status,
+        )
+        layout.addStretch(0)  # below the buttons, once the screen has its full height
+        self.setLayout(layout)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     # --- Loading and playback ---
@@ -137,7 +141,9 @@ class ClipPlayer(QWidget):
         if fps is not None and fps > 0:
             self.fps = fps
         self.clear_marks()
-        self.status.setText("")
+        self.status.hide()
+        for widget in self._buttons:
+            widget.setEnabled(True)
         self.player.setSource(QUrl.fromLocalFile(str(path)))
         self.player.pause()  # shows the first frame
         self.setFocus()
@@ -146,6 +152,8 @@ class ClipPlayer(QWidget):
         self.player.stop()
         self.player.setSource(QUrl())
         self.path = None
+        for widget in self._buttons:
+            widget.setEnabled(False)
 
     @property
     def duration(self) -> float:
@@ -196,6 +204,11 @@ class ClipPlayer(QWidget):
 
     # --- Qt events ---
 
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        # No higher than a 16:9 picture needs, so the buttons stay close to it.
+        self.frame.setMaximumHeight(max(round(self.width() * 0.6), 200))
+        super().resizeEvent(event)
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
         big = event.modifiers() & Qt.KeyboardModifier.ShiftModifier
@@ -222,7 +235,7 @@ class ClipPlayer(QWidget):
         if not self.timeline.isSliderDown():
             self.timeline.setValue(ms)
         total = self.player.duration() / 1000
-        self.time_label.setText(f"{format_time(ms / 1000)} / {format_time(total)}")
+        self.time_label.setText(f"{format_time(ms / 1000)} of {format_time(total)}")
 
     def _state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
         playing = state == QMediaPlayer.PlaybackState.PlayingState
@@ -230,6 +243,7 @@ class ClipPlayer(QWidget):
 
     def _error(self, _error: QMediaPlayer.Error, message: str) -> None:
         self.status.setText(
-            f"The preview cannot play this clip ({message}). Trim and export still work: "
-            "type the times in the In and Out fields."
+            f"The preview cannot play this clip ({message}). Saving still works: "
+            "type the start and end on the right."
         )
+        self.status.show()

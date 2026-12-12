@@ -43,7 +43,7 @@ from clipdump.core.batch import (
     BatchResult,
     FileResult,
     Status,
-    check_paths,
+    check_scope,
     run_batch,
 )
 from clipdump.core.compile import CompileResult, compile_clips, plan_compile
@@ -52,11 +52,24 @@ from clipdump.core.encoder import Progress as EncodeProgress
 from clipdump.core.export import Codec, ExportPlan, ExportResult, detect_export_encoders, export
 from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, resolve_encoder
 from clipdump.core.job import JobError, JobFailed, JobHooks
-from clipdump.core.library import LibraryError, LibraryRoot, read_marker
 from clipdump.core.lock import LockError, output_lock
+from clipdump.core.migrate import (
+    MigrationError,
+    MovePlan,
+    MoveReport,
+    apply,
+    is_interrupted,
+    old_layout,
+    plan_edit,
+    plan_update,
+    resume,
+    rollback,
+)
+from clipdump.core.paths import QUARANTINE_DIRNAME
 from clipdump.core.presets import DEFAULT_PRESET, PRESETS, Encoder, Preset, get_preset
 from clipdump.core.probe import MediaInfo
 from clipdump.core.quarantine import (
+    Entry,
     MoveResult,
     PurgeRefused,
     PurgeReport,
@@ -66,18 +79,30 @@ from clipdump.core.quarantine import (
     confirm_and_replace,
     confirm_and_set_retention,
     is_interactive,
-    load_manifest,
+    load_entries,
     load_retention,
     log_to_vault,
     plan_replace,
     purge,
-    quarantine_root,
     restore,
     retention_preview,
     terminal_confirmation,
 )
-from clipdump.core.scan import ScanError, VideoFile
-from clipdump.core.stats import StatsError, StatsReport, build_report
+from clipdump.core.scan import ScanError, VideoFile, scan_layout
+from clipdump.core.sources import (
+    UPDATE_FIRST,
+    Coverage,
+    Detection,
+    Kind,
+    Layout,
+    Scope,
+    SourcesError,
+    check_folder,
+    detect_kind,
+    load_layout,
+    suggest_name,
+)
+from clipdump.core.stats import StatsError, StatsReport, build_report, savings_of_report
 from clipdump.core.trim import trim
 from clipdump.core.units import (
     format_bitrate,
@@ -105,6 +130,11 @@ class AudioChoice(StrEnum):
     FIRST = "first"
 
 
+class KindChoice(StrEnum):
+    GAME = "game"
+    COLLECTION = "collection"
+
+
 class MixChoice(StrEnum):
     MIX = "mix"
     FIRST = "first"
@@ -123,6 +153,12 @@ SSIM_HELP = (
     + ")."
 )
 
+OUT_HELP = "Output folder of earlier compress runs (its source folders and vault are used)."
+AS_HELP = (
+    "What a new folder is: `game` (its clips belong to one game) or `collection` (a folder of "
+    "game folders). Default: detected, and asked if not clear."
+)
+
 app = typer.Typer(
     name="clipdump",
     help="Compress, verify, and organize large libraries of gameplay clips.",
@@ -137,10 +173,7 @@ app = typer.Typer(
 
 def _file_label(video: VideoFile) -> str:
     """Path within the game folder (the game itself has its own column)."""
-    parts = video.relative.parts
-    # `.name` rather than `parts[0]`: it is always a str, so type checkers need no proof
-    # that the tuple is non-empty.
-    return "/".join(parts[1:]) if len(parts) > 1 else video.relative.name
+    return video.inside.as_posix()
 
 
 # --- Shared plumbing ------------------------------------------------------------------------
@@ -427,17 +460,16 @@ def _choose_encoder(console: Console, requested: EncoderChoice) -> Encoder:
 
 
 def _execute(
-    path: Path,
+    paths: list[Path] | None,
+    only: list[Path] | None,
     out: Path,
     options: BatchOptions,
     hooks: BatchHooks,
     vault: Vault | None,
-    library_root: Path | None,
+    kind: Kind | None,
 ) -> BatchResult:
     try:
-        # Pass the user's own option, not the resolved root: an explicit root is *recorded*,
-        # and a single-file run must not record its parent folder.
-        return run_batch(path, out, options, hooks, vault=vault, library_root=library_root)
+        return run_batch(paths, out, options, hooks, vault=vault, kind=kind, only=only)
     except (BatchError, ScanError) as exc:
         _fail(str(exc))
 
@@ -541,20 +573,76 @@ def print_summary(console: Console, result: BatchResult) -> None:
         )
 
 
+KIND_TEXT = {Kind.GAME: "game folder", Kind.COLLECTION: "collection of game folders"}
+
+
+def _ask_kind(
+    console: Console, out: Path, paths: list[Path] | None, kind: KindChoice | None
+) -> Kind | None:
+    """The kind for folders that are new to this output folder: the one given with --as, else
+    None where the detection is sure. Where it is not, it decides where copies go for good, so
+    the user is asked; a script has to say it with --as."""
+    if kind is not None:
+        return Kind(kind.value)
+    try:
+        layout = load_layout(out)
+        if layout.needs_update:
+            return None  # reported, with what to do, by the caller's own check
+        for path in paths or []:
+            folder = path.resolve()
+            if not folder.is_dir() or layout.coverage(folder) is not Coverage.NEW:
+                continue
+            found = detect_kind(check_folder(out, folder), exclude=out)
+            if not found.sure:
+                return _choose_kind(console, folder, found)
+            layout = layout.with_source(folder, found.kind)
+    except SourcesError as exc:
+        _fail(str(exc))
+    return None
+
+
+def _choose_kind(console: Console, folder: Path, found: Detection) -> Kind:
+    if not _is_interactive():
+        _fail(
+            f"{folder} could be one game or a collection of games. {found.reason} Say which "
+            f"with --as game or --as collection (it looks like a {found.kind.value})."
+        )
+    console.print(f"[bold]{escape(str(folder))}[/]\n{escape(found.reason)}")
+    console.print("  game        all clips inside belong to one game")
+    console.print("  collection  each folder inside is a game of its own")
+    while True:
+        try:
+            answer = input(f"Is it a game or a collection? [{found.kind.value}] ").strip().lower()
+        except EOFError:
+            _fail("no answer; nothing was changed")
+        if not answer:
+            return found.kind
+        for option in Kind:
+            if answer == option.value:
+                return option
+
+
 @app.command("compress")
 def compress_cmd(
-    path: Annotated[
-        Path, typer.Argument(exists=True, help="Folder of clips (or one video file) to compress.")
-    ],
     out: Annotated[
         Path,
         typer.Option(
             "--out",
             "-o",
             resolve_path=True,
-            help="Output directory (mirrors the per-game folders). Sources are never modified.",
+            help="Output directory: one folder per game. Sources are never modified.",
         ),
     ],
+    paths: Annotated[
+        list[Path] | None,
+        typer.Argument(
+            exists=True,
+            help="Folders of clips (or single video files) to compress. A new folder is added to "
+            "this output folder's source folders. Default: all source folders.",
+            show_default=False,
+        ),
+    ] = None,
+    kind: Annotated[KindChoice | None, typer.Option("--as", help=AS_HELP)] = None,
     preset: Annotated[str, typer.Option("--preset", "-p", help=PRESET_HELP)] = DEFAULT_PRESET,
     encoder: Annotated[
         EncoderChoice,
@@ -597,8 +685,7 @@ def compress_cmd(
             exists=True,
             file_okay=False,
             resolve_path=True,
-            help="Folder that output paths are measured from. Recorded under --out and "
-            "reused; default: the first folder compressed into it.",
+            help="Old option: now adds this folder as a collection (see `clipdump sources`).",
         ),
     ] = None,
 ) -> None:
@@ -607,16 +694,21 @@ def compress_cmd(
     if no_vault and vault_file is not None:
         _fail("--vault and --no-vault cannot be used together")
     preset_obj = _load_preset(preset)
+    if library_root is not None:
+        console.print("[yellow]--library-root now means: add that folder as a collection.[/]")
+        paths, kind = [library_root, *(paths or [])], kind or KindChoice.COLLECTION
+        only = paths[1:] or None
+    else:
+        only = None
+    chosen_kind = _ask_kind(console, out, paths, kind)
     try:
-        library = check_paths(path, out, library_root)  # before anything is created under --out
+        scope = check_scope(out, paths, chosen_kind)  # before anything is created under --out
     except BatchError as exc:
         _fail(str(exc))
     chosen = _choose_encoder(console, encoder)
     with contextlib.nullcontext() if dry_run else _locked(out, "compress"):
         if not dry_run:  # a dry run writes (and deletes) nothing
-            _auto_purge(
-                console, library.path, None if no_vault else vault_file or default_vault_path(out)
-            )
+            _auto_purge(console, out, None if no_vault else vault_file or default_vault_path(out))
         audio: AudioMode = "first" if keep_audio_tracks is AudioChoice.FIRST else "all"
         options = BatchOptions(
             encode=EncodeOptions(preset_obj, chosen, audio),
@@ -633,13 +725,14 @@ def compress_cmd(
         try:
             result = _run_compress(
                 console,
-                path,
+                paths,
+                only,
                 out,
                 options,
                 vault,
                 vault_path,
-                library,
-                library_root,
+                scope,
+                chosen_kind,
                 no_vault=no_vault,
             )
         finally:
@@ -654,13 +747,14 @@ def compress_cmd(
 
 def _run_compress(
     console: Console,
-    path: Path,
+    paths: list[Path] | None,
+    only: list[Path] | None,
     out: Path,
     options: BatchOptions,
     vault: Vault | None,
     vault_path: Path,
-    library: LibraryRoot,
-    library_root: Path | None,
+    scope: Scope,
+    kind: Kind | None,
     *,
     no_vault: bool,
 ) -> BatchResult:
@@ -676,16 +770,12 @@ def _run_compress(
     )
     note = "   [yellow](dry run: nothing will be written)[/]" if dry_run else ""
     console.print(f"[bold]Output:[/] {escape(str(out))}{note}")
-    if library.replaces is not None:
-        root_note = (
-            f" [yellow](was {escape(str(library.replaces))}; outputs made under the old root "
-            "stay where they are)[/]"
+    new = {source.path for source in scope.added}
+    for source in scope.layout.sources:
+        mark = " [green](added)[/]" if source.path in new else ""
+        console.print(
+            f"[bold]Source folder:[/] {escape(str(source.path))} ({KIND_TEXT[source.kind]}){mark}"
         )
-    elif library.needs_write:
-        root_note = " [dim](new)[/]"
-    else:
-        root_note = ""
-    console.print(f"[bold]Library root:[/] {escape(str(library.path))}{root_note}")
     if no_vault:
         vault_text = "off"
     elif vault is None:
@@ -702,7 +792,7 @@ def _run_compress(
                 status.update(f"Analyzing ({index}/{total}) {label}")
 
             hooks = BatchHooks(on_file=on_file)
-            result = _execute(path, out, options, hooks, vault, library_root)
+            result = _execute(paths, only, out, options, hooks, vault, kind)
         _print_plan(console, result)
     else:
         progress = _encode_progress(console)
@@ -715,7 +805,7 @@ def _run_compress(
             on_result=view.on_result,
         )
         with progress:
-            result = _execute(path, out, options, hooks, vault, library_root)
+            result = _execute(paths, only, out, options, hooks, vault, kind)
 
     print_summary(console, result)
     return result
@@ -739,15 +829,14 @@ def _local_time(moment: datetime) -> str:
 
 
 def _stats_game_table(report: StatsReport) -> Table:
-    table = Table(title="By game (latest snapshot)", header_style="bold")
+    table = Table(title="By game", header_style="bold")
     table.add_column("Game", overflow="fold")
-    table.add_column("Files", justify="right")
-    table.add_column("Library size", justify="right")
+    table.add_column("Clips", justify="right")
+    table.add_column("Size on disk", justify="right")
     table.add_column("Compressed", justify="right")
-    table.add_column("Compressed size", justify="right")
-    table.add_column("Potential saving", justify="right")
-    table.add_column("Skipped", justify="right")
-    table.add_column("Larger", justify="right")
+    table.add_column("Saved", justify="right")
+    table.add_column("Already small", justify="right")
+    table.add_column("Not smaller", justify="right")
     table.add_column("Failed", justify="right")
 
     def add(row: GameSnapshot, *, bold: bool = False) -> None:
@@ -756,9 +845,8 @@ def _stats_game_table(report: StatsReport) -> Table:
             name,
             str(row.files),
             format_size(row.source_bytes),
-            str(row.compressed_files),
-            format_size(row.output_bytes),
-            format_saving(row.saved_bytes, row.source_bytes),
+            str(row.compressed_files + row.replaced_files),
+            format_size(row.saved_bytes) if row.saved_bytes > 0 else "0",
             str(row.skipped),
             str(row.larger),
             str(row.failed),
@@ -775,19 +863,19 @@ def _stats_game_table(report: StatsReport) -> Table:
 def _stats_history_table(report: StatsReport) -> Table:
     table = Table(title="Over time (newest first)", header_style="bold")
     table.add_column("Date", no_wrap=True)
-    table.add_column("Files", justify="right")
-    table.add_column("Library size", justify="right")
+    table.add_column("Clips", justify="right")
+    table.add_column("Size on disk", justify="right")
     table.add_column("Compressed", justify="right")
-    table.add_column("Potential saving", justify="right")
-    table.add_column("Library change", justify="right")
+    table.add_column("Saved so far", justify="right")
+    table.add_column("Size change", justify="right")
     for point in report.history:
         t = point.totals
         table.add_row(
             _local_time(point.taken_at),
             str(t.files),
             format_size(t.source_bytes),
-            str(t.compressed_files),
-            format_saving(t.saved_bytes, t.source_bytes),
+            str(t.compressed_files + t.replaced_files),
+            format_size(t.saved_bytes) if t.saved_bytes > 0 else "0",
             format_change(point.library_change),
         )
     return table
@@ -814,8 +902,12 @@ def stats_cmd(
         int,
         typer.Option("--history", min=0, help="Snapshots to list over time (0 hides the table)."),
     ] = 10,
+    source: Annotated[
+        Path | None,
+        typer.Option("--source", resolve_path=True, help="Only the games inside this folder."),
+    ] = None,
 ) -> None:
-    """Storage by game and over time, from the vault. Read-only."""
+    """What compressing has saved, by game and over time, from the vault. Read-only."""
     console = Console()
     if out is not None and vault_file is None:
         path = default_vault_path(out)
@@ -829,30 +921,301 @@ def stats_cmd(
         _fail(str(exc))
     if vault is None:
         _fail(f"no vault at {path}; run `clipdump compress` first")
+    entries: list[Entry] = []
+    layout: Layout | None = None
+    if out is not None:
+        try:
+            layout = load_layout(out)
+            entries = load_entries(out)
+        except (SourcesError, QuarantineError) as exc:
+            _fail(str(exc))
     with vault:
         try:
-            report = build_report(vault, game=game, history_limit=history_rows)
+            report = build_report(
+                vault, layout, game=game, source=source, history_limit=history_rows
+            )
         except StatsError as exc:
             _fail(str(exc))
 
     console.print(f"[bold]Vault:[/] {escape(str(path))}")
     if report is None:
-        console.print("No snapshots yet. One is taken at the end of each complete `compress` run.")
+        console.print("No snapshots yet. One is taken when a `compress` run saw a whole game.")
         return
-    console.print(f"[bold]Library:[/] {escape(report.source_root)}")
-    console.print(f"[bold]Latest snapshot:[/] {_local_time(report.taken_at)}")
-    if report.other_roots:
-        console.print(
-            f"[dim]This vault also has snapshots for {len(report.other_roots)} other "
-            "folder(s); showing the most recent one.[/]"
-        )
+    console.print(f"[bold]Last compress run:[/] {_local_time(report.taken_at)}")
+    savings = savings_of_report(report, entries)
+    rows: list[tuple[str, str]] = [
+        ("Saved so far", f"{format_size(savings.saved)} (copies compared with originals)"),
+        ("Already free on your disk", f"{format_size(savings.freed)} (originals deleted)"),
+        ("Waiting for you", f"{format_size(savings.waiting)} (free once originals are deleted)"),
+        ("Average size reduction", f"{savings.reduction:.0%}"),
+        ("Clips compressed", f"{savings.compressed} of {savings.clips}"),
+        ("Time spent compressing", format_duration(report.elapsed)),
+        ("Compress runs", str(len(report.runs))),
+    ]
+    for label, value in rows if layout is not None else rows[:1] + rows[3:]:
+        console.print(f"  {label:<26} {value}")
     console.print(_stats_game_table(report))
     if history_rows:
         console.print(_stats_history_table(report))
-    console.print(
-        "[dim]Potential saving: what replacing the compressed originals would free (originals "
-        "are kept for now). Snapshots are taken at the end of each complete `compress` run.[/]"
-    )
+
+
+# --- Source folders and the one-time update -----------------------------------------------
+
+sources_app = typer.Typer(no_args_is_help=False, help="The folders your clips come from.")
+app.add_typer(sources_app, name="sources")
+
+SourcesOut = Annotated[
+    Path, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+]
+
+
+@sources_app.callback(invoke_without_command=True)
+def sources_command(
+    ctx: typer.Context,
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ] = None,
+) -> None:
+    """List the source folders of an output folder and the games they give."""
+    if ctx.invoked_subcommand is not None:
+        return
+    if out is None:
+        _fail("--out is required: the output folder whose source folders to list")
+    console = Console()
+    layout = _layout_for(out, allow_old=True)
+    if layout.needs_update:
+        console.print(f"[yellow]{escape(UPDATE_FIRST)}[/]")
+    for source in layout.sources:
+        missing = "" if source.path.is_dir() else " [yellow](not found)[/]"
+        console.print(f"{escape(str(source.path))} ({KIND_TEXT[source.kind]}){missing}")
+    table = Table(title="Games", header_style="bold")
+    table.add_column("Game", overflow="fold")
+    table.add_column("Clips", justify="right")
+    table.add_column("Folder", overflow="fold")
+    counts: dict[Path, int] = {}
+    for video in scan_layout(layout):
+        counts[video.game_folder] = counts.get(video.game_folder, 0) + 1
+    flagged: list[str] = []
+    for folder in layout.game_folders():
+        found = layout.name_of(folder)
+        name = escape(found.name)
+        if found.problem and not layout.needs_update:
+            name = f"[yellow]{name} (needs a name)[/]"
+            flagged.append(
+                f"{folder}: {found.problem}. Nothing of it is compressed until it has a name of "
+                f'its own: clipdump sources add "{folder}" --name '
+                f'"{suggest_name(layout, folder)}" --out "{out}"'
+            )
+        table.add_row(name, str(counts.get(folder, 0)), escape(str(folder)))
+    console.print(table)
+    for line in flagged:
+        console.print(f"[yellow]{escape(line)}[/]")
+
+
+@sources_app.command("add")
+def sources_add(
+    folder: Annotated[
+        Path,
+        typer.Argument(exists=True, file_okay=False, resolve_path=True, help="Folder of clips."),
+    ],
+    out: SourcesOut,
+    kind: Annotated[KindChoice | None, typer.Option("--as", help=AS_HELP)] = None,
+    name: Annotated[
+        str | None,
+        typer.Option("--name", help="Name of the game's folder in the output folder."),
+    ] = None,
+) -> None:
+    """Add a source folder, or change the kind or the name of one that is there already."""
+    console = Console()
+    try:
+        layout = load_layout(out)
+        _stop_if_old(layout, out)
+        check_folder(out, folder)
+        coverage = layout.coverage(folder)
+        new = layout
+        if coverage is Coverage.NEW or kind is not None:
+            if name is not None and kind is KindChoice.COLLECTION:
+                _fail("--name is for one game; a collection's games are named after their folders")
+            chosen = Kind(kind.value) if kind else (Kind.GAME if name is not None else None)
+            if chosen is None:
+                found = detect_kind(folder, exclude=out)
+                chosen = found.kind if found.sure else _choose_kind(console, folder, found)
+            new = layout.with_source(folder, chosen)
+        elif name is None:
+            console.print("Nothing to do: the clips of that folder are included already.")
+            return
+        if name is not None:
+            target = new.game_folder(folder)
+            if target != folder:
+                _fail(f"{folder} is part of the game {target}; add --as game to split it off")
+            new = new.with_name(folder, name)
+    except SourcesError as exc:
+        _fail(str(exc))
+    _apply_edit(console, new)
+    if coverage is Coverage.NEW or kind is not None:
+        listed = next(s for s in new.sources if s.path == folder)
+        console.print(f"Added {escape(str(folder))} ({KIND_TEXT[listed.kind]}).")
+    for game in new.game_folders():
+        found_name = new.name_of(game)
+        if new.owner(game) == folder or game == folder:
+            if found_name.problem:
+                console.print(
+                    f"[yellow]{escape(str(game))}: {escape(found_name.problem)}. Give it a name "
+                    "of its own with `clipdump sources add <folder> --name <name>`.[/]"
+                )
+            elif name is not None and game == folder:
+                console.print(f"Its game is called {escape(found_name.name)}.")
+
+
+@sources_app.command("remove")
+def sources_remove(
+    folder: Annotated[Path, typer.Argument(resolve_path=True, help="A listed source folder.")],
+    out: SourcesOut,
+) -> None:
+    """Take a folder off the list. No clip and no compressed copy is deleted."""
+    console = Console()
+    try:
+        layout = load_layout(out)
+        _stop_if_old(layout, out)
+        if layout.coverage(folder) is not Coverage.LISTED:
+            _fail(f"{folder} is not one of the source folders")
+        new = layout.without_source(folder)
+    except SourcesError as exc:
+        _fail(str(exc))
+    _apply_edit(console, new)
+    console.print(f"Removed {escape(str(folder))} from the list. No file was deleted.")
+
+
+def _stop_if_old(layout: Layout, out: Path) -> None:
+    if layout.needs_update:
+        _fail(
+            "this output folder has to be updated first; run "
+            f"`clipdump migrate --out {out}`. Nothing was changed."
+        )
+
+
+def _print_moves(console: Console, plan: MovePlan, limit: int = 20) -> None:
+    for move in plan.moves[:limit]:
+        console.print(f"  {escape(str(move.old))} [dim]->[/] {escape(str(move.new))}")
+    if len(plan.moves) > limit:
+        console.print(f"  ... and {len(plan.moves) - limit} more")
+    for left in plan.left:
+        console.print(f"  [yellow]stays:[/] {escape(str(left.path))} ({escape(left.reason)})")
+
+
+def _confirm_moves(console: Console, question: str) -> None:
+    """Moves are renames inside the output folder and can be undone, so a plain yes is enough.
+    (Replace and purge ask for a typed word: invariant 7.)"""
+    if not _is_interactive():
+        _fail("this moves compressed copies and needs a yes in a terminal. Nothing was changed.")
+    try:
+        answer = input(f"{question} [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        console.print("Nothing was changed.")
+        raise typer.Exit(1)
+
+
+def _apply_edit(console: Console, new: Layout) -> None:
+    """Record changed source folders; copies whose place changes move along, after a yes."""
+    try:
+        plan = plan_edit(new)
+        if plan.moves:
+            console.print(f"{len(plan.moves)} compressed copies get another place:")
+            _print_moves(console, plan)
+            _confirm_moves(console, "Move them?")
+        _report_moves(console, apply(plan))
+    except (MigrationError, LockError, SourcesError) as exc:
+        _fail(str(exc))
+
+
+def _report_moves(console: Console, report: MoveReport) -> None:
+    if report.moved:
+        console.print(f"Moved {report.moved} compressed copies inside the output folder.")
+    for left in report.problems:
+        console.print(
+            f"[bold yellow]not moved:[/] {escape(str(left.path))} ({escape(left.reason)})"
+        )
+
+
+@app.command("migrate")
+def migrate_command(
+    out: SourcesOut,
+    kind: Annotated[
+        KindChoice | None,
+        typer.Option("--as", help="What the old library root is. Default: detected and asked."),
+    ] = None,
+    name: Annotated[
+        str | None, typer.Option("--name", help="Name of the game, if it is one game.")
+    ] = None,
+    root: Annotated[
+        Path | None,
+        typer.Option(
+            "--root",
+            exists=True,
+            file_okay=False,
+            resolve_path=True,
+            help="The old library root, if the output folder does not record it (clipdump 0.1).",
+        ),
+    ] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Only show what would move.")] = False,
+    undo: Annotated[
+        bool, typer.Option("--undo", help="Undo an interrupted update instead of finishing it.")
+    ] = False,
+) -> None:
+    """Update an output folder made by clipdump 0.4 or older. Asks first.
+
+    Compressed copies move into one folder per game, inside the output folder only. Originals are
+    not touched and nothing is compressed again.
+    """
+    console = Console()
+    try:
+        if is_interrupted(out):
+            _finish_update(console, out, undo=undo, dry_run=dry_run)
+            return
+        if undo:
+            _fail("there is no interrupted update to undo")
+        old = old_layout(out, root)
+        if old is None:
+            console.print("This output folder is up to date. Nothing to do.")
+            return
+        console.print(f"[bold]Old library root:[/] {escape(str(old.root))}")
+        if not old.connected:
+            console.print("[yellow]It is not there now; its kind is guessed from the copies.[/]")
+        if kind is not None:
+            chosen = Kind(kind.value)
+        elif old.found.sure or dry_run:
+            chosen = old.found.kind
+        else:
+            chosen = _choose_kind(console, old.root, old.found)
+        console.print(f"[bold]Kind:[/] {KIND_TEXT[chosen]}")
+        plan = plan_update(out, chosen, root=root, name=name)
+        console.print(
+            f"{len(plan.moves)} compressed copies ({format_size(plan.bytes)}) move inside "
+            f"{escape(str(out))}:"
+        )
+        _print_moves(console, plan)
+        if dry_run:
+            console.print("Dry run: nothing was changed.")
+            return
+        _confirm_moves(console, "Update this output folder?")
+        report = apply(plan)
+    except (MigrationError, LockError, SourcesError) as exc:
+        _fail(str(exc))
+    _report_moves(console, report)
+    console.print("[green]The output folder is up to date.[/]")
+
+
+def _finish_update(console: Console, out: Path, *, undo: bool, dry_run: bool) -> None:
+    action = "undo" if undo else "finish"
+    console.print(f"An update of this output folder was interrupted. This will {action} it.")
+    if dry_run:
+        console.print("Dry run: nothing was changed.")
+        return
+    _confirm_moves(console, f"{action.capitalize()} it?")
+    _report_moves(console, rollback(out) if undo else resume(out))
+    console.print("[green]Undone.[/]" if undo else "[green]The output folder is up to date.[/]")
 
 
 # --- Single-file commands (trim, export, compile) -------------------------------------------
@@ -1196,31 +1559,36 @@ def compile_cmd(
 
 # --- replace, quarantine, purge, restore ----------------------------------------------------
 
-OUT_HELP = "Output folder of earlier compress runs (its library root and vault are used)."
-
 
 def _is_interactive() -> bool:
     """Whether a person is at the keyboard (a separate function so tests can stand in)."""
     return is_interactive()
 
 
-def _library_root_for(out: Path) -> Path:
+def _layout_for(out: Path, *, allow_old: bool = False) -> Layout:
+    """The recorded source folders. Exits if there are none, or if the folder needs the update
+    (looking and restoring still work without it)."""
     try:
-        root = read_marker(out)
-    except LibraryError as exc:
+        layout = load_layout(out)
+    except SourcesError as exc:
         _fail(str(exc))
-    if root is None:
-        _fail(f"no library root is recorded under {out}; run `clipdump compress` into it first")
-    return root.resolve()
+    if layout.interrupted or (layout.needs_update and not allow_old):
+        _fail(
+            "this output folder has to be updated first; run "
+            f"`clipdump migrate --out {out}`. Nothing was changed."
+        )
+    if not layout.sources and not layout.games and not layout.old_homes:
+        _fail(f"no source folders are recorded under {out}; run `clipdump compress` into it first")
+    return layout
 
 
-def _log(vault_path: Path | None, root: Path, action: str, results: list[MoveResult]) -> None:
+def _log(vault_path: Path | None, out: Path, action: str, results: list[MoveResult]) -> None:
     """Log to the vault if there is one. Never creates a vault; never fails the command."""
     if vault_path is None or not vault_path.is_file() or not results:
         return
     try:
         with Vault.open(vault_path) as vault:
-            warning = log_to_vault(vault, root, action, results)
+            warning = log_to_vault(vault, out, action, results)
     except VaultError as exc:
         warning = str(exc)
     if warning:
@@ -1236,11 +1604,11 @@ def _print_purge(console: Console, report: PurgeReport) -> None:
             console.print(f"[yellow]kept[/]    {escape(str(r.path))}: {escape(r.detail)}")
 
 
-def _auto_purge(console: Console, root: Path, vault_path: Path | None) -> None:
-    """Runs when a command touches a library root: deletes quarantined originals past the
+def _auto_purge(console: Console, out: Path, vault_path: Path | None) -> None:
+    """Runs when a command works on an output folder: deletes quarantined originals past the
     user's retention period, and says so. With no retention period set, does nothing."""
     try:
-        report = purge(root)
+        report = purge(out)
     except QuarantineError as exc:
         _fail(str(exc))
     if not report.results:
@@ -1250,7 +1618,7 @@ def _auto_purge(console: Console, root: Path, vault_path: Path | None) -> None:
         "set with `clipdump quarantine --retention-days`):"
     )
     _print_purge(console, report)
-    _log(vault_path, root, "purge", [r for r in report.results if r.ok])
+    _log(vault_path, out, "purge", [r for r in report.results if r.ok])
 
 
 def _retention_text(days: int | None) -> str:
@@ -1273,23 +1641,37 @@ def replace_cmd(
             help="Vault file. Default: <out>/.clipdump/vault.db.",
         ),
     ] = None,
+    game: Annotated[
+        list[str] | None,
+        typer.Option("--game", "-g", help="Only this game (can be repeated).", show_default=False),
+    ] = None,
 ) -> None:
     """Replace originals with their verified compressed outputs. Asks every time.
 
-    Each original moves into <library root>/.clipdump-quarantine (same drive, same folders);
-    nothing is deleted. `clipdump restore` undoes it.
+    Each original moves into the .clipdump-quarantine folder of its game (same drive, same
+    folders inside); nothing is deleted. `clipdump restore` undoes it.
     """
     console = Console()
-    root = _library_root_for(out)
+    layout = _layout_for(out)
+    only = None if not game else _game_folders(layout, game)
     vault_path = vault_file or default_vault_path(out)
     if not vault_path.is_file():
         _fail(f"no vault at {vault_path}: nothing is recorded as compressed")
     with _locked(out, "replace"):
-        _replace(console, out, root, vault_path)
+        _replace(console, out, vault_path, only)
 
 
-def _replace(console: Console, out: Path, root: Path, vault_path: Path) -> None:
-    _auto_purge(console, root, vault_path)
+def _game_folders(layout: Layout, names: list[str]) -> list[Path]:
+    folders = {layout.name_of(f).name.casefold(): f for f in layout.game_folders()}
+    for name in names:
+        if name.casefold() not in folders:
+            known = ", ".join(layout.name_of(f).name for f in folders.values())
+            _fail(f"no game named {name!r} (games: {known})")
+    return [folders[name.casefold()] for name in names]
+
+
+def _replace(console: Console, out: Path, vault_path: Path, only: list[Path] | None) -> None:
+    _auto_purge(console, out, vault_path)
     try:
         with Vault.open(vault_path) as vault:
             records = vault.compressed_outputs()
@@ -1297,7 +1679,7 @@ def _replace(console: Console, out: Path, root: Path, vault_path: Path) -> None:
         _fail(str(exc))
     try:
         with console.status("Checking outputs against their originals..."):
-            plan = plan_replace(root, records)
+            plan = plan_replace(out, records, only=only)
     except QuarantineError as exc:
         _fail(str(exc))
 
@@ -1306,9 +1688,10 @@ def _replace(console: Console, out: Path, root: Path, vault_path: Path) -> None:
     if not plan.candidates:
         console.print("Nothing to replace.")
         return
-    console.print(f"[bold]Library root:[/] {escape(str(root))}")
-    console.print(f"[bold]Quarantine:[/] {escape(str(quarantine_root(root)))}")
-    console.print(f"[bold]Retention:[/] {_retention_text(load_retention(root))}")
+    games = list(dict.fromkeys(c.game for c in plan.candidates))
+    console.print(f"[bold]Games:[/] {escape(', '.join(games))}")
+    console.print(f"[bold]Quarantine:[/] the {QUARANTINE_DIRNAME} folder inside each game folder")
+    console.print(f"[bold]Retention:[/] {_retention_text(load_retention(out))}")
     console.print(
         f"[bold]{len(plan.candidates)} original(s)[/], {format_size(plan.source_bytes)}, can be "
         f"replaced by verified outputs totalling {format_size(plan.output_bytes)}."
@@ -1333,7 +1716,7 @@ def _replace(console: Console, out: Path, root: Path, vault_path: Path) -> None:
         raise typer.Exit(1) from None
     except QuarantineError as exc:
         _fail(str(exc))
-    _log(vault_path, root, "replace", results)
+    _log(vault_path, out, "replace", results)
     done = sum(1 for r in results if r.ok)
     console.print(
         f"\n{done} of {len(results)} replaced. Undo with `clipdump restore --out {out} --all`."
@@ -1342,7 +1725,7 @@ def _replace(console: Console, out: Path, root: Path, vault_path: Path) -> None:
         raise typer.Exit(1)
 
 
-def _set_retention(console: Console, root: Path, days: int | None, vault_path: Path) -> None:
+def _set_retention(console: Console, out: Path, days: int | None, vault_path: Path) -> None:
     """Change the retention period. Never the silent auto-purge here: a new period can make
     files due at once, and deleting those needs its own confirmation (the typed `purge`)."""
     if not _is_interactive():
@@ -1350,27 +1733,27 @@ def _set_retention(console: Console, root: Path, days: int | None, vault_path: P
         # (through the next command's automatic purge) that nobody confirmed (invariant 7).
         console.print(
             "[yellow]Changing the retention period needs an interactive terminal to confirm; "
-            f"nothing was changed.[/] It stays {_retention_text(load_retention(root))}."
+            f"nothing was changed.[/] It stays {_retention_text(load_retention(out))}."
         )
         raise typer.Exit(1)
-    preview = retention_preview(root, days)
+    preview = retention_preview(out, days)
     if preview.results:
         console.print("[bold]With this period, these quarantined originals are due now:[/]")
         _print_purge(console, preview)
     try:
         report = confirm_and_set_retention(
-            root, days, preview, confirm=terminal_confirmation(input, interactive=True)
+            out, days, preview, confirm=terminal_confirmation(input, interactive=True)
         )
     except PurgeRefused as exc:
         console.print(
             f"[yellow]Retention not changed, {escape(str(exc))}.[/] It stays "
-            f"{_retention_text(load_retention(root))}."
+            f"{_retention_text(load_retention(out))}."
         )
         return
     console.print(f"[bold]Retention set:[/] {_retention_text(days)}")
     if report.results:
         _print_purge(console, report)
-        _log(vault_path, root, "purge", [r for r in report.results if r.ok])
+        _log(vault_path, out, "purge", [r for r in report.results if r.ok])
 
 
 def _parse_retention(text: str) -> int | None:
@@ -1402,22 +1785,23 @@ def quarantine_cmd(
 ) -> None:
     """Show the quarantine of replaced originals, or set how long it keeps them."""
     console = Console()
-    root = _library_root_for(out)
+    layout = _layout_for(out, allow_old=retention_days is None)
     vault_path = default_vault_path(out)
     try:
         with _locked(out, "quarantine"):
             if retention_days is not None:
-                _set_retention(console, root, _parse_retention(retention_days), vault_path)
+                _set_retention(console, out, _parse_retention(retention_days), vault_path)
             else:
-                _auto_purge(console, root, vault_path)
-        entries = load_manifest(root)
-        days = load_retention(root)
+                _auto_purge(console, out, vault_path)
+        entries = load_entries(out)
+        days = load_retention(out)
     except QuarantineError as exc:
         _fail(str(exc))
     except OSError as exc:
         _fail(f"could not write the quarantine settings: {exc}")
     held = [e for e in entries if e.state == State.REPLACED]
-    console.print(f"[bold]Quarantine:[/] {escape(str(quarantine_root(root)))}")
+    for home in layout.quarantine_homes():
+        console.print(f"[bold]Quarantine:[/] {escape(str(home / QUARANTINE_DIRNAME))}")
     console.print(f"[bold]Retention:[/] {_retention_text(days)}")
     console.print(
         f"{len(held)} original(s) held, {format_size(sum(e.original_bytes for e in held))}; "
@@ -1453,14 +1837,14 @@ def purge_cmd(
 ) -> None:
     """Delete quarantined originals older than the retention period (if one is set)."""
     console = Console()
-    root = _library_root_for(out)
+    _layout_for(out)
     with contextlib.nullcontext() if dry_run else _locked(out, "purge"):
-        _purge(console, out, root, dry_run=dry_run)
+        _purge(console, out, dry_run=dry_run)
 
 
-def _purge(console: Console, out: Path, root: Path, *, dry_run: bool) -> None:
+def _purge(console: Console, out: Path, *, dry_run: bool) -> None:
     try:
-        report = purge(root, dry_run=dry_run)
+        report = purge(out, dry_run=dry_run)
     except QuarantineError as exc:
         _fail(str(exc))
     if report.retention_days is None:
@@ -1474,7 +1858,7 @@ def _purge(console: Console, out: Path, root: Path, *, dry_run: bool) -> None:
         return
     _print_purge(console, report)
     if not dry_run:
-        _log(default_vault_path(out), root, "purge", [r for r in report.results if r.ok])
+        _log(default_vault_path(out), out, "purge", [r for r in report.results if r.ok])
     if any(not r.ok for r in report.results):
         raise typer.Exit(1)
 
@@ -1497,15 +1881,15 @@ def restore_cmd(
     """Put quarantined originals back; each replacement moves back into the output folder."""
     console = Console()
     if out is None:
-        _fail("--out is required: the output folder whose library you replaced files in")
+        _fail("--out is required: the output folder that the compressed copies came from")
     if bool(files) == restore_all:
         _fail("give the files to restore, or --all (not both)")
-    root = _library_root_for(out)
+    _layout_for(out, allow_old=True)
     # No automatic purge here, unlike the other commands: it could delete for good the very
     # originals the user is asking to get back.
     with _locked(out, "restore"):
         try:
-            results = restore(root, None if restore_all else files)
+            results = restore(out, None if restore_all else files)
         except QuarantineError as exc:
             _fail(str(exc))
         for r in results:
@@ -1513,6 +1897,6 @@ def restore_cmd(
             console.print(f"{tag} {escape(str(r.path))}: {escape(r.detail)}")
         if not results:
             console.print("Nothing to restore.")
-        _log(default_vault_path(out), root, "restore", [r for r in results if r.entry is not None])
+        _log(default_vault_path(out), out, "restore", [r for r in results if r.entry is not None])
     if any(not r.ok for r in results):
         raise typer.Exit(1)

@@ -10,13 +10,26 @@ from pathlib import Path
 import pytest
 
 from clipdump.core import hwdetect
+from clipdump.core import overview as overview_module
 from clipdump.core.analyze import FileAnalysis
 from clipdump.core.batch import BatchError, BatchOptions, FileResult, Status, run_batch
 from clipdump.core.cancel import Cancelled, CancelToken
 from clipdump.core.encoder import EncodeOptions
-from clipdump.core.overview import FileState, FileStatus, build_overview, decide, summarize
+from clipdump.core.overview import (
+    FileState,
+    FileStatus,
+    Work,
+    build_overview,
+    decide,
+    for_preset,
+    summarize,
+    work_in,
+)
 from clipdump.core.presets import Encoder, get_preset
+from clipdump.core.probe import MediaInfo, VideoStream
+from clipdump.core.quarantine import Entry, State
 from clipdump.core.scan import VideoFile, output_path
+from clipdump.core.sources import Layout, resolve_scope, save_layout
 from clipdump.core.vault import Fingerprint, LastOutcome, Vault, default_vault_path, path_key
 from clipdump.core.verify import VerifyOptions
 
@@ -29,7 +42,15 @@ WHEN = datetime(2026, 12, 1, tzinfo=UTC)
 
 
 def video(name: str = "Game/a.mp4", size: int = 1000) -> VideoFile:
-    return VideoFile(Path("/lib") / name, Path("/lib"), size, 5)
+    return VideoFile(Path("/lib") / name, Path("/lib") / name.split("/")[0], size, 5)
+
+
+def layout_of(library: Path, out: Path) -> Layout:
+    """What the app has once the folder was added (nothing written yet)."""
+    return resolve_scope(out, library).layout
+
+
+HELD = Entry("1", "o", "q", "r", "c", 5000, 1000, 5, "2026-12-01T00:00:00+00:00", State.REPLACED)
 
 
 def analysis(**kwargs: object) -> FileAnalysis:
@@ -44,48 +65,54 @@ def last(status: str, *, size: int = 1000, mtime: int = 5) -> LastOutcome:
 def test_a_relative_output_folder_is_made_absolute(
     library: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    save_layout(layout_of(library, tmp_path / "out"))
     monkeypatch.chdir(tmp_path)
-    assert build_overview(library, "out", BALANCED).out_dir == (tmp_path / "out").resolve()
+    overview = build_overview("out", BALANCED)
+    assert overview.out_dir == (tmp_path / "out").resolve()
+    assert len(overview.files) == 4
 
 
 # --- decide (pure) ------------------------------------------------------------------------------
 
 
 def test_replaced_wins_over_everything() -> None:
-    status = decide(analysis(error="bad"), replaced=True, existing=None, last=last("failed"))
+    status = decide(analysis(error="bad"), replaced=HELD, existing=None, last=last("failed"))
     assert status.state is FileState.REPLACED
+    assert (status.saved_bytes, status.original_deleted) == (4000, False)
+    purged = dataclasses.replace(HELD, state=State.PURGED)
+    assert decide(analysis(), replaced=purged, existing=None, last=None).original_deleted
 
 
 def test_the_filesystem_decides_compressed_not_the_vault() -> None:
     done = FileResult(video(), Status.RESUMED, output=Path("/out/a.mp4"), output_bytes=400)
-    status = decide(analysis(), replaced=False, existing=done, last=last("failed"))
+    status = decide(analysis(), replaced=None, existing=done, last=last("failed"))
     assert (status.state, status.output_bytes) == (FileState.COMPRESSED, 400)
     # The vault saying "compressed" without an output on disk counts for nothing.
-    status = decide(analysis(), replaced=False, existing=None, last=last("compressed"))
+    status = decide(analysis(), replaced=None, existing=None, last=last("compressed"))
     assert status.state is FileState.TO_DO
 
 
 def test_conflicts_and_unreadable_sources() -> None:
     clash = FileResult(video(), Status.CONFLICT, "another file is there")
-    assert decide(analysis(), replaced=False, existing=clash, last=None).state is (
+    assert decide(analysis(), replaced=None, existing=clash, last=None).state is (
         FileState.CONFLICT
     )
-    unreadable = decide(analysis(error="bad"), replaced=False, existing=None, last=None)
+    unreadable = decide(analysis(error="bad"), replaced=None, existing=None, last=None)
     assert (unreadable.state, unreadable.detail) == (FileState.UNREADABLE, "bad")
 
 
 def test_skip_then_vault_history() -> None:
-    skipped = decide(analysis(skip="already HEVC"), replaced=False, existing=None, last=None)
+    skipped = decide(analysis(skip="already HEVC"), replaced=None, existing=None, last=None)
     assert skipped.state is FileState.SKIPPED
-    larger = decide(analysis(), replaced=False, existing=None, last=last("larger"))
+    larger = decide(analysis(), replaced=None, existing=None, last=last("larger"))
     assert larger.state is FileState.LARGER and "archive/qsv" in larger.detail
-    failed = decide(analysis(), replaced=False, existing=None, last=last("failed"))
+    failed = decide(analysis(), replaced=None, existing=None, last=last("failed"))
     assert failed.state is FileState.FAILED and "ffmpeg broke" in failed.detail
 
 
 def test_history_of_another_file_version_is_ignored() -> None:
     edited = last("larger", mtime=99)  # the file changed since that attempt
-    assert decide(analysis(), replaced=False, existing=None, last=edited).state is FileState.TO_DO
+    assert decide(analysis(), replaced=None, existing=None, last=edited).state is FileState.TO_DO
 
 
 def test_summarize_counts_states_and_sizes_per_game() -> None:
@@ -118,19 +145,22 @@ def tree(folder: Path) -> dict[str, int]:
     return {p.relative_to(folder).as_posix(): p.stat().st_mtime_ns for p in folder.rglob("*")}
 
 
+@pytest.mark.slow
 def test_overview_of_a_partly_compressed_library(library: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
     with Vault.open(default_vault_path(out)) as vault:
         run_batch(library, out, OPTIONS, vault=vault, only=[library / "Game One" / "clip a.mp4"])
     # Something else sits where another file's output would go.
-    clash = output_path(VideoFile(library / "Game One" / "clip b.mp4", library, 0, 0), out)
+    clash = output_path(
+        VideoFile(library / "Game One" / "clip b.mp4", library / "Game One", 0, 0), out
+    )
     clash.write_bytes(b"not this clip's output")
     before_lib, before_out = tree(library), tree(out)
 
     vault = Vault.open_readonly(default_vault_path(out))
     assert vault is not None
     with vault:
-        overview = build_overview(library, out, BALANCED, vault=vault)
+        overview = build_overview(out, BALANCED, vault=vault)
 
     states = {f.video.relative.as_posix(): f.state for f in overview.files}
     assert states == {
@@ -141,31 +171,39 @@ def test_overview_of_a_partly_compressed_library(library: Path, tmp_path: Path) 
     }
     game_one = next(g for g in overview.games if g.game == "Game One")
     assert (game_one.files, game_one.compressed, game_one.failed) == (2, 1, 1)
-    first = overview.files_of("Game One")[0]
+    first = overview.files_of(library.resolve() / "Game One")[0]
     assert first.codec == "h264" and first.bitrate is not None and first.output is not None
-    assert overview.library_root == library.resolve()
+    assert [s.path for s in overview.layout.sources] == [library.resolve()]
+    assert game_one.saved_bytes == first.video.size_bytes - (first.output_bytes or 0) > 0
     assert overview.vault_warning is None
     assert (tree(library), tree(out)) == (before_lib, before_out)  # wrote nothing
 
 
 def test_overview_without_a_vault_or_output_folder(library: Path, tmp_path: Path) -> None:
     out = tmp_path / "never-created"
-    overview = build_overview(library, out, BALANCED)
+    overview = build_overview(out, BALANCED, layout=layout_of(library, out))
     assert {f.state for f in overview.files} == {FileState.TO_DO, FileState.SKIPPED}
-    assert not out.exists()  # not even the library-root marker
+    assert not out.exists()  # not even the list of folders
     assert sum(g.estimated_saving for g in overview.games) > 0
 
 
-def test_overview_rejects_bad_paths(library: Path) -> None:
-    with pytest.raises(BatchError, match="different"):
-        build_overview(library, library, BALANCED)
+def test_overview_reports_a_damaged_list_of_folders(library: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    save_layout(layout_of(library, out))
+    (out / ".clipdump" / "sources.json").write_text("{", encoding="utf-8")
+    with pytest.raises(BatchError, match="damaged"):
+        build_overview(out, BALANCED)
 
 
 def test_overview_can_be_cancelled(library: Path, tmp_path: Path) -> None:
     token = CancelToken()
     with pytest.raises(Cancelled):
         build_overview(
-            library, tmp_path / "out", BALANCED, on_file=lambda *_: token.cancel(), cancel=token
+            tmp_path / "out",
+            BALANCED,
+            layout=layout_of(library, tmp_path / "out"),
+            on_file=lambda *_: token.cancel(),
+            cancel=token,
         )
 
 
@@ -178,7 +216,7 @@ def test_latest_outcomes_keeps_the_newest_compress_result_per_file(tmp_path: Pat
         return Outcome(fp, "Game", "Game/a.mp4", status, "archive", "cpu", "k", detail=status)
 
     with Vault.open(tmp_path / "v.db") as vault:
-        run = vault.start_run(source_root="c:/lib", out_dir="c:/out", preset="archive",
+        run = vault.start_run(out_dir="c:/out", preset="archive",
                               encoder="cpu", audio="all")  # fmt: skip
         vault.record_outcome(run, outcome("failed"))
         vault.record_outcome(run, outcome("larger"))
@@ -195,11 +233,86 @@ def test_missing_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     assert hwdetect.missing_tools() == []
 
 
+@pytest.mark.slow
 def test_stale_output_mtime_is_a_conflict(library: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
     run_batch(library, out, OPTIONS, only=[library / "Game One" / "clip a.mp4"])
-    target = output_path(VideoFile(library / "Game One" / "clip a.mp4", library, 0, 0), out)
+    folder = library / "Game One"
+    target = output_path(VideoFile(folder / "clip a.mp4", folder, 0, 0), out)
     os.utime(target, (1_800_000_000, 1_800_000_000))
-    overview = build_overview(library, out, BALANCED)
+    overview = build_overview(out, BALANCED)
     states = {f.video.path.name: f.state for f in overview.files}
     assert states["clip a.mp4"] is FileState.CONFLICT
+
+
+def test_another_preset_is_judged_without_reading_the_clips_again(
+    library: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, layout = tmp_path / "out", layout_of(library, tmp_path / "out")
+    by_preset = {
+        name: build_overview(out, get_preset(name), layout=layout)
+        for name in ("archive", "balanced", "quality")
+    }
+    monkeypatch.setattr("clipdump.core.analyze.probe", None)  # a probe would crash
+    for name, expected in by_preset.items():
+        got = by_preset["balanced"].for_preset(get_preset(name))
+        assert (got.files, got.games) == (expected.files, expected.games), name
+    savings = [sum(g.estimated_saving for g in o.games) for o in by_preset.values()]
+    assert savings == sorted(savings, reverse=True) and savings[0] > savings[-1] > 0
+
+
+def test_the_skip_rule_follows_the_preset() -> None:
+    skipped = FileStatus(analysis(info=info(bitrate=9_000_000)), FileState.SKIPPED, "already hevc")
+    limits = {name: get_preset(name).skip_bitrate for name in ("archive", "quality")}
+    assert limits["archive"] < 9_000_000 < limits["quality"]
+    (archive,) = for_preset([skipped], get_preset("archive"))
+    (quality,) = for_preset([archive], get_preset("quality"))
+    assert (archive.state, archive.detail) == (FileState.TO_DO, "")
+    assert quality.state is FileState.SKIPPED and "already hevc" in quality.detail
+    failed = dataclasses.replace(skipped, state=FileState.FAILED, detail="ffmpeg broke")
+    (again,) = for_preset([failed], get_preset("archive"))
+    assert (again.state, again.detail) == (FileState.FAILED, "ffmpeg broke")
+
+
+def info(bitrate: int) -> MediaInfo:
+    seconds = 10
+    size = bitrate * seconds // 8
+    stream = VideoStream(0, "hevc", 1920, 1080, 60.0, bitrate, "yuv420p", None)
+    return MediaInfo(video().path, "mov,mp4", float(seconds), size, bitrate, (stream,), (), {})
+
+
+def test_a_rescan_only_reads_what_changed(
+    library: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, layout = tmp_path / "out", layout_of(library, tmp_path / "out")
+    first = build_overview(out, BALANCED, layout=layout)
+    assert first.scanned_at is not None
+    changed = library / "Game One" / "clip a.mp4"
+    os.utime(changed, ns=(1, 1_600_000_000_000_000_000))
+    read: list[Path] = []
+    real = overview_module.analyze_file
+
+    def recording(clip: VideoFile, *args: object, **kwargs: object) -> FileAnalysis:
+        read.append(clip.path)
+        return real(clip, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(overview_module, "analyze_file", recording)
+    again = build_overview(out, BALANCED, layout=layout, known=first)
+    assert read == [changed.resolve()]
+    assert [f.state for f in again.files] == [f.state for f in first.files]
+
+
+def test_the_work_in_a_selection(library: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    overview = build_overview(out, BALANCED, layout=layout_of(library, out))
+    game = next(g for g in overview.games if g.game == "Game One")
+    picked = overview.pick([game.folder])
+    assert work_in(picked) == Work(2, game.size_bytes, game.estimated_saving)
+    one = picked[0]
+    assert overview.pick([one.video.path, Path("/not/there")]) == [one]
+    small = next(g for g in overview.games if g.game == "Already Small")
+    assert work_in(overview.pick([small.folder])) == Work(0, 0, 0)
+    failed = dataclasses.replace(one, state=FileState.FAILED)
+    larger = dataclasses.replace(one, state=FileState.LARGER)
+    assert work_in([failed, larger]).clips == 1  # a failed clip gets another try
+    assert work_in([failed, larger], retry_larger=True).clips == 2

@@ -237,6 +237,7 @@ def two_audio_encode(
     return final, result, updates
 
 
+@pytest.mark.slow
 def test_encode_leaves_a_partial_and_no_final(
     two_audio_encode: tuple[Path, EncodeResult, list[Progress]],
 ) -> None:
@@ -277,6 +278,7 @@ def test_progress_reaches_the_end(
     assert last.fraction(4.0) == 1.0
 
 
+@pytest.mark.slow
 def test_audio_first_keeps_one_track(clip_two_audio: Path, tmp_path: Path) -> None:
     options = dataclasses.replace(CPU, audio="first")
     result = encode(clip_two_audio, tmp_path / "a.mp4", options)
@@ -284,6 +286,7 @@ def test_audio_first_keeps_one_track(clip_two_audio: Path, tmp_path: Path) -> No
     assert [a.language for a in info.audio_streams] == ["eng"]
 
 
+@pytest.mark.slow
 def test_mkv_output(clip_single_audio: Path, tmp_path: Path) -> None:
     result = encode(clip_single_audio, tmp_path / "a.mkv", CPU)
     info = probe(result.partial)
@@ -291,6 +294,7 @@ def test_mkv_output(clip_single_audio: Path, tmp_path: Path) -> None:
     assert info.video.codec_name == "hevc"
 
 
+@pytest.mark.slow
 def test_commit_sets_mtime_and_renames(
     clip_single_audio: Path, tmp_path: Path, fixture_mtime: float
 ) -> None:
@@ -346,6 +350,7 @@ def test_commit_never_uses_the_overwriting_rename(
     assert final.read_bytes() == b"verified output"
 
 
+@pytest.mark.slow
 def test_unicode_and_space_paths(library: Path, tmp_path: Path) -> None:
     source = library / "Ünïcode Game" / "клип 剪辑.mp4"
     final = tmp_path / "Out Dir" / "Ünïcode Game" / "клип 剪辑.mp4"
@@ -355,6 +360,7 @@ def test_unicode_and_space_paths(library: Path, tmp_path: Path) -> None:
     assert info.video.nb_frames == 90
 
 
+@pytest.mark.slow
 def test_failed_encode_leaves_no_partial(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -382,6 +388,7 @@ def test_failed_encode_leaves_no_partial(
     assert source.read_bytes() == before
 
 
+@pytest.mark.slow
 def test_unreadable_source_fails_and_leaves_nothing(tmp_path: Path) -> None:
     bad = tmp_path / "bad.mp4"
     bad.write_bytes(b"this is not a video file" * 100)
@@ -392,6 +399,7 @@ def test_unreadable_source_fails_and_leaves_nothing(tmp_path: Path) -> None:
     assert bad.read_bytes() == b"this is not a video file" * 100
 
 
+@pytest.mark.slow
 def test_keyboard_interrupt_cleans_up(clip_single_audio: Path, tmp_path: Path) -> None:
     final = tmp_path / "out" / "a.mp4"
 
@@ -414,6 +422,7 @@ def test_refuses_to_overwrite_the_source(clip_single_audio: Path, tmp_path: Path
     assert probe(copy).video.codec_name == "h264"
 
 
+@pytest.mark.slow
 def test_stale_partial_is_replaced(clip_single_audio: Path, tmp_path: Path) -> None:
     final = tmp_path / "a.mp4"
     partial_path(final).write_bytes(b"junk from a crashed run")
@@ -439,6 +448,7 @@ def test_a_partial_that_is_still_being_written_is_left_alone(
     assert partial_path(final).read_bytes() == b"still being written"
 
 
+@pytest.mark.slow
 def test_cfr_encode_fills_gaps_at_both_edges(clip_vfr_gaps: Path, tmp_path: Path) -> None:
     """ffmpeg's constant-rate conversion is encoder-independent, so the CPU path proves the
     frame count that verification will expect, including gaps at the very start and end."""
@@ -455,6 +465,7 @@ def test_missing_source_raises(tmp_path: Path) -> None:
         encode(tmp_path / "nope.mp4", tmp_path / "out.mp4", CPU)
 
 
+@pytest.mark.slow
 @pytest.mark.hardware
 def test_hardware_encode(clip_single_audio: Path, tmp_path: Path) -> None:
     working = detect_encoders().working

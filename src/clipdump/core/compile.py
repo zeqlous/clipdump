@@ -117,6 +117,31 @@ def mismatches(infos: Sequence[MediaInfo]) -> tuple[str, ...]:
     return tuple(found)
 
 
+@dataclass(frozen=True, slots=True)
+class OddClip:
+    number: int  # its place in the order, from 1
+    differences: tuple[str, ...]  # in plain words
+
+
+def odd_clips(infos: Sequence[MediaInfo]) -> tuple[OddClip, ...]:
+    """The clips that prevent joining without re-encoding, and what is different about them,
+    compared to the first clip."""
+    first = stream_layout(infos[0])
+    odd: list[OddClip] = []
+    for number, info in enumerate(infos[1:], start=2):
+        other = stream_layout(info)
+        differences = {
+            "picture size": (other.width, other.height) != (first.width, first.height),
+            "frame rate": other.fps != first.fps,
+            "codec": other.codec != first.codec,
+            "pixel format": other.pix_fmt != first.pix_fmt,
+            "sound": other.audio != first.audio,
+        }
+        if any(differences.values()):
+            odd.append(OddClip(number, tuple(name for name, on in differences.items() if on)))
+    return tuple(odd)
+
+
 def concat_list(paths: Sequence[Path]) -> str:
     """The concat demuxer's list file. Paths are absolute, with forward slashes, quoted;
     a single quote inside a path becomes '\\'' (close, escaped quote, reopen)."""

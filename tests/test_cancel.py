@@ -89,6 +89,7 @@ def test_cancelled_is_not_an_ordinary_exception() -> None:
     assert issubclass(Cancelled, BaseException)
 
 
+@pytest.mark.slow
 def test_run_ffmpeg_stops_an_endless_encode(spawned: list[subprocess.Popen[str]]) -> None:
     ffmpeg = shutil.which("ffmpeg")
     assert ffmpeg is not None
@@ -101,6 +102,7 @@ def test_run_ffmpeg_stops_an_endless_encode(spawned: list[subprocess.Popen[str]]
     assert all_ended(spawned)
 
 
+@pytest.mark.slow
 def test_a_silent_process_is_stopped_too(spawned: list[subprocess.Popen[str]]) -> None:
     """No progress output at all (like a long verify decode): the watcher still stops it."""
     ffmpeg = shutil.which("ffmpeg")
@@ -142,6 +144,7 @@ def test_an_ffmpeg_behind_a_launcher_is_stopped_too() -> None:
     assert time.monotonic() - started < 12
 
 
+@pytest.mark.slow
 def test_a_cancel_before_the_process_ends_wins_over_its_result(
     spawned: list[subprocess.Popen[str]], clip_single_audio: Path
 ) -> None:
@@ -153,6 +156,7 @@ def test_a_cancel_before_the_process_ends_wins_over_its_result(
     assert all_ended(spawned)
 
 
+@pytest.mark.slow
 def test_without_a_token_nothing_changes(clip_single_audio: Path) -> None:
     assert decode_video(clip_single_audio).ok
 
@@ -160,6 +164,7 @@ def test_without_a_token_nothing_changes(clip_single_audio: Path) -> None:
 # --- compress -----------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_cancelled_compress_during_encode(
     library: Path, tmp_path: Path, spawned: list[subprocess.Popen[str]]
 ) -> None:
@@ -177,6 +182,7 @@ def test_cancelled_compress_during_encode(
     assert all_ended(spawned)
 
 
+@pytest.mark.slow
 def test_cancelled_compress_during_verify(
     library: Path, tmp_path: Path, spawned: list[subprocess.Popen[str]]
 ) -> None:
@@ -220,6 +226,7 @@ def test_cancelled_scan_raises_and_writes_nothing(library: Path) -> None:
 # --- trim, export, compile ----------------------------------------------------------------------
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("precise", [False, True], ids=["lossless", "precise"])
 def test_cancelled_trim(
     tmp_path: Path,
@@ -237,6 +244,7 @@ def test_cancelled_trim(
     assert all_ended(spawned)
 
 
+@pytest.mark.slow
 def test_cancelled_export(
     tmp_path: Path, clip_single_audio: Path, spawned: list[subprocess.Popen[str]]
 ) -> None:
@@ -250,6 +258,7 @@ def test_cancelled_export(
     assert all_ended(spawned)
 
 
+@pytest.mark.slow
 def test_cancelled_export_during_verify(
     tmp_path: Path, clip_single_audio: Path, spawned: list[subprocess.Popen[str]]
 ) -> None:
@@ -267,6 +276,7 @@ def test_cancelled_export_during_verify(
     assert all_ended(spawned)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("max_size", [None, 2_000_000], ids=["join", "join-and-export"])
 def test_cancelled_compile(
     tmp_path: Path,

@@ -90,6 +90,7 @@ def test_precise_command_reencodes_from_the_exact_start() -> None:
 # --- Real cuts --------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
 def test_lossless_trim_snaps_to_the_previous_keyframe(
     clip_keyframes: Path, tmp_path: Path, suffix: str
@@ -111,12 +112,14 @@ def test_lossless_trim_snaps_to_the_previous_keyframe(
     assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
 
 
+@pytest.mark.slow
 def test_lossless_trim_on_a_keyframe_is_not_snapped(clip_keyframes: Path, tmp_path: Path) -> None:
     result = trim(clip_keyframes, tmp_path / "cut.mp4", 3.0, 4.0)
     assert result.start == pytest.approx(3.0)
     assert not result.snapped
 
 
+@pytest.mark.slow
 def test_precise_trim_is_frame_exact(clip_keyframes: Path, tmp_path: Path) -> None:
     final = tmp_path / "precise.mp4"
     result = trim(clip_keyframes, final, 2.5, 4.0, precise=FAST)
@@ -180,6 +183,7 @@ def test_failed_verification_keeps_nothing(
     assert not final.exists()
 
 
+@pytest.mark.slow
 def test_a_cut_that_decodes_with_errors_is_not_kept(
     clip_keyframes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

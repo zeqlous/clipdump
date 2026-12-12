@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -14,9 +15,11 @@ from PySide6.QtWidgets import (
 )
 from pytestqt.qtbot import QtBot
 
+from clipdump.core.paths import VIDEO_EXTENSIONS
+from clipdump.gui import theme
 from clipdump.gui.controls import ElidedText
 from clipdump.gui.pages.base import Page
-from clipdump.gui.table import Table
+from clipdump.gui.table import PAD, Table
 
 
 def settle(qtbot: QtBot, page: Page, timeout: int = 60_000) -> None:
@@ -50,30 +53,88 @@ def press(widget: QWidget, label: str) -> None:
     buttons[0].click()
 
 
+def _advance(font: QFont, content: str) -> int:
+    return QFontMetrics(font).horizontalAdvance(content)
+
+
+def _may_be_shortened(label: ElidedText) -> bool:
+    """Only paths and clip names may be shortened; prose in an ElidedText must still fit."""
+    content = label.text()
+    return "\\" in content or "/" in content or content.lower().endswith(tuple(VIDEO_EXTENSIONS))
+
+
+def _cut_label(label: QLabel) -> str | None:
+    if isinstance(label, ElidedText):
+        if _may_be_shortened(label):
+            return None
+        wide = _advance(label.font(), label.text()) > label.contentsRect().width()
+        return f"text shortened ({label.width()} wide)" if wide else None
+    if label.wordWrap():
+        if label.heightForWidth(label.width()) > label.height() + 1:
+            return f"text cut ({label.height()} high)"
+        # A single word wider than the label cannot wrap: it is cut at the side.
+        widest = max(label.fontMetrics().horizontalAdvance(w) for w in label.text().split())
+        return "word cut" if widest > label.contentsRect().width() else None
+    widest = max(label.fontMetrics().horizontalAdvance(x) for x in label.text().split("\n"))
+    if widest > label.contentsRect().width() or label.sizeHint().width() > label.width() + 1:
+        return f"text cut ({label.width()} wide)"
+    if label.sizeHint().height() > label.height() + 1:
+        return f"text cut ({label.height()} high)"
+    return None
+
+
+def _cut_table(table: Table) -> list[str]:
+    """Headings and cells are painted, so they are measured with the fonts the table paints
+    them with. Only the cells of the stretching column (names) may be shortened."""
+    problems: list[str] = []
+    for index, column in enumerate(table.columns):
+        section = index + table.model_.offset
+        if table.isColumnHidden(section):
+            continue
+        room = table.columnWidth(section) - 2 * PAD
+        arrow = " \u25be" if table.sorted_by == index else ""
+        if _advance(theme.font("heading"), column.title + arrow) > room:
+            problems.append(f"heading cut: {column.title}")
+        if column.stretch:
+            if table.columnWidth(section) < 100:
+                problems.append(f"column cut: {column.title}")
+            continue
+        for shown in table.rows:
+            font = theme.font("strong" if shown.pinned else "body")
+            content = shown.cells[index].text
+            if _advance(font, content) > room:
+                problems.append(f"cell cut in {column.title}: {content}")
+                break
+    return problems
+
+
 def cut_texts(widget: QWidget) -> list[str]:
     """Every text that does not fit where it is shown. Paths and clip names may be shortened
     (ElidedText, and the stretching column of a table), nothing else."""
     problems: list[str] = []
     for label in widget.findChildren(QLabel):
-        if not label.isVisibleTo(widget) or not label.text() or isinstance(label, ElidedText):
-            continue
-        if label.wordWrap():
-            needed = label.heightForWidth(label.width())
-            if needed > label.height() + 1:
-                problems.append(f"text cut ({label.height()} < {needed} high): {label.text()}")
-        elif label.sizeHint().width() > label.width() + 1:
-            problems.append(f"text cut ({label.width()} wide): {label.text()}")
-        if label.sizeHint().height() > label.height() + 1 and not label.wordWrap():
-            problems.append(f"text cut ({label.height()} high): {label.text()}")
+        if label.isVisibleTo(widget) and label.text():
+            why = _cut_label(label)
+            if why is not None:
+                problems.append(f"{why}: {label.text()}")
     for button in widget.findChildren(QAbstractButton):
         if button.isVisibleTo(widget) and button.text():
             hint = button.sizeHint()
-            if hint.width() > button.width() + 1 or hint.height() > button.height() + 1:
+            content = button.text().replace("&", "")
+            if (
+                hint.width() > button.width() + 1
+                or hint.height() > button.height() + 1
+                or button.fontMetrics().horizontalAdvance(content) > button.width()
+            ):
                 problems.append(f"button cut: {button.text()}")
     for box in widget.findChildren(QComboBox):
-        needed = box.fontMetrics().horizontalAdvance(box.currentText()) + 40
-        if box.isVisibleTo(widget) and needed > box.width():
-            problems.append(f"drop-down cut: {box.currentText()}")
+        if not box.isVisibleTo(widget):
+            continue
+        # Any entry can be chosen, so each must fit the closed box: 40 px go to the padding
+        # and the arrow.
+        for index in range(box.count()):
+            if box.fontMetrics().horizontalAdvance(box.itemText(index)) + 40 > box.width():
+                problems.append(f"drop-down cut: {box.itemText(index)}")
     for edit in widget.findChildren(QLineEdit):
         shown = edit.placeholderText()
         if edit.isVisibleTo(widget) and shown:
@@ -81,15 +142,8 @@ def cut_texts(widget: QWidget) -> list[str]:
             if needed > edit.width():
                 problems.append(f"field cut: {shown}")
     for table in widget.findChildren(Table):
-        if not table.isVisibleTo(widget):
-            continue
-        for index, column in enumerate(table.columns):
-            section = index + table.model_.offset
-            if table.isColumnHidden(section):
-                continue
-            needed = 100 if column.stretch else table.needed_width(index)
-            if table.columnWidth(section) < needed:
-                problems.append(f"column cut: {column.title}")
+        if table.isVisibleTo(widget):
+            problems += _cut_table(table)
     return problems
 
 

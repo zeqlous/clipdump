@@ -81,7 +81,7 @@ def _change(value: int | None) -> Cell:
 
 
 class StatsPage(Page):
-    title = "Stats"
+    title = "Savings"
 
     def __init__(self, session: Session) -> None:
         super().__init__(session)

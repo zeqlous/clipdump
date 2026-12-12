@@ -20,6 +20,11 @@ from clipdump.core.lock import output_lock
 
 # GUI tests render offscreen: no windows pop up, and CI has no display. Set before Qt loads.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# The offscreen platform has no fonts of its own: without this every letter is a wide box, and
+# the tests that check that no text is cut off would measure those.
+_FONTS = Path(os.environ.get("WINDIR", "C:\\Windows")) / "Fonts"
+if _FONTS.is_dir():
+    os.environ.setdefault("QT_QPA_FONTDIR", str(_FONTS))
 
 # 2024-01-15 12:00:00 UTC. Deliberately old, so tests can tell "mtime preserved"
 # apart from "mtime is now".

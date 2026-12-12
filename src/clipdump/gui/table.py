@@ -540,7 +540,7 @@ class Table(QTableView):
                 widest += BAR_TRACK + 8
             needed.append(max(width, widest) + 2 * PAD + 2)
         self._needed = needed
-        height = HEADER + self.row_height * max(len(self.rows), 2 if self.empty else 0)
+        height = HEADER + self.row_height * (len(self.rows) or (2 if self.empty else 0))
         self.setMaximumHeight(height)
         few = min(len(self.rows), 4)
         self.setMinimumHeight(height if self.full else min(height, HEADER + self.row_height * few))

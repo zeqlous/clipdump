@@ -264,7 +264,7 @@ def _cap_from(combo: QComboBox, custom: QLineEdit) -> int:
 
 
 class ClipToolsPage(Page):
-    title = "Clip tools"
+    title = "Edit clips"
 
     def __init__(self, session: Session) -> None:
         super().__init__(session)

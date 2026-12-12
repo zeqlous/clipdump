@@ -85,7 +85,7 @@ def scan_library(
 
 
 class LibraryPage(Page):
-    title = "Library"
+    title = "Overview"
 
     def __init__(self, session: Session) -> None:
         super().__init__(session)

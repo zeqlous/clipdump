@@ -353,6 +353,15 @@ def _has_clips(folder: Path, *, loose_only: bool) -> bool:
     return any(names for _, names in _walk(folder))
 
 
+def count_clips(layout: Layout, game_folder: Path) -> int:
+    """How many clips a game folder has. Clips of a listed folder inside it are not its own."""
+    return sum(
+        len(names)
+        for folder, names in _walk(game_folder, layout.out_dir)
+        if layout.game_folder(folder) == game_folder
+    )
+
+
 # --- Finding out what a folder is -------------------------------------------------------------
 
 _PART_WORDS = re.compile(

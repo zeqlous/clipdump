@@ -14,9 +14,9 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
-from clipdump.gui import dialogs
+from clipdump.gui import dialogs, theme
 from clipdump.gui.session import Session
 
 
@@ -56,6 +56,12 @@ def shown(monkeypatch: pytest.MonkeyPatch) -> Shown:
     monkeypatch.setattr(dialogs, "show_warning", message("warning"))
     monkeypatch.setattr(dialogs, "ask_yes_no", yes_no)
     return record
+
+
+@pytest.fixture(autouse=True)
+def styled(qapp: QApplication) -> None:
+    """Every test runs with the app's own look, as `app.main` does."""
+    theme.apply(qapp, dark=False)
 
 
 @pytest.fixture

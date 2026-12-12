@@ -8,6 +8,8 @@ import traceback
 from pathlib import Path
 from types import TracebackType
 
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 
 from clipdump.core.batch import BatchError
@@ -95,6 +97,17 @@ def ask_yes_no(parent: QWidget | None, title: str, question: str) -> bool:
         QMessageBox.StandardButton.No,
     )
     return answer == QMessageBox.StandardButton.Yes
+
+
+def ask_folder(parent: QWidget | None, caption: str, start: Path | None = None) -> Path | None:
+    name = QFileDialog.getExistingDirectory(parent, caption, str(start or ""))
+    return Path(name) if name else None
+
+
+def open_folder(path: Path) -> None:
+    """Show a folder (or the folder of a file) in the file manager."""
+    folder = path if path.is_dir() else path.parent
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
 
 VIDEO_FILTER = "Videos (*.mp4 *.mkv *.mov *.m4v *.avi *.webm *.flv *.ts *.wmv);;All files (*)"

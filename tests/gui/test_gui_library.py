@@ -138,6 +138,6 @@ def test_cancelling_a_scan(
 def test_main_window_lists_the_pages_and_closes_cleanly(qtbot: QtBot, session: Session) -> None:
     window = MainWindow(session)
     qtbot.addWidget(window)
-    titles = [window.sidebar.item(i).text() for i in range(window.sidebar.count())]
-    assert titles[0] == "Library"
+    assert [b.text() for b in window.nav][-1] == "Folders"
+    assert window.current_page is window.folders  # nothing is set up yet
     window.close()

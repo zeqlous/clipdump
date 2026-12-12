@@ -1,68 +1,110 @@
-"""The main window: a sidebar of pages and the page area."""
+"""The main window: the sidebar with the pages, and the page that is open.
+
+Opens on Folders until there is a source folder and an output folder, then on the Overview.
+Ctrl+1 to Ctrl+6 open the pages, Ctrl+F goes to a page's search field, Esc goes back inside a
+page.
+"""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QHBoxLayout,
-    QListWidget,
-    QListWidgetItem,
     QMainWindow,
+    QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QWidget,
 )
 
 from clipdump import __version__
+from clipdump.gui.controls import Item, box, button, rule, text
 from clipdump.gui.pages.base import Page
 from clipdump.gui.pages.clip_tools import ClipToolsPage
 from clipdump.gui.pages.compress import CompressPage
+from clipdump.gui.pages.folders import FoldersPage
 from clipdump.gui.pages.library import LibraryPage
 from clipdump.gui.pages.quarantine import QuarantinePage
 from clipdump.gui.pages.stats import StatsPage
 from clipdump.gui.session import Session
+from clipdump.gui.theme import XL, XS, L
+
+SIDEBAR = 200
 
 
 class MainWindow(QMainWindow):
     def __init__(self, session: Session | None = None) -> None:
         super().__init__()
         self.session = session or Session()
-        self.setWindowTitle(f"clipdump {__version__}")
+        self.setWindowTitle("clipdump")
+        self.setMinimumSize(1080, 720)
         self.resize(1280, 800)
 
+        self.folders = FoldersPage(self.session)
         self.pages: list[Page] = [
             LibraryPage(self.session),
             CompressPage(self.session),
             ClipToolsPage(self.session),
             QuarantinePage(self.session),
             StatsPage(self.session),
+            self.folders,
         ]
-        self.sidebar = QListWidget()
-        self.sidebar.setFixedWidth(150)
-        self.sidebar.setIconSize(QSize(0, 0))
         self.stack = QStackedWidget()
-        for page in self.pages:
-            QListWidgetItem(page.title, self.sidebar)
+        self.nav: list[QPushButton] = []
+        self._group = QButtonGroup(self)
+        for index, page in enumerate(self.pages):
             self.stack.addWidget(page)
-        self.sidebar.currentRowChanged.connect(self._show_page)
+            self.nav.append(self._nav_button(page.title, index))
+            shortcut = QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self)
+            shortcut.activated.connect(lambda i=index: self._show(i))
+        self._group.idClicked.connect(self._show)
+        QShortcut(QKeySequence.StandardKey.Find, self).activated.connect(
+            lambda: self.current_page.focus_search()
+        )
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(
+            lambda: self.current_page.go_back()
+        )
 
+        items: list[Item] = [text("clipdump", "section"), L, *self.nav[:-1], None, rule(), XS]
+        items += [self.nav[-1], text(f"Version {__version__}", "small")]
+        self.sidebar = box("sidebar", *items, gap=XS, margin=(L, XL, L, L))
+        self.sidebar.setFixedWidth(SIDEBAR)
         central = QWidget()
         layout = QHBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         layout.addWidget(self.sidebar)
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(central)
-        self.sidebar.setCurrentRow(0)
+
+        self.folders.setup_done.connect(lambda: self._show(0))
+        self._show(0 if self.session.ready else self.pages.index(self.folders))
+
+    def _nav_button(self, title: str, index: int) -> QPushButton:
+        widget = button(title, kind="nav", tip=f"Ctrl+{index + 1}")
+        widget.setCheckable(True)
+        widget.setFixedHeight(40)
+        widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._group.addButton(widget, index)
+        return widget
+
+    @property
+    def current_page(self) -> Page:
+        return self.pages[self.stack.currentIndex()]
 
     def page(self, kind: type[Page]) -> Page:
         return next(p for p in self.pages if isinstance(p, kind))
 
     def show_page(self, kind: type[Page]) -> None:
-        self.sidebar.setCurrentRow(self.pages.index(self.page(kind)))
+        self._show(self.pages.index(self.page(kind)))
 
-    def _show_page(self, row: int) -> None:
-        if 0 <= row < len(self.pages):
-            self.stack.setCurrentIndex(row)
-            self.pages[row].refresh()
+    def _show(self, index: int) -> None:
+        self.nav[index].setChecked(True)
+        self.nav[index].setFocus()  # the focus ring belongs to the open page
+        self.stack.setCurrentIndex(index)
+        self.pages[index].refresh()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Closing while work runs cancels it first: ffmpeg is stopped and partial files are

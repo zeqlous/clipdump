@@ -357,9 +357,9 @@ def test_without_a_compressed_library_the_page_explains(
 def two_games(
     tmp_path: Path, tiny_clip: Path, qtbot: QtBot, session: Session
 ) -> tuple[Path, Path, QuarantinePage]:
-    """lib/Apex/a.mp4, lib/Apex/b.mp4 and lib/Valorant/c.mp4, compressed into out/."""
+    """lib/Anno/a.mp4, lib/Anno/b.mp4 and lib/Valorant/c.mp4, compressed into out/."""
     root, out = tmp_path / "lib", tmp_path / "out"
-    for name in ("Apex/a.mp4", "Apex/b.mp4", "Valorant/c.mp4"):
+    for name in ("Anno/a.mp4", "Anno/b.mp4", "Valorant/c.mp4"):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(tiny_clip, root / name)
     with Vault.open(default_vault_path(out)) as vault:
@@ -385,9 +385,9 @@ def test_every_game_is_offered_and_only_ticked_ones_are_replaced(
     idle(qtbot, page)
     assert answers.requests[0].files == 1
     assert len(q.load_manifest(root / "Valorant")) == 1
-    assert not q.quarantine_root(root / "Apex").exists()
-    assert page.games.checked() == []  # the user had unticked Apex Legends: it stays so
-    assert [row.key for row in page.games.rows] == [root / "Apex"]
+    assert not q.quarantine_root(root / "Anno").exists()
+    assert page.games.checked() == []  # the user had unticked Anno 1800: it stays so
+    assert [row.key for row in page.games.rows] == [root / "Anno"]
 
 
 @pytest.mark.slow
@@ -395,13 +395,13 @@ def test_an_open_game_lists_its_clips_and_replaces_only_them(
     qtbot: QtBot, two_games: tuple[Path, Path, QuarantinePage], answers: Answers
 ) -> None:
     root, _out, page = two_games
-    page.games.opened.emit(root / "Apex")
-    assert page.title_label.text() == "Apex"
+    page.games.opened.emit(root / "Anno")
+    assert page.title_label.text() == "Anno"
     assert sorted(row.cells[0].text for row in page.clips.rows) == ["a.mp4", "b.mp4"]
     answers.word = "replace"
     press(page, "Replace 2 originals...")
     idle(qtbot, page)
-    assert len(q.load_manifest(root / "Apex")) == 2
+    assert len(q.load_manifest(root / "Anno")) == 2
     assert not q.quarantine_root(root / "Valorant").exists()
     assert page.title_label.text() == "Quarantine"  # nothing is left in that game
 
@@ -413,7 +413,7 @@ def test_clips_that_cannot_be_replaced_are_explained(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root, _out, page = two_games
-    (root / "Apex" / "a.mp4").write_bytes(b"changed")
+    (root / "Anno" / "a.mp4").write_bytes(b"changed")
     press(page, "Check again")
     idle(qtbot, page)
     assert page.replace_button.text() == "Replace 2 originals..."
@@ -432,7 +432,7 @@ def test_the_page_notices_what_other_pages_did(
     qtbot: QtBot, two_games: tuple[Path, Path, QuarantinePage], session: Session
 ) -> None:
     _root, out, page = two_games
-    (out / "Apex" / "a.mp4").unlink()
+    (out / "Anno" / "a.mp4").unlink()
     session.library_changed.emit()  # what a finished run sends
     assert not page.replace_button.isEnabled()  # the old plan is void at once
     page.refresh()  # what opening the page does

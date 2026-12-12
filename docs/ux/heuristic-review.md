@@ -37,7 +37,7 @@ efficiency, **H8** minimalist design, **H9** error recovery, **H10** help.
 | H7 | A game row cannot be ticked or sent to Compress. Double-click only lists its files. | 3 |
 | H4 | Selection paints each cell as its own rounded box, in a bright accent color, so one row reads as eight buttons. The Windows 11 style does this; the table itself already selects rows. | 2 |
 | H8 | One game takes half the window: an empty table, plus a chart repeating the name and size from that table. | 3 |
-| H8, H6 | Cells have almost no padding, so text touches the lines. On your library "Apex…ends" and "22…MB" were cut while "Skipped" and "Detail" had hundreds of unused pixels, because the last column takes the spare width. | 3 |
+| H8, H6 | Cells have almost no padding, so text touches the lines. On your library "Mine…aft" and "22…MB" were cut while "Skipped" and "Detail" had hundreds of unused pixels, because the last column takes the spare width. | 3 |
 | H2 | "Larger" and "Skipped" are states of the program, not words for what happened to a clip. | 2 |
 | H1 | `-` means zero in one column and "unknown" in another. | 2 |
 | H6 | Estimates depend on the preset chosen on another page. The hint says so, but not which preset it is. | 2 |

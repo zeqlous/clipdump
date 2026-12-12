@@ -15,7 +15,7 @@ COLUMNS = [
     Column("Clips", "number", drop=2),
     Column("Saved", "number", drop=1),
 ]
-SIZES = {"Apex": 30, "Halo": 10, "Valorant": 20, "Doom": 5}
+SIZES = {"Ara": 30, "Halo": 10, "Valorant": 20, "Doom": 5}
 
 
 def rows(**sizes: int) -> list[Row]:
@@ -63,9 +63,9 @@ def test_a_click_anywhere_on_a_row_ticks_the_whole_row(qtbot: QtBot, table: Tabl
 
 
 def test_shift_click_ticks_a_range_and_ctrl_a_all(qtbot: QtBot, table: Table) -> None:
-    click(qtbot, table, "Apex")
+    click(qtbot, table, "Ara")
     click(qtbot, table, "Halo", modifier=Qt.KeyboardModifier.ShiftModifier)
-    assert table.checked() == ["Apex", "Valorant", "Halo"]
+    assert table.checked() == ["Ara", "Valorant", "Halo"]
     qtbot.keyClick(table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
     assert len(table.checked()) == 4
 
@@ -83,22 +83,22 @@ def test_double_click_opens_without_changing_the_selection(qtbot: QtBot, table: 
     click(qtbot, table, "Doom")
     opened: list[object] = []
     table.opened.connect(opened.append)
-    for name in ("Doom", "Apex"):
+    for name in ("Doom", "Ara"):
         point = QPoint(300, table.rowViewportPosition(table.row_of(name)) + 10)
         qtbot.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=point)
         qtbot.mouseDClick(table.viewport(), Qt.MouseButton.LeftButton, pos=point)
         assert table.checked() == ["Doom"]
-    assert opened == ["Doom", "Apex"]
+    assert opened == ["Doom", "Ara"]
 
 
 def test_headings_sort_and_the_first_one_ticks_everything(qtbot: QtBot, table: Table) -> None:
-    assert [r.key for r in table.rows] == ["Apex", "Valorant", "Halo", "Doom"]
+    assert [r.key for r in table.rows] == ["Ara", "Valorant", "Halo", "Doom"]
     table._heading_clicked(1)  # the name column: A to Z first
-    assert [r.key for r in table.rows] == ["Apex", "Doom", "Halo", "Valorant"]
+    assert [r.key for r in table.rows] == ["Ara", "Doom", "Halo", "Valorant"]
     table._heading_clicked(1)
-    assert [r.key for r in table.rows] == ["Valorant", "Halo", "Doom", "Apex"]
+    assert [r.key for r in table.rows] == ["Valorant", "Halo", "Doom", "Ara"]
     table._heading_clicked(3)  # numbers: largest first
-    assert [r.key for r in table.rows] == ["Apex", "Valorant", "Halo", "Doom"]
+    assert [r.key for r in table.rows] == ["Ara", "Valorant", "Halo", "Doom"]
     table._heading_clicked(0)
     assert len(table.checked()) == 4
     table._heading_clicked(0)
@@ -107,8 +107,8 @@ def test_headings_sort_and_the_first_one_ticks_everything(qtbot: QtBot, table: T
 
 def test_new_rows_keep_the_ticks_and_the_order(table: Table) -> None:
     table.set_checked(["Halo", "Doom"])
-    table.set_rows(rows(Halo=50, Apex=30, Tekken=1))
-    assert [r.key for r in table.rows] == ["Halo", "Apex", "Tekken"]
+    table.set_rows(rows(Halo=50, Ara=30, Tekken=1))
+    assert [r.key for r in table.rows] == ["Halo", "Ara", "Tekken"]
     assert table.checked() == ["Halo"]
 
 
@@ -163,7 +163,7 @@ def test_few_rows_make_a_short_table_and_many_scroll(qtbot: QtBot) -> None:
     layout.addWidget(table_card(table), 1)
     holder.resize(800, 600)
     holder.show()
-    table.set_rows(rows(Apex=1, Halo=2))
+    table.set_rows(rows(Ara=1, Halo=2))
     qtbot.waitUntil(lambda: table.height() == HEADER + 2 * ROW)
     table.set_rows(rows(**{f"G{i}": i for i in range(1, 60)}))
     qtbot.waitUntil(lambda: table.height() > 500)
@@ -180,7 +180,7 @@ def test_dragging_reports_moves_and_one_row_is_selected(qtbot: QtBot) -> None:
     table.moved.connect(lambda a, b: moves.append((a, b)))
     left = Qt.MouseButton.LeftButton
     qtbot.mousePress(table.viewport(), left, pos=QPoint(50, 10))
-    assert table.current_key() == "Apex" and table.is_selected(0)
+    assert table.current_key() == "Ara" and table.is_selected(0)
     qtbot.mouseMove(table.viewport(), QPoint(50, ROW + 10))
     qtbot.mouseMove(table.viewport(), QPoint(50, 2 * ROW + 10))
     qtbot.mouseRelease(table.viewport(), left, pos=QPoint(50, 2 * ROW + 10))

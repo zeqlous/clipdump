@@ -104,7 +104,7 @@ def make_overview() -> Callable[[Session], LibraryOverview]:
 
 
 GAMES = (
-    "Apex Legends", "Counter-Strike 2", "Call of Duty Modern Warfare III", "Overwatch 2",
+    "Anno 1800", "Counter-Strike 2", "Call of Duty Modern Warfare III", "Overwatch 2",
     "Tom Clancy's Rainbow Six Siege", "Escape from Tarkov", "Helldivers 2", "Fortnite",
     "Rocket League", "Valorant", "Halo Infinite", "Elden Ring", "Baldur's Gate 3",
 )  # fmt: skip

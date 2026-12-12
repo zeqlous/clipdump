@@ -400,7 +400,7 @@ def test_nothing_is_cut_at_the_smallest_window(
     page.games.set_checked([r.key for r in page.games.rows[:3]])
     QApplication.processEvents()
     assert cut_texts(window) == []
-    page.open_game(folder_of(page, "Apex Legends"))
+    page.open_game(folder_of(page, "Anno 1800"))
     QApplication.processEvents()
     states = {r.cells[5].text for r in page.clips.rows}
     assert len(states) == len(FileState)

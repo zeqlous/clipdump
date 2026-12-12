@@ -35,10 +35,10 @@ your list decides*. That single rule gives everything you asked for:
 
 | You have | You add | What happens |
 |----------|---------|--------------|
-| `Captures\Apex Legends` (game) | `Captures` (collection) | Apex clips keep their path `out\Apex Legends\…`. The other games appear next to it. No error, nothing moves. |
-| `Captures` (collection) | `Captures\Apex Legends` (game) | Same paths. The app says it is already included and adds nothing. |
+| `Captures\Anno 1800` (game) | `Captures` (collection) | Anno clips keep their path `out\Anno 1800\…`. The other games appear next to it. No error, nothing moves. |
+| `Captures` (collection) | `Captures\Anno 1800` (game) | Same paths. The app says it is already included and adds nothing. |
 | `Captures` (collection) | `Videos` (the folder above) | Clips under `Captures` keep their paths. |
-| `Captures` (collection) | `D:\Old recordings\Apex Legends` | Same name, other place: you are asked for a different name (1.3). |
+| `Captures` (collection) | `D:\Old recordings\Anno 1800` | Same name, other place: you are asked for a different name (1.3). |
 
 **Adding a folder above or beside existing ones never changes an existing output path, in any
 order.** Only three edits can: adding a folder *inside* one already listed (unless it is simply one
@@ -80,7 +80,7 @@ Three guards, from names to files:
 1. **Game folder names are unique per output folder** (ignoring upper and lower case). The first
    folder keeps its name. A second folder with the same name is flagged and cannot be compressed
    until it has another output name; the app suggests one from its parent folder, such as
-   `Apex Legends (Old recordings)`. This also covers a game that shows up later inside a
+   `Anno 1800 (Old recordings)`. This also covers a game that shows up later inside a
    collection: it appears in the Overview as "needs a name" and the rest keeps working. Merging
    two folders into one is not offered. Names that Windows or clipdump cannot use (`CON`,
    `.clipdump`, empty for a whole drive such as `E:\`) are refused in the same dialog.
@@ -102,11 +102,11 @@ file, then an atomic rename), under the output folder's lock.
   "version": 2,
   "sources": [
     {"path": "C:\\Videos\\Captures", "kind": "collection"},
-    {"path": "D:\\Old recordings\\Apex Legends", "kind": "game"}
+    {"path": "D:\\Old recordings\\Anno 1800", "kind": "game"}
   ],
   "games": [
-    {"folder": "C:\\Videos\\Captures\\Apex Legends", "output": "Apex Legends"},
-    {"folder": "D:\\Old recordings\\Apex Legends", "output": "Apex Legends (Old recordings)"}
+    {"folder": "C:\\Videos\\Captures\\Anno 1800", "output": "Anno 1800"},
+    {"folder": "D:\\Old recordings\\Anno 1800", "output": "Anno 1800 (Old recordings)"}
   ],
   "retention_days": null
 }
@@ -149,7 +149,7 @@ Proposal: one per game folder, `<game folder>\.clipdump-quarantine\<path inside>
 - **Existing quarantines stay exactly where they are.** clipdump looks for one in every source
   folder, every game folder and the old library root, reads all of them, and adds new originals
   only in the game folder.
-- For `Captures\Apex Legends`, the folder you use now, old and new place are the same.
+- For `Captures\Anno 1800`, the folder you use now, old and new place are the same.
 
 **Replace** works on the games or files you choose, across several game folders, with *one* plan and
 *one* typed confirmation showing the totals. It takes the output folder's lock and the lock of every
@@ -194,8 +194,8 @@ Opening an output folder with a `library-root` file shows a dialog
 
 - The old root was a **collection:** games are already in their own folders. Only loose clips move,
   often none.
-- The old root was a **game folder** (your case, `Captures\Apex Legends`): every copy moves one
-  level down, from `out\x.mp4` to `out\Apex Legends\x.mp4`.
+- The old root was a **game folder** (your case, `Captures\Anno 1800`): every copy moves one
+  level down, from `out\x.mp4` to `out\Anno 1800\x.mp4`.
 
 How it works:
 

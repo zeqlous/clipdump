@@ -133,12 +133,12 @@ def test_clips_that_did_not_get_smaller_need_the_retry_setting(
 ) -> None:
     page = open_page(qtbot, ready)
     make_overview(ready)
-    apex = game(ready, "Apex Legends")
-    before = int(page.games.shown(apex)[1])
+    anno = game(ready, "Anno 1800")
+    before = int(page.games.shown(anno)[1])
     page.retry_larger.setChecked(True)
     assert ready.overview is not None
-    larger = [f for f in ready.overview.files_of(apex) if f.state is FileState.LARGER]
-    assert larger and int(page.games.shown(apex)[1]) == before + len(larger)
+    larger = [f for f in ready.overview.files_of(anno) if f.state is FileState.LARGER]
+    assert larger and int(page.games.shown(anno)[1]) == before + len(larger)
 
 
 def test_no_folders_or_selection_is_a_warning(

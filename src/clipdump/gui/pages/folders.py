@@ -204,11 +204,14 @@ class FoldersPage(Page):
             chosen.append(box("well", (inner, 1), remove, margin=M, gap=S, horizontal=True))
         add_kind = "" if chosen else "primary"
         examples = row(
-            (_example("A game folder has clips inside", "Captures \\ Apex Legends \\ clip.mp4"), 1),
+            (
+                _example("A game folder has clips inside", "Captures \\ Rocket League \\ clip.mp4"),
+                1,
+            ),
             (
                 _example(
                     "A collection has game folders inside",
-                    "Captures \\ Apex Legends, Valorant, Fortnite...",
+                    "Captures \\ Rocket League, Valorant, Minecraft...",
                 ),
                 1,
             ),

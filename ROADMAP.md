@@ -85,6 +85,7 @@ Files are never deleted or replaced unless the user opts in. When they do:
 | 0.3.0 | Trim, size-capped export, compilations, replace with quarantine | `docs/history/v0.3-*` |
 | 0.4.0 | PySide6 app over the same core; hardening after a critical review | `docs/history/v0.4-*` |
 | 0.5.0 | Usability: source folders (output paths depend on the clip), one-time update of old output folders, a redesigned app | `docs/history/v0.5-*`, `docs/ux/` |
+| 0.5.1 | Polish: smooth preview, start screen that never scans unasked, quality hint for size caps, playback controls and timeline zoom, theme setting | `docs/v0.5.1-decisions.md`, `docs/product.md` |
 
 Open leftovers from these versions (those not already under v0.6):
 - MPEG-TS with a start offset fails SSIM measurement, and an MKV with `-output_ts_offset` fails

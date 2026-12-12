@@ -117,7 +117,7 @@ def test_no_page_cuts_text_at_the_default_size(
     shown: Shown,
 ) -> None:
     root = make_names(tmp_path / "Captures", *(f"{game}/a.mp4" for game in GAMES[:3]))
-    other = make_names(tmp_path / "Old recordings", "Apex Legends/b.mp4")
+    other = make_names(tmp_path / "Old recordings", "Anno 1800/b.mp4")
     out = tmp_path / "out"
     layout = Layout(out).with_source(root, Kind.COLLECTION).with_source(other, Kind.COLLECTION)
     save_layout(layout)

@@ -313,3 +313,4 @@ def test_the_work_in_a_selection(library: Path, tmp_path: Path) -> None:
     failed = dataclasses.replace(one, state=FileState.FAILED)
     larger = dataclasses.replace(one, state=FileState.LARGER)
     assert work_in([failed, larger]).clips == 1  # a failed clip gets another try
+    assert work_in([failed, larger], retry_larger=True).clips == 2

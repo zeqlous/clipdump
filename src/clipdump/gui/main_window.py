@@ -44,9 +44,10 @@ class MainWindow(QMainWindow):
 
         self.folders = FoldersPage(self.session)
         self.overview = OverviewPage(self.session)
+        self.compress = CompressPage(self.session)
         self.pages: list[Page] = [
             self.overview,
-            CompressPage(self.session),
+            self.compress,
             ClipToolsPage(self.session),
             QuarantinePage(self.session),
             StatsPage(self.session),
@@ -82,6 +83,8 @@ class MainWindow(QMainWindow):
 
         self.folders.setup_done.connect(lambda: self._show(0))
         self.overview.compress_wanted.connect(lambda: self.show_page(CompressPage))
+        self.compress.overview_wanted.connect(lambda: self.show_page(OverviewPage))
+        self.compress.replace_wanted.connect(lambda: self.show_page(QuarantinePage))
         self.overview.folders_wanted.connect(lambda: self.show_page(FoldersPage))
         self._show(0 if self.session.ready else self.pages.index(self.folders))
 

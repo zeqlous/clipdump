@@ -334,7 +334,7 @@ class Choice(QFrame):
 
     chosen = Signal()
 
-    def __init__(self, title: str, *content: Item, aside: QWidget | None = None) -> None:
+    def __init__(self, title: str, *content: Item, aside: QLabel | None = None) -> None:
         super().__init__()
         self.setProperty("look", "choice")
         self.setProperty("on", "false")
@@ -342,6 +342,7 @@ class Choice(QFrame):
         self.radio.setAutoExclusive(False)  # the cards are not siblings; `exclusive` does it
         self.radio.setFont(theme.font())
         self.radio.toggled.connect(self._toggled)
+        self.aside = aside
         head: list[Item] = [self.radio, None]
         if aside is not None:
             head.append(aside)

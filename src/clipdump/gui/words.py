@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 
 from clipdump.core.batch import FileResult, Status
 from clipdump.core.overview import FileState
+from clipdump.core.presets import Encoder
 from clipdump.core.units import format_size
 
 # state: (words, color token)
@@ -31,6 +33,13 @@ RESULTS: dict[Status, tuple[str, str]] = {
     Status.FAILED: ("Failed", "error"),
 }
 
+ENCODERS = {
+    Encoder.NVENC: "NVIDIA graphics",
+    Encoder.AMF: "AMD graphics",
+    Encoder.QSV: "Intel graphics",
+    Encoder.CPU: "processor",
+}
+
 CODECS = {"h264": "H.264", "hevc": "HEVC", "av1": "AV1", "vp9": "VP9", "mpeg4": "MPEG-4"}
 
 
@@ -38,6 +47,17 @@ def plural(count: int, word: str) -> str:
     """`3 games`, `1 clip`, `2 copies`."""
     many = word[:-1] + "ies" if word.endswith("py") else word + "s"
     return f"{count:,} {word if count == 1 else many}"
+
+
+def listing(names: Sequence[str]) -> str:
+    """`a`, `a and b`, `a, b and c`."""
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def shorten(words: str, most: int = 46) -> str:
+    return words if len(words) <= most else words[: most - 1].rstrip() + "\u2026"
 
 
 def size(count: int) -> str:

@@ -145,8 +145,10 @@ class Work:
     saving: int  # an estimate
 
 
-def work_in(files: Iterable[FileStatus]) -> Work:
-    todo = [f for f in files if f.state in WORK]
+def work_in(files: Iterable[FileStatus], *, retry_larger: bool = False) -> Work:
+    """`retry_larger`: also count the clips that did not get smaller last time."""
+    states = (*WORK, FileState.LARGER) if retry_larger else WORK
+    todo = [f for f in files if f.state in states]
     return Work(
         len(todo),
         sum(f.video.size_bytes for f in todo),

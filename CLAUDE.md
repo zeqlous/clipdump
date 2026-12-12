@@ -219,6 +219,8 @@ clipdump-gui                            # or: python -m clipdump.gui (needs .[gu
   found in the vault or manifest is refused, never resolved against the current folder.
 - A purge (and its preview) runs ffprobe on each due original and its replacement. A replacement
   without the `clipdump` tag (compressed before v0.3, or remuxed) is never purged automatically.
+- `ffmpeg.exe` may be a launcher (Chocolatey) with the real ffmpeg as its child: stop it only
+  through `cancel.stop_process`, which ends the whole process tree.
 - The lock file stays behind, empty, after a run; its existence means nothing (see `lock.py`).
 - GUI preview: QMediaPlayer cannot step decoded frames; frame step seeks by 1/fps.
 - Qt stores StrEnum values in combo boxes as plain `str`: store `.value`, convert back.

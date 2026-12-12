@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -120,6 +121,25 @@ def test_a_silent_process_is_stopped_too(spawned: list[subprocess.Popen[str]]) -
         proc.communicate()
     assert time.monotonic() - started < 10
     assert all_ended(spawned)
+
+
+def test_an_ffmpeg_behind_a_launcher_is_stopped_too() -> None:
+    """Chocolatey's ffmpeg.exe only starts the real one. Stopping just the launcher would leave
+    the real ffmpeg writing, and clipdump waiting for its output."""
+    ffmpeg = shutil.which("ffmpeg")
+    assert ffmpeg is not None
+    launcher = [sys.executable, "-c", "import subprocess, sys; subprocess.call(sys.argv[1:])"]
+    # Real time and 20 seconds at most, so that a failure ends by itself instead of hanging.
+    endless = ["-re", *ENDLESS[:4], "-t", "20", *ENDLESS[4:]]
+    token = CancelToken()
+    started = time.monotonic()
+    with pytest.raises(Cancelled):
+        run_ffmpeg(
+            [*launcher, ffmpeg, "-hide_banner", "-progress", "pipe:1", *endless],
+            on_progress=cancel_on_first_progress(token),  # so the real ffmpeg is running
+            cancel=token,
+        )
+    assert time.monotonic() - started < 12
 
 
 def test_a_cancel_before_the_process_ends_wins_over_its_result(

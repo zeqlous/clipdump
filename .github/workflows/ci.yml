@@ -8,6 +8,7 @@ on:
 jobs:
   test:
     runs-on: windows-latest
+    timeout-minutes: 20  # normally about 6; a hanging test fails instead of running for hours
     env:
       # GUI tests (pytest-qt) render offscreen; the runner has no display.
       QT_QPA_PLATFORM: offscreen

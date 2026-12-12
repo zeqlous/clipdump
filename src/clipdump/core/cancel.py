@@ -18,10 +18,15 @@ What cancelling does, and why it gives the same guarantees as Ctrl+C:
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from pathlib import Path
+
+from clipdump.core.proc import run_process
 
 # How often the watcher thread looks at the token. Short enough to feel instant.
 _POLL_SECONDS = 0.1
@@ -60,14 +65,35 @@ def check(token: CancelToken | None) -> None:
 
 
 def stop_process(proc: subprocess.Popen[str]) -> None:
-    """Ask a process to end, then force it if it has not ended within 5 seconds."""
+    """End a process and everything it started; force it if that takes more than 5 seconds."""
     if proc.poll() is None:
+        _stop_children(proc)
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+
+
+def _stop_children(proc: subprocess.Popen[str]) -> None:
+    """On Windows, end the whole process tree under `proc`.
+
+    The ffmpeg.exe that Chocolatey puts on PATH is a small launcher that runs the real ffmpeg as
+    its child. Windows does not end children along with their parent, so stopping only the
+    launcher would leave ffmpeg writing to the partial, and us waiting for its output forever.
+    """
+    if sys.platform != "win32":
+        return
+    taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
+    with suppress(OSError, subprocess.TimeoutExpired):  # `terminate` still follows
+        run_process(
+            [str(taskkill), "/T", "/F", "/PID", str(proc.pid)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
 
 
 @contextmanager

@@ -218,6 +218,20 @@ def test_truncated_output_fails(clip_two_audio: Path, good_output: Path, tmp_pat
     assert report.failures
 
 
+def test_damage_in_the_middle_fails_the_decode_check(
+    clip_two_audio: Path, good_output: Path, tmp_path: Path
+) -> None:
+    """Still a readable file with the right length and tracks: only decoding finds the damage."""
+    data = bytearray(good_output.read_bytes())
+    start = data.index(b"mdat") + (len(data) - data.index(b"mdat")) // 3
+    data[start : start + 4000] = b"\xa5" * 4000
+    damaged = tmp_path / "damaged.mp4"
+    damaged.write_bytes(data)
+    report = verify_output(probe(clip_two_audio), damaged, OPTIONS)
+    assert not report.passed
+    assert "decode" in [c.name for c in report.failures], report.checks
+
+
 def test_non_video_output_fails_at_probe(clip_two_audio: Path, tmp_path: Path) -> None:
     junk = tmp_path / "junk.mp4"
     junk.write_bytes(b"definitely not a video" * 50)

@@ -3,14 +3,17 @@ quarantine folder until the user's retention period (if any) runs out.
 
 This is the only part of clipdump that moves or deletes the user's originals, so it follows
 invariants 7 and 8 exactly:
-- Replacing only happens through `confirm_and_replace`, which refuses without an interactive
-  terminal and unless the user typed the word `replace`, on every run. Nothing skips it.
+- Replacing only happens through `confirm_and_replace`, which asks through the client's
+  confirmation callback on every call and goes ahead only if the user typed the word
+  `replace`. Without a callback it refuses. The CLI's callback (`terminal_confirmation`)
+  refuses without an interactive terminal; the GUI's is a modal dialog. Nothing skips it.
 - Nothing is deleted by replacing: the original *moves* into
   `<library root>/.clipdump-quarantine/<same relative path>`, on the same drive (a move to
   another drive would be a copy plus a delete, so it is refused).
 - Purging deletes quarantined originals only when the user has set a retention period, only
-  once it has passed, and only while the replacement still exists unchanged.
-- `restore` puts originals back.
+  once it has passed, and only while the replacement still passes the resume check (the
+  original's modified time, a duration within 0.5 s) and carries clipdump's tag.
+- `restore` puts originals back, and never purges.
 
 The source of truth is the filesystem plus `manifest.json` in the quarantine folder (written
 atomically). The vault only logs what happened.
@@ -28,9 +31,10 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
-from clipdump.core.outputs import move_new
+from clipdump.core.lock import LOCK_FILENAME, folder_lock
+from clipdump.core.outputs import is_clipdump_output, move_new
 from clipdump.core.probe import ProbeError, probe
 from clipdump.core.scan import QUARANTINE_DIRNAME
 from clipdump.core.vault import CompressedOutput, Fingerprint, Outcome, Vault, path_key
@@ -86,6 +90,14 @@ class Entry:
 
 def quarantine_root(library_root: Path) -> Path:
     return Path(library_root) / QUARANTINE_DIRNAME
+
+
+def _locked(library_root: Path, action: str) -> contextlib.AbstractContextManager[None]:
+    """Held by everything that moves or deletes originals. The manifest is read once, changed
+    in memory and saved after each file, so two runs at once would lose each other's entries.
+    Clients hold the output folder's lock too, but two output folders can share one library."""
+    folder = quarantine_root(library_root)
+    return folder_lock(folder / LOCK_FILENAME, folder, action)
 
 
 def _now() -> datetime:
@@ -236,6 +248,13 @@ def _check_record(record: CompressedOutput, root: Path, q_root: Path) -> Candida
     """A Candidate if this vault record can be replaced right now, else the reason not."""
     source = Path(record.source_root) / record.relative
     output = Path(record.output_path)
+    if not output.is_absolute():
+        # Recorded before 0.4.0 made every stored path absolute. Reading it from the current
+        # folder could pick a different file, or store a path that restore cannot follow.
+        return (
+            f"its output was recorded as a relative path ({output}); to replace it, delete "
+            "that output and compress the file again"
+        )
     try:
         relative = source.resolve().relative_to(root)
     except ValueError:
@@ -332,7 +351,94 @@ class MoveResult:
 def is_interactive() -> bool:
     """Whether a person can be asked: stdin is a terminal (not a pipe, file or scheduler)."""
     stdin = sys.stdin
-    return stdin is not None and stdin.isatty()
+    return stdin is not None and stdin.isatty() and _is_console(stdin)
+
+
+def _is_console(stream: TextIO) -> bool:
+    """On Windows, `isatty` is also True for `NUL`, which is what a script or scheduled task
+    often has as its input. Only a real console has a console mode."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    import msvcrt
+
+    try:
+        handle = msvcrt.get_osfhandle(stream.fileno())
+    except (OSError, ValueError):  # closed, or not a real file
+        return False
+    mode = ctypes.c_uint32()
+    kernel32 = ctypes.windll.kernel32
+    return bool(kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(mode)))
+
+
+# --- Confirmation (invariant 7) ---------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmRequest:
+    """What a client shows the user before a replace or purge, and the word they must type."""
+
+    action: str  # "replace" or "purge"
+    word: str  # the exact word the user must type: CONFIRM_WORD or PURGE_WORD
+    files: int
+    total_bytes: int  # size of the originals involved
+    freed_bytes: int  # space freed (for replace: once the quarantined originals are purged)
+    prompt: str  # a one-line prompt, for a terminal
+
+
+# Shows the request to the user and returns what they typed; None if they cancelled.
+# The core, not the client, compares the answer with `request.word`.
+Confirm = Callable[[ConfirmRequest], str | None]
+
+
+def replace_request(plan: ReplacePlan) -> ConfirmRequest:
+    return ConfirmRequest(
+        action="replace",
+        word=CONFIRM_WORD,
+        files=len(plan.candidates),
+        total_bytes=plan.source_bytes,
+        freed_bytes=plan.freed_bytes,
+        prompt=confirmation_prompt(plan),
+    )
+
+
+def purge_request(preview: PurgeReport) -> ConfirmRequest:
+    size = sum(r.entry.original_bytes for r in preview.removed if r.entry is not None)
+    return ConfirmRequest(
+        action="purge",
+        word=PURGE_WORD,
+        files=len(preview.removed),
+        total_bytes=size,
+        freed_bytes=size,
+        prompt=purge_prompt(preview),
+    )
+
+
+def terminal_confirmation(ask: Callable[[str], str], *, interactive: bool) -> Confirm:
+    """The CLI's confirmation: refuses without an interactive terminal (nobody to ask), else
+    asks with `ask` (normally `input`). End of input counts as no answer."""
+
+    def confirm(request: ConfirmRequest) -> str | None:
+        if not interactive:
+            if request.action == "purge":
+                raise PurgeRefused("no interactive terminal to confirm, so nothing was purged")
+            raise ReplaceRefused(
+                "replacing originals needs an interactive terminal to confirm; nothing was changed"
+            )
+        try:
+            return ask(request.prompt)
+        except EOFError:
+            return ""
+
+    return confirm
+
+
+def _confirmed(request: ConfirmRequest, confirm: Confirm | None) -> bool:
+    """Ask through `confirm`; True only if the user typed exactly the request's word."""
+    if confirm is None:
+        return False
+    answer = confirm(request)
+    return answer is not None and answer.strip() == request.word
 
 
 def confirmation_prompt(plan: ReplacePlan) -> str:
@@ -345,24 +451,19 @@ def confirmation_prompt(plan: ReplacePlan) -> str:
 def confirm_and_replace(
     plan: ReplacePlan,
     *,
-    ask: Callable[[str], str],
-    interactive: bool,
+    confirm: Confirm | None,
     now: datetime | None = None,
     on_result: Callable[[MoveResult], None] | None = None,
 ) -> list[MoveResult]:
     """Ask, then replace. The only way in: refuses (ReplaceRefused, nothing changed) unless
-    `interactive` is true and `ask` returns the word `replace`. Asked on every call."""
-    if not interactive:
-        raise ReplaceRefused(
-            "replacing originals needs an interactive terminal to confirm; nothing was changed"
-        )
-    try:
-        answer = ask(confirmation_prompt(plan))
-    except EOFError:
-        answer = ""
-    if answer.strip() != CONFIRM_WORD:
+    `confirm` returns the word `replace`, and when no `confirm` callback is given at all.
+    Asked on every call. Raises LockError if another run is using the quarantine."""
+    if confirm is None:
+        raise ReplaceRefused("no way to ask for confirmation was given; nothing was changed")
+    if not _confirmed(replace_request(plan), confirm):
         raise ReplaceRefused(f"you did not type {CONFIRM_WORD!r}; nothing was changed")
-    return _replace_all(plan, now or _now(), on_result)
+    with _locked(plan.library_root, "replace"):
+        return _replace_all(plan, now or _now(), on_result)
 
 
 def _replace_all(
@@ -487,11 +588,19 @@ def restore(
 ) -> list[MoveResult]:
     """Put quarantined originals back. `targets` are original or replacement paths; None
     restores everything. Each replacement moves back to where the output came from (never
-    over an existing file), then the original moves back to its own path."""
+    over an existing file), then the original moves back to its own path. Never purges
+    anything. Raises LockError if another run is using the quarantine."""
     root = Path(library_root).resolve()
-    moment = now or _now()
-    entries = load_manifest(root)
     wanted = None if targets is None else {path_key(t) for t in targets}
+    if not quarantine_root(root).is_dir():  # nothing was ever replaced: create nothing
+        return _restore_all(root, [], wanted, now or _now())
+    with _locked(root, "restore"):
+        return _restore_all(root, load_manifest(root), wanted, now or _now())
+
+
+def _restore_all(
+    root: Path, entries: list[Entry], wanted: set[str] | None, moment: datetime
+) -> list[MoveResult]:
     results: list[MoveResult] = []
     matched: set[str] = set()
     for index, entry in enumerate(entries):
@@ -527,6 +636,14 @@ def _restore_one(entry: Entry, now: datetime) -> MoveResult:
     # Move the replacement out of the way, back to where the output came from.
     moved_aside = False
     if _is_replacement(entry, replacement):
+        if not output.is_absolute():  # recorded before 0.4.0: relative to an unknown folder
+            return MoveResult(
+                original,
+                False,
+                f"not restored: the manifest records the output as a relative path ({output}). "
+                f"Change it to the full path in {MANIFEST_NAME} and try again; the original is "
+                f"safe at {quarantined}",
+            )
         try:
             output.parent.mkdir(parents=True, exist_ok=True)
             move_new(replacement, output)
@@ -603,15 +720,66 @@ def purge(
     """Permanently delete quarantined originals older than the retention period.
 
     Does nothing at all unless the user set a retention period. An original is only deleted
-    while its replacement still exists with the size it had when it was put in place, and
-    only from inside the quarantine folder. `only` (entry ids) limits it to those entries:
-    after a confirmation, exactly the files the user was shown.
+    while its replacement is still good (see `_replacement_problem`), and only from inside the
+    quarantine folder. `only` (entry ids) limits it to those entries:
+    after a confirmation, exactly the files the user was shown. Raises LockError if another
+    run is using the quarantine (never for a dry run, which only reads).
     """
     root = Path(library_root).resolve()
-    q_root = quarantine_root(root)
-    if not q_root.is_dir():
+    if not quarantine_root(root).is_dir():
         return PurgeReport(None, (), dry_run)
-    days = load_retention(root)
+    with contextlib.nullcontext() if dry_run else _locked(root, "purge"):
+        return _purge(root, load_retention(root), now=now, dry_run=dry_run, only=only)
+
+
+def retention_preview(
+    library_root: Path, days: int | None, *, now: datetime | None = None
+) -> PurgeReport:
+    """A dry-run purge as if `days` were the retention period, without saving it: what
+    setting that period would make due at once."""
+    root = Path(library_root).resolve()
+    if not quarantine_root(root).is_dir():
+        return PurgeReport(days, (), True)
+    return _purge(root, days, now=now, dry_run=True, only=None)
+
+
+def _replacement_problem(entry: Entry) -> str | None:
+    """Why this entry's original must be kept, or None if its replacement is still good.
+
+    Purging is the one thing clipdump cannot undo, so the replacement has to prove itself
+    again first: the size it had when it was put in place, then what the resume check asks of
+    a finished output (the original's modified time, a duration within 0.5 s of the original's,
+    so both must be readable), and the clipdump tag. Cheapest first. Anything odd means "keep".
+    """
+    replacement = Path(entry.replacement)
+    try:
+        stat = replacement.stat()
+    except OSError:
+        return "the replacement is missing"
+    if stat.st_size != entry.replacement_bytes:
+        return "the replacement changed since it was put in place"
+    if abs(stat.st_mtime_ns - entry.original_mtime_ns) > timestamp_tolerance_ns(replacement):
+        return "the replacement's modified time does not match the original's"
+    try:
+        original, current = probe(entry.quarantined), probe(replacement)
+    except ProbeError as exc:
+        return f"it and its replacement could not be compared ({exc})"
+    if not is_clipdump_output(current):
+        return "the replacement does not carry clipdump's tag"
+    check = check_duration(original.duration, current.duration, 0.5)
+    return None if check.passed else f"the replacement's length differs ({check.detail})"
+
+
+def _purge(
+    root: Path,
+    days: int | None,
+    *,
+    now: datetime | None,
+    dry_run: bool,
+    only: frozenset[str] | None,
+) -> PurgeReport:
+    """`purge` with the retention period given instead of read from the settings file."""
+    q_root = quarantine_root(root)
     if days is None:
         return PurgeReport(None, (), dry_run)
     moment = now or _now()
@@ -624,16 +792,15 @@ def purge(
         if only is not None and entry.id not in only:
             continue
         path, quarantined = Path(entry.original), Path(entry.quarantined)
-        if not _is_replacement(entry, Path(entry.replacement)):
-            results.append(
-                MoveResult(path, False, "kept: the replacement is missing or changed", entry)
-            )
-            continue
         if not quarantined.resolve().is_relative_to(q_root.resolve()):
             results.append(MoveResult(path, False, "kept: not inside the quarantine folder", entry))
             continue
         if not quarantined.is_file():
             results.append(MoveResult(path, False, "kept: the quarantined file is missing", entry))
+            continue
+        why = _replacement_problem(entry)
+        if why is not None:
+            results.append(MoveResult(path, False, f"kept: {why}", entry))
             continue
         if dry_run:
             results.append(MoveResult(path, True, f"would delete {quarantined}", entry))
@@ -668,25 +835,52 @@ def confirm_and_purge(
     library_root: Path,
     preview: PurgeReport,
     *,
-    ask: Callable[[str], str],
-    interactive: bool,
+    confirm: Confirm | None,
     now: datetime | None = None,
 ) -> PurgeReport:
     """Ask, then purge exactly the files `preview` (a dry run) listed as deletable.
 
     Used when setting a retention period would delete files at once: refuses (PurgeRefused,
-    nothing deleted) unless `interactive` is true and `ask` returns the word `purge`.
+    nothing deleted) unless `confirm` returns the word `purge`, and when no `confirm`
+    callback is given at all.
     """
-    if not interactive:
-        raise PurgeRefused("no interactive terminal to confirm, so nothing was purged")
-    try:
-        answer = ask(purge_prompt(preview))
-    except EOFError:
-        answer = ""
-    if answer.strip() != PURGE_WORD:
+    _require_purge_confirmation(preview, confirm)
+    return purge(library_root, now=now, only=_ids(preview))
+
+
+def confirm_and_set_retention(
+    library_root: Path,
+    days: int | None,
+    preview: PurgeReport,
+    *,
+    confirm: Confirm | None,
+    now: datetime | None = None,
+) -> PurgeReport:
+    """Set a new retention period, asking first if it makes originals due at once.
+
+    `preview` is `retention_preview(library_root, days)`. If it would delete nothing, the
+    period is simply saved. Otherwise the user must type `purge`; only then is the period
+    saved and exactly the previewed files deleted. Refused or cancelled: PurgeRefused, and
+    the previous period stays in place (nothing saved, nothing deleted).
+    """
+    if preview.removed:
+        _require_purge_confirmation(preview, confirm)
+    with _locked(Path(library_root).resolve(), "purge"):
+        save_retention(library_root, days)
+        if not preview.removed:
+            return PurgeReport(days, (), dry_run=False)
+        return purge(library_root, now=now, only=_ids(preview))
+
+
+def _require_purge_confirmation(preview: PurgeReport, confirm: Confirm | None) -> None:
+    if confirm is None:
+        raise PurgeRefused("no way to ask for confirmation was given, so nothing was purged")
+    if not _confirmed(purge_request(preview), confirm):
         raise PurgeRefused(f"you did not type {PURGE_WORD!r}, so nothing was purged")
-    ids = frozenset(r.entry.id for r in preview.removed if r.entry is not None)
-    return purge(library_root, now=now, only=ids)
+
+
+def _ids(preview: PurgeReport) -> frozenset[str]:
+    return frozenset(r.entry.id for r in preview.removed if r.entry is not None)
 
 
 # --- Logging ----------------------------------------------------------------------------------

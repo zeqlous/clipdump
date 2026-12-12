@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -53,6 +53,7 @@ from clipdump.core.export import Codec, ExportPlan, ExportResult, detect_export_
 from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, resolve_encoder
 from clipdump.core.job import JobError, JobFailed, JobHooks
 from clipdump.core.library import LibraryError, LibraryRoot, read_marker
+from clipdump.core.lock import LockError, output_lock
 from clipdump.core.presets import DEFAULT_PRESET, PRESETS, Encoder, Preset, get_preset
 from clipdump.core.probe import MediaInfo
 from clipdump.core.quarantine import (
@@ -62,8 +63,8 @@ from clipdump.core.quarantine import (
     QuarantineError,
     ReplaceRefused,
     State,
-    confirm_and_purge,
     confirm_and_replace,
+    confirm_and_set_retention,
     is_interactive,
     load_manifest,
     load_retention,
@@ -72,12 +73,21 @@ from clipdump.core.quarantine import (
     purge,
     quarantine_root,
     restore,
-    save_retention,
+    retention_preview,
+    terminal_confirmation,
 )
 from clipdump.core.scan import ScanError, VideoFile
 from clipdump.core.stats import StatsError, StatsReport, build_report
 from clipdump.core.trim import trim
-from clipdump.core.units import format_time, parse_size, parse_time
+from clipdump.core.units import (
+    format_bitrate,
+    format_duration,
+    format_saving,
+    format_size,
+    format_time,
+    parse_size,
+    parse_time,
+)
 from clipdump.core.vault import GameSnapshot, Vault, VaultError, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
@@ -125,42 +135,6 @@ app = typer.Typer(
 # --- Formatting helpers (pure) --------------------------------------------------------------
 
 
-def format_size(size: float) -> str:
-    """Human size using 1024 steps, the way Windows Explorer shows it."""
-    value = float(size)
-    units = ("B", "KB", "MB", "GB")
-    for unit in units:
-        if abs(value) < 1024:
-            return f"{value:.0f} B" if unit == "B" else f"{value:.1f} {unit}"
-        value /= 1024
-    return f"{value:.1f} TB"
-
-
-def format_bitrate(bits_per_second: float) -> str:
-    if bits_per_second >= 1_000_000:
-        return f"{bits_per_second / 1_000_000:.1f} Mbps"
-    return f"{bits_per_second / 1000:.0f} kbps"
-
-
-def format_duration(seconds: float | None) -> str:
-    """`1:15` or `1:02:05`; `--:--` when unknown."""
-    if seconds is None:
-        return "--:--"
-    total = max(round(seconds), 0)
-    hours, remainder = divmod(total, 3600)
-    minutes, secs = divmod(remainder, 60)
-    if hours:
-        return f"{hours}:{minutes:02d}:{secs:02d}"
-    return f"{minutes}:{secs:02d}"
-
-
-def format_saving(saved: int, original: int) -> str:
-    """`1.2 GB (61%)`, or `-` when nothing is saved."""
-    if saved <= 0 or original <= 0:
-        return "-"
-    return f"{format_size(saved)} ({saved / original:.0%})"
-
-
 def _file_label(video: VideoFile) -> str:
     """Path within the game folder (the game itself has its own column)."""
     parts = video.relative.parts
@@ -184,6 +158,17 @@ def _force_utf8() -> None:
 def _fail(message: str) -> NoReturn:
     Console(stderr=True).print(f"[bold red]error:[/] {escape(message)}")
     raise typer.Exit(2)
+
+
+@contextlib.contextmanager
+def _locked(out: Path, action: str) -> Iterator[None]:
+    """Hold the output folder's lock for the whole command, including its retention purge and
+    any question it asks. If another run is using the folder, this one stops with exit code 2."""
+    try:
+        with output_lock(out, action):
+            yield
+    except LockError as exc:
+        _fail(str(exc))
 
 
 def _load_preset(name: str) -> Preset:
@@ -566,6 +551,7 @@ def compress_cmd(
         typer.Option(
             "--out",
             "-o",
+            resolve_path=True,
             help="Output directory (mirrors the per-game folders). Sources are never modified.",
         ),
     ],
@@ -590,6 +576,7 @@ def compress_cmd(
         typer.Option(
             "--vault",
             dir_okay=False,
+            resolve_path=True,
             help="Vault file (cache and log). Default: <out>/.clipdump/vault.db.",
         ),
     ] = None,
@@ -609,6 +596,7 @@ def compress_cmd(
             "--library-root",
             exists=True,
             file_okay=False,
+            resolve_path=True,
             help="Folder that output paths are measured from. Recorded under --out and "
             "reused; default: the first folder compressed into it.",
         ),
@@ -624,36 +612,39 @@ def compress_cmd(
     except BatchError as exc:
         _fail(str(exc))
     chosen = _choose_encoder(console, encoder)
-    if not dry_run:  # a dry run writes (and deletes) nothing
-        _auto_purge(
-            console, library.path, None if no_vault else vault_file or default_vault_path(out)
+    with contextlib.nullcontext() if dry_run else _locked(out, "compress"):
+        if not dry_run:  # a dry run writes (and deletes) nothing
+            _auto_purge(
+                console, library.path, None if no_vault else vault_file or default_vault_path(out)
+            )
+        audio: AudioMode = "first" if keep_audio_tracks is AudioChoice.FIRST else "all"
+        options = BatchOptions(
+            encode=EncodeOptions(preset_obj, chosen, audio),
+            verify=VerifyOptions(
+                ssim_threshold=preset_obj.ssim_threshold
+                if ssim_threshold is None
+                else ssim_threshold
+            ),
+            dry_run=dry_run,
+            retry_larger=retry_larger,
         )
-    audio: AudioMode = "first" if keep_audio_tracks is AudioChoice.FIRST else "all"
-    options = BatchOptions(
-        encode=EncodeOptions(preset_obj, chosen, audio),
-        verify=VerifyOptions(
-            ssim_threshold=preset_obj.ssim_threshold if ssim_threshold is None else ssim_threshold
-        ),
-        dry_run=dry_run,
-        retry_larger=retry_larger,
-    )
-    vault_path = vault_file or default_vault_path(out)
-    vault = None if no_vault else _open_vault(vault_path, dry_run=dry_run)
-    try:
-        result = _run_compress(
-            console,
-            path,
-            out,
-            options,
-            vault,
-            vault_path,
-            library,
-            library_root,
-            no_vault=no_vault,
-        )
-    finally:
-        if vault is not None:
-            vault.close()
+        vault_path = vault_file or default_vault_path(out)
+        vault = None if no_vault else _open_vault(vault_path, dry_run=dry_run)
+        try:
+            result = _run_compress(
+                console,
+                path,
+                out,
+                options,
+                vault,
+                vault_path,
+                library,
+                library_root,
+                no_vault=no_vault,
+            )
+        finally:
+            if vault is not None:
+                vault.close()
 
     if result.interrupted:
         raise typer.Exit(130)
@@ -806,11 +797,15 @@ def _stats_history_table(report: StatsReport) -> Table:
 def stats_cmd(
     out: Annotated[
         Path | None,
-        typer.Option("--out", "-o", help="Output folder of earlier compress runs."),
+        typer.Option(
+            "--out", "-o", resolve_path=True, help="Output folder of earlier compress runs."
+        ),
     ] = None,
     vault_file: Annotated[
         Path | None,
-        typer.Option("--vault", dir_okay=False, help="Vault file, instead of --out."),
+        typer.Option(
+            "--vault", dir_okay=False, resolve_path=True, help="Vault file, instead of --out."
+        ),
     ] = None,
     game: Annotated[
         str | None, typer.Option("--game", "-g", help="Only this game (case-insensitive).")
@@ -1266,11 +1261,16 @@ def _retention_text(days: int | None) -> str:
 
 @app.command("replace")
 def replace_cmd(
-    out: Annotated[Path, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)],
+    out: Annotated[
+        Path, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ],
     vault_file: Annotated[
         Path | None,
         typer.Option(
-            "--vault", dir_okay=False, help="Vault file. Default: <out>/.clipdump/vault.db."
+            "--vault",
+            dir_okay=False,
+            resolve_path=True,
+            help="Vault file. Default: <out>/.clipdump/vault.db.",
         ),
     ] = None,
 ) -> None:
@@ -1284,6 +1284,11 @@ def replace_cmd(
     vault_path = vault_file or default_vault_path(out)
     if not vault_path.is_file():
         _fail(f"no vault at {vault_path}: nothing is recorded as compressed")
+    with _locked(out, "replace"):
+        _replace(console, out, root, vault_path)
+
+
+def _replace(console: Console, out: Path, root: Path, vault_path: Path) -> None:
     _auto_purge(console, root, vault_path)
     try:
         with Vault.open(vault_path) as vault:
@@ -1319,7 +1324,9 @@ def replace_cmd(
 
     try:
         results = confirm_and_replace(
-            plan, ask=input, interactive=_is_interactive(), on_result=show
+            plan,
+            confirm=terminal_confirmation(input, interactive=_is_interactive()),
+            on_result=show,
         )
     except ReplaceRefused as exc:
         console.print(f"[yellow]{escape(str(exc))}[/]")
@@ -1335,27 +1342,35 @@ def replace_cmd(
         raise typer.Exit(1)
 
 
-def _purge_after_setting(console: Console, root: Path, vault_path: Path) -> None:
-    """After a new retention period is saved: list what it makes due now, and delete it
-    only if the user types `purge` at an interactive terminal."""
-    preview = purge(root, dry_run=True)
-    if not preview.results:
-        return
-    console.print("[bold]With this period, these quarantined originals are due now:[/]")
-    _print_purge(console, preview)
-    if not preview.removed:
-        return
+def _set_retention(console: Console, root: Path, days: int | None, vault_path: Path) -> None:
+    """Change the retention period. Never the silent auto-purge here: a new period can make
+    files due at once, and deleting those needs its own confirmation (the typed `purge`)."""
+    if not _is_interactive():
+        # Nobody can be asked. Saving the period anyway would let a script delete originals
+        # (through the next command's automatic purge) that nobody confirmed (invariant 7).
+        console.print(
+            "[yellow]Changing the retention period needs an interactive terminal to confirm; "
+            f"nothing was changed.[/] It stays {_retention_text(load_retention(root))}."
+        )
+        raise typer.Exit(1)
+    preview = retention_preview(root, days)
+    if preview.results:
+        console.print("[bold]With this period, these quarantined originals are due now:[/]")
+        _print_purge(console, preview)
     try:
-        report = confirm_and_purge(root, preview, ask=input, interactive=_is_interactive())
+        report = confirm_and_set_retention(
+            root, days, preview, confirm=terminal_confirmation(input, interactive=True)
+        )
     except PurgeRefused as exc:
         console.print(
-            f"[yellow]The setting was saved, but {escape(str(exc))}.[/] The next clipdump "
-            "command that runs against this library will purge them automatically; to keep "
-            "them, set a longer period or `--retention-days off` first."
+            f"[yellow]Retention not changed, {escape(str(exc))}.[/] It stays "
+            f"{_retention_text(load_retention(root))}."
         )
         return
-    _print_purge(console, report)
-    _log(vault_path, root, "purge", [r for r in report.results if r.ok])
+    console.print(f"[bold]Retention set:[/] {_retention_text(days)}")
+    if report.results:
+        _print_purge(console, report)
+        _log(vault_path, root, "purge", [r for r in report.results if r.ok])
 
 
 def _parse_retention(text: str) -> int | None:
@@ -1372,7 +1387,9 @@ def _parse_retention(text: str) -> int | None:
 
 @app.command("quarantine")
 def quarantine_cmd(
-    out: Annotated[Path, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)],
+    out: Annotated[
+        Path, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ],
     retention_days: Annotated[
         str | None,
         typer.Option(
@@ -1386,16 +1403,13 @@ def quarantine_cmd(
     """Show the quarantine of replaced originals, or set how long it keeps them."""
     console = Console()
     root = _library_root_for(out)
+    vault_path = default_vault_path(out)
     try:
-        if retention_days is not None:
-            days = _parse_retention(retention_days)
-            save_retention(root, days)
-            console.print(f"[bold]Retention set:[/] {_retention_text(days)}")
-            # Never the silent auto-purge here: a new period can make files due at once, and
-            # deleting those needs its own confirmation.
-            _purge_after_setting(console, root, default_vault_path(out))
-        else:
-            _auto_purge(console, root, default_vault_path(out))
+        with _locked(out, "quarantine"):
+            if retention_days is not None:
+                _set_retention(console, root, _parse_retention(retention_days), vault_path)
+            else:
+                _auto_purge(console, root, vault_path)
         entries = load_manifest(root)
         days = load_retention(root)
     except QuarantineError as exc:
@@ -1430,7 +1444,9 @@ def quarantine_cmd(
 
 @app.command("purge")
 def purge_cmd(
-    out: Annotated[Path, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)],
+    out: Annotated[
+        Path, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ],
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Show what would be deleted; delete nothing.")
     ] = False,
@@ -1438,6 +1454,11 @@ def purge_cmd(
     """Delete quarantined originals older than the retention period (if one is set)."""
     console = Console()
     root = _library_root_for(out)
+    with contextlib.nullcontext() if dry_run else _locked(out, "purge"):
+        _purge(console, out, root, dry_run=dry_run)
+
+
+def _purge(console: Console, out: Path, root: Path, *, dry_run: bool) -> None:
     try:
         report = purge(root, dry_run=dry_run)
     except QuarantineError as exc:
@@ -1466,7 +1487,9 @@ def restore_cmd(
             help="Replaced files (or their original paths) to put back.", show_default=False
         ),
     ] = None,
-    out: Annotated[Path | None, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)] = None,
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ] = None,
     restore_all: Annotated[
         bool, typer.Option("--all", help="Restore every quarantined original.")
     ] = False,
@@ -1478,16 +1501,18 @@ def restore_cmd(
     if bool(files) == restore_all:
         _fail("give the files to restore, or --all (not both)")
     root = _library_root_for(out)
-    _auto_purge(console, root, default_vault_path(out))
-    try:
-        results = restore(root, None if restore_all else files)
-    except QuarantineError as exc:
-        _fail(str(exc))
-    for r in results:
-        tag = "[green]restored[/]" if r.ok else "[bold red]NOT RESTORED[/]"
-        console.print(f"{tag} {escape(str(r.path))}: {escape(r.detail)}")
-    if not results:
-        console.print("Nothing to restore.")
-    _log(default_vault_path(out), root, "restore", [r for r in results if r.entry is not None])
+    # No automatic purge here, unlike the other commands: it could delete for good the very
+    # originals the user is asking to get back.
+    with _locked(out, "restore"):
+        try:
+            results = restore(root, None if restore_all else files)
+        except QuarantineError as exc:
+            _fail(str(exc))
+        for r in results:
+            tag = "[green]restored[/]" if r.ok else "[bold red]NOT RESTORED[/]"
+            console.print(f"{tag} {escape(str(r.path))}: {escape(r.detail)}")
+        if not results:
+            console.print("Nothing to restore.")
+        _log(default_vault_path(out), root, "restore", [r for r in results if r.entry is not None])
     if any(not r.ok for r in results):
         raise typer.Exit(1)

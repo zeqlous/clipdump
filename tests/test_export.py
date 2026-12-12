@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -23,6 +24,7 @@ from clipdump.core.job import JobError, JobFailed
 from clipdump.core.outputs import OUTPUT_TAG
 from clipdump.core.presets import Encoder
 from clipdump.core.probe import AudioStream, MediaInfo, VideoStream, probe
+from clipdump.core.verify import VerifyReport
 
 MB = 1_000_000
 
@@ -37,6 +39,7 @@ def make_info(
     fps: int = 60,
     tracks: int = 1,
     duration: float = 60.0,
+    bit_rate: int = 30_000_000,
 ) -> MediaInfo:
     rate = Fraction(fps)
     return MediaInfo(
@@ -44,7 +47,7 @@ def make_info(
         format_name="mov,mp4",
         duration=duration,
         size_bytes=200 * MB,
-        bit_rate=30_000_000,
+        bit_rate=bit_rate,
         video_streams=(
             VideoStream(0, "h264", width, height, float(fps), None, "yuv420p", None, rate, rate),
         ),
@@ -125,6 +128,29 @@ def test_the_longest_duration_named_really_fits() -> None:
     text = str(caught.value).split("about ")[1].split(".")[0]  # "2:19" style
     minutes, seconds = (int(x) for x in text.split(":"))
     plan_export(make_info(), 10 * MB, 0.0, minutes * 60 + seconds - 1, Codec.H264)
+
+
+def test_video_is_never_planned_above_the_source_bitrate() -> None:
+    # The ROADMAP case: a 3 s, 2.6 Mbps clip at 10 MB used to get ~27.5 Mbps of video.
+    info = make_info(bit_rate=2_600_000, duration=3.0)
+    p = plan_export(info, 10 * MB, 0.0, 3.0, Codec.H264)
+    assert p.video_bitrate == info.estimated_video_bitrate == 2_600_000 - 160_000
+    assert (p.width, p.height) == (1920, 1080)
+    assert any("the source's bitrate" in c for c in p.changes)
+
+
+@pytest.mark.parametrize("duration", [3.0, 10.0, 40.0, 120.0])
+@pytest.mark.parametrize("source", [1_000_000, 8_000_000, 30_000_000])
+@pytest.mark.parametrize("codec", [Codec.H264, Codec.HEVC])
+def test_no_plan_exceeds_the_source_bitrate(duration: float, source: int, codec: Codec) -> None:
+    info = make_info(bit_rate=source, duration=duration)
+    p = plan_export(info, 10 * MB, 0.0, duration, codec)
+    assert p.video_bitrate <= info.estimated_video_bitrate
+
+
+def test_a_source_without_a_known_bitrate_keeps_the_budget() -> None:
+    p = plan_export(make_info(bit_rate=0), 10 * MB, 0.0, 10.0, Codec.H264)
+    assert p.video_bitrate == int(10 * MB * 0.95 * 8 / 10 - 128_000)
 
 
 def test_scaled_size_keeps_aspect_and_even_numbers() -> None:
@@ -282,12 +308,36 @@ def test_retry_that_fits_goes_on_to_verify(
     assert not partial_path(final).exists()
 
 
+def test_the_size_is_checked_again_right_before_the_commit(
+    clip_two_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retry loop let a fitting file through; it must still fit when it is committed."""
+    cap = 200_000
+    real = export_module.verify_new_file
+
+    def grows(output: Path, **kwargs: Any) -> VerifyReport:
+        report = real(output, **kwargs)
+        assert report.passed and output.stat().st_size <= cap
+        with output.open("ab") as handle:
+            handle.write(b"\0" * cap)
+        return report
+
+    monkeypatch.setattr(export_module, "verify_new_file", grows)
+    final = tmp_path / "share.mp4"
+    with pytest.raises(JobFailed, match="verification failed: size"):
+        export(clip_two_audio, final, cap)
+    assert not final.exists()
+    assert not partial_path(final).exists()
+
+
 def test_ctrl_c_removes_the_partial_and_the_pass_logs(
     clip_two_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[Path] = []
 
-    def interrupted(cmd: list[str], on_progress: object = None, *, cwd: Path) -> None:
+    def interrupted(
+        cmd: list[str], on_progress: object = None, *, cwd: Path, cancel: object = None
+    ) -> None:
         seen.append(cwd)
         (cwd / "x264-0.log").write_text("log")
         if cmd[-1] != "-":

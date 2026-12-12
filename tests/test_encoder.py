@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import dataclasses
+import os
+import subprocess
+import sys
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from clipdump.core import encoder
 from clipdump.core.encoder import (
     EncodeError,
     EncodeOptions,
@@ -19,8 +24,10 @@ from clipdump.core.encoder import (
     commit_output,
     encode,
     partial_path,
+    run_ffmpeg,
 )
 from clipdump.core.hwdetect import HARDWARE_PRIORITY, detect_encoders
+from clipdump.core.outputs import OutputExistsError
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.probe import MediaInfo, VideoStream, probe
 from conftest import VFR_CFR_FRAMES
@@ -297,6 +304,48 @@ def test_commit_sets_mtime_and_renames(
     assert clip_single_audio.stat().st_mtime == pytest.approx(fixture_mtime, abs=1.0)
 
 
+def test_commit_never_overwrites(clip_single_audio: Path, tmp_path: Path) -> None:
+    final = tmp_path / "a.mp4"
+    partial_path(final).write_bytes(b"verified output")
+    final.write_bytes(b"theirs")
+    with pytest.raises(OutputExistsError):
+        commit_output(partial_path(final), final, clip_single_audio)
+    assert final.read_bytes() == b"theirs"
+    assert partial_path(final).read_bytes() == b"verified output"
+
+
+def test_commit_does_not_rely_on_looking_first(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that appears between an "exists?" check and the rename: the check saw nothing, so
+    the rename itself must refuse."""
+    final = tmp_path / "a.mp4"
+    partial_path(final).write_bytes(b"verified output")
+    final.write_bytes(b"theirs")
+    monkeypatch.setattr(Path, "exists", lambda _self, **_kwargs: False)
+    monkeypatch.setattr(os.path, "exists", lambda _path: False)
+    with pytest.raises(OutputExistsError):
+        commit_output(partial_path(final), final, clip_single_audio)
+    assert final.read_bytes() == b"theirs"
+
+
+def test_commit_never_uses_the_overwriting_rename(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`os.replace` overwrites, so it may not be used here at all, however carefully something
+    looked first (`exists`, `is_file`, `stat`...)."""
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("commit_output used an overwriting rename")
+
+    monkeypatch.setattr(os, "replace", forbidden)
+    monkeypatch.setattr(Path, "replace", forbidden)
+    final = tmp_path / "a.mp4"
+    partial_path(final).write_bytes(b"verified output")
+    commit_output(partial_path(final), final, clip_single_audio)
+    assert final.read_bytes() == b"verified output"
+
+
 def test_unicode_and_space_paths(library: Path, tmp_path: Path) -> None:
     source = library / "Ünïcode Game" / "клип 剪辑.mp4"
     final = tmp_path / "Out Dir" / "Ünïcode Game" / "клип 剪辑.mp4"
@@ -306,14 +355,40 @@ def test_unicode_and_space_paths(library: Path, tmp_path: Path) -> None:
     assert info.video.nb_frames == 90
 
 
-def test_failed_encode_leaves_no_partial(tmp_path: Path) -> None:
+def test_failed_encode_leaves_no_partial(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ffmpeg must fail *after* creating its output, or there is nothing to clean up and this
+    test passes whatever `encode` does. MP4 cannot hold WMA audio, which ffmpeg only finds out
+    once the output file is open."""
+    source = tmp_path / "wma.mkv"
+    cmd = ["ffmpeg", "-v", "error", "-i", str(clip_single_audio), "-c:v", "copy"]
+    subprocess.run([*cmd, "-c:a", "wmav2", str(source)], check=True)
+    before = source.read_bytes()
+    final = tmp_path / "out" / "clip.mp4"
+    left_by_ffmpeg: list[bool] = []
+
+    def watched(*args: Any, **kwargs: Any) -> None:
+        try:
+            run_ffmpeg(*args, **kwargs)
+        finally:
+            left_by_ffmpeg.append(partial_path(final).exists())
+
+    monkeypatch.setattr(encoder, "run_ffmpeg", watched)
+    with pytest.raises(EncodeError, match="ffmpeg exited"):
+        encode(source, final, CPU)
+    assert left_by_ffmpeg == [True]
+    assert list(final.parent.iterdir()) == []
+    assert source.read_bytes() == before
+
+
+def test_unreadable_source_fails_and_leaves_nothing(tmp_path: Path) -> None:
     bad = tmp_path / "bad.mp4"
     bad.write_bytes(b"this is not a video file" * 100)
     final = tmp_path / "out" / "bad.mp4"
     with pytest.raises(EncodeError, match="ffmpeg exited"):
         encode(bad, final, CPU)
-    assert not final.exists()
-    assert not partial_path(final).exists()
+    assert list(final.parent.iterdir()) == []
     assert bad.read_bytes() == b"this is not a video file" * 100
 
 
@@ -344,6 +419,24 @@ def test_stale_partial_is_replaced(clip_single_audio: Path, tmp_path: Path) -> N
     partial_path(final).write_bytes(b"junk from a crashed run")
     result = encode(clip_single_audio, final, CPU)
     assert probe(result.partial).video.codec_name == "hevc"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to delete an open file")
+def test_a_partial_that_is_still_being_written_is_left_alone(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ffmpeg that outlived a killed clipdump may still be writing: never start a second one
+    on the same file."""
+    started: list[object] = []
+    monkeypatch.setattr(encoder, "run_ffmpeg", lambda *args, **kwargs: started.append(args))
+    final = tmp_path / "a.mp4"
+    with partial_path(final).open("wb") as other:
+        other.write(b"still being written")
+        other.flush()
+        with pytest.raises(EncodeError, match="still has it open"):
+            encode(clip_single_audio, final, CPU)
+    assert started == []
+    assert partial_path(final).read_bytes() == b"still being written"
 
 
 def test_cfr_encode_fills_gaps_at_both_edges(clip_vfr_gaps: Path, tmp_path: Path) -> None:

@@ -57,16 +57,20 @@ x265 and Steam licensing questions.
 Files are never deleted or replaced unless the user opts in. When they do:
 - **Asked every time.** A confirmation prompt on every run that would replace originals,
   showing how many files and how much space. No config toggle, no default, no `--yes`.
+  In the GUI (v0.4): a modal dialog with the file count, total size and space freed, whose
+  button only enables once `replace` (or `purge`) is typed. Both clients go through the
+  core's confirmation callback, which checks the word itself.
 - **No terminal, no replace.** A run without an interactive terminal (script, scheduled task)
-  refuses to replace anything.
+  refuses to replace anything, and to change the retention period.
 - **Only after verification,** and only for outputs that passed every check and are recorded
   in the vault.
 - **Quarantine, not deletion.** The original moves into an app-managed quarantine folder that
   mirrors the folder structure. The vault logs the swap so it can be audited and undone.
   The output keeps the source's mtime.
 - **Timed purge, user-controlled.** The user sets a retention period in days. Until they set
-  one, nothing is auto-deleted. Purge runs whenever a clipdump command runs (clipdump is not a
-  background service) and prints what it removed. `clipdump purge --dry-run` previews it.
+  one, nothing is auto-deleted. Purge runs whenever a clipdump command other than `restore`
+  works on the library (clipdump is not a background service) and prints what it removed. It
+  first checks that the replacement is still good. `clipdump purge --dry-run` previews it.
 - **Settled in v0.3:** quarantine lives inside the library root (same drive; other drives are
   refused); `scan` excludes it; `clipdump restore` puts originals back. Details in
   `docs/v0.3-decisions.md`.
@@ -89,8 +93,9 @@ Files are never deleted or replaced unless the user opts in. When they do:
    - Open: on machines with both AMF and QSV, QSV gives better SSIM per size on this content (QSV
      balanced 26 vs AMF QP 32 at the same size on the excerpt: 0.9665 vs 0.9614), but `auto`
      tries AMF first. Consider a config default for the encoder (see "Config file" below).
-   - Open: `estimated_ratio` is optimistic for these sources (balanced estimates 0.40x; QSV gave
-     0.40-0.72x). 10-bit preservation: not seen in real clips yet.
+   - Done (v0.4): `estimated_ratio` calibrated on the test vaults for AMF (archive 0.52,
+     balanced 0.70, quality 0.78); QSV results come out smaller than estimated. Balanced AMF
+     and quality are scaled, not measured yet. 10-bit preservation: not seen in real clips yet.
 3. **(done) `core/vault.py`:** stdlib `sqlite3`, schema versioned with `PRAGMA user_version`.
    Probe cache keyed by path + size + mtime_ns (raw ffprobe JSON, so parser fixes apply to
    cached entries), outcomes (compressed / larger / failed; skips are not logged), and per-game
@@ -135,10 +140,33 @@ Leftovers and ideas from v0.3:
 - Audio mix level: `amix` scales each track down; a smarter mix (or `--audio` choices) later.
 - A trim/export/compile size or SSIM goal ("best quality under 10 MB") is a natural GUI feature.
 
-## v0.4+: UI (next)
+## v0.4: desktop GUI (done, version 0.4.0; tag `v0.4.0` after human testing)
 
-- PySide6 GUI (library view, storage visualization, queue) over the same core.
-- libmpv trim UI.
+PySide6 app (`clipdump-gui`) over the unchanged core: Library (scan, per-game table and size
+chart, file details), Compress (options, selection, preview, progress, cancel, summary), Clip
+tools (QtMultimedia preview with marks; trim, size-capped export, compile), Quarantine (replace
+behind the typed-word dialog, restore, retention, purge) and Stats (per-game table, history
+chart). Core additions: a cancel token with Ctrl+C's guarantees, the confirmation callback,
+`run_batch(only=...)`, a library overview. Decisions: `docs/v0.4-decisions.md`; run log:
+`docs/v0.4-progress.md`.
+
+Hardened after a critical review (`docs/v0.4-review.md`): outputs are committed without ever
+overwriting, one run at a time per output folder, absolute paths everywhere, stricter purge,
+and a test for every safety guard. The review's other findings are ranked in
+`docs/v0.5-plan.md`.
+
+Leftovers noticed in v0.4:
+- (done) `plan_export` could plan a video bitrate far above the source's for a short clip (it
+  spent the whole cap). The video bitrate is now capped at the source's.
+- The preview player steps by one frame's duration (QMediaPlayer has no frame step), so on
+  VFR sources a step can land between frames.
+
+## Next (v0.5 candidates)
+
+- Evaluate libmpv for the preview (exact frame stepping, every codec ffmpeg plays).
+- Package as a Windows `.exe` (ffmpeg alongside or a clear "install ffmpeg" message).
+- Possibly a GUI-only distribution for people who never use a terminal.
+- Draft plan with effort, risk and a recommended scope: `docs/v0.5-plan.md`.
 
 ## Later / out of scope for now
 

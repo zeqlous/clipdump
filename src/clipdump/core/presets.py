@@ -60,6 +60,15 @@ class Preset:
 #       archive 32: 0.943-0.961 / 0.39-0.73x
 # AMF (no B-frames) needs bigger files than QSV for the same SSIM, and on very high bitrate
 # sources its quality preset can come out larger than the source (then the original is kept).
+#
+# `estimated_ratio` (scan's estimate) is one number per preset, set for AMF: `auto` picks AMF
+# before QSV, and AMF makes the bigger files, so the estimate is close on AMF and promises
+# less than QSV delivers. Checked against the test vaults (Dec 2026, today's settings only):
+#   archive AMF, 4 clips: actual 0.51x of source size (was estimated at 0.25)
+#   balanced QSV, 2 clips: actual 0.55x (was estimated at 0.40)
+# Balanced AMF and quality have no vault results yet; they are scaled from those with the
+# AMF-to-QSV and preset-to-preset size steps in the table above (balanced ~1.3x QSV and
+# ~1.33x archive; quality ~1.1x balanced).
 PRESETS: dict[str, Preset] = {
     "archive": Preset(
         name="archive",
@@ -71,7 +80,7 @@ PRESETS: dict[str, Preset] = {
         amf_qp=32,
         qsv_quality=28,
         skip_bitrate=8_000_000,
-        estimated_ratio=0.25,
+        estimated_ratio=0.52,
         ssim_threshold=0.94,
     ),
     "balanced": Preset(
@@ -84,7 +93,7 @@ PRESETS: dict[str, Preset] = {
         amf_qp=30,
         qsv_quality=26,
         skip_bitrate=10_000_000,
-        estimated_ratio=0.40,
+        estimated_ratio=0.70,
         ssim_threshold=0.95,
     ),
     "quality": Preset(
@@ -97,7 +106,7 @@ PRESETS: dict[str, Preset] = {
         amf_qp=29,
         qsv_quality=25,
         skip_bitrate=14_000_000,
-        estimated_ratio=0.55,
+        estimated_ratio=0.78,
         ssim_threshold=0.96,
     ),
 }

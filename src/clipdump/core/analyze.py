@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from clipdump.core.cancel import CancelToken, check
 from clipdump.core.presets import Preset, estimate_output_size, skip_reason
 from clipdump.core.probe import MediaInfo, ProbeError, probe
 from clipdump.core.scan import VideoFile, scan
@@ -69,12 +70,15 @@ def analyze_library(
     *,
     exclude: Path | str | None = None,
     on_file: Callable[[int, int, VideoFile], None] | None = None,
+    cancel: CancelToken | None = None,
     ffprobe: str = "ffprobe",
 ) -> list[FileAnalysis]:
-    """Scan `path` and analyze every video in it. Raises ScanError for a bad path."""
+    """Scan `path` and analyze every video in it. Raises ScanError for a bad path, and
+    Cancelled if `cancel` is cancelled (checked before each file; nothing is written)."""
     files = scan(path, exclude=exclude)
     analyses: list[FileAnalysis] = []
     for index, video in enumerate(files, start=1):
+        check(cancel)
         if on_file is not None:
             on_file(index, len(files), video)
         analyses.append(analyze_file(video, preset, ffprobe=ffprobe))

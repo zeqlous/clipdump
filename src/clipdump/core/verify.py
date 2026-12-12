@@ -15,8 +15,10 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
+from clipdump.core.cancel import CancelToken, stop_on_cancel
 from clipdump.core.encoder import AudioMode, ProgressParser
 from clipdump.core.probe import MediaInfo, ProbeError, probe
+from clipdump.core.proc import run_process, start_process
 
 _SSIM_ALL = re.compile(r"\bAll:(\d+(?:\.\d+)?)")
 
@@ -183,19 +185,36 @@ def _find(name: str) -> str:
     return exe
 
 
-def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+def _run(cmd: list[str], cancel: CancelToken | None = None) -> subprocess.CompletedProcess[str]:
+    """Run a tool to completion and capture its output. With `cancel`, the tool is stopped as
+    soon as the token is cancelled, and `Cancelled` is raised (see `cancel.py`)."""
+    if cancel is None:
+        return run_process(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    with start_process(
         cmd,
         stdin=subprocess.DEVNULL,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        check=False,
-    )
+    ) as proc:
+        with stop_on_cancel(proc, cancel):
+            stdout, stderr = proc.communicate()
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
-def source_frame_count(info: MediaInfo, *, ffprobe: str = "ffprobe") -> int | None:
+def source_frame_count(
+    info: MediaInfo, *, ffprobe: str = "ffprobe", cancel: CancelToken | None = None
+) -> int | None:
     """Frames in the source's first video stream.
 
     Uses the container's own count when it has one (MP4). Otherwise counts packets, which
@@ -207,20 +226,22 @@ def source_frame_count(info: MediaInfo, *, ffprobe: str = "ffprobe") -> int | No
         _find(ffprobe), "-v", "error", "-count_packets", "-select_streams", "v:0",
         "-show_entries", "stream=nb_read_packets", "-of", "json", "-i", str(info.path),
     ]  # fmt: skip
-    result = _run(cmd)
+    result = _run(cmd, cancel)
     if result.returncode != 0:
         raise VerifyError(f"could not count source frames: {result.stderr.strip()[:200]}")
     return parse_packet_count(result.stdout)
 
 
-def decode_video(path: Path, *, ffmpeg: str = "ffmpeg") -> DecodeResult:
+def decode_video(
+    path: Path, *, ffmpeg: str = "ffmpeg", cancel: CancelToken | None = None
+) -> DecodeResult:
     """Fully decode the first video stream to nowhere, counting frames and collecting errors."""
     cmd = [
         _find(ffmpeg), "-hide_banner", "-nostdin", "-nostats", "-v", "error",
         "-progress", "pipe:1", "-i", str(path),
         "-map", "0:v:0", "-fps_mode", "passthrough", "-f", "null", "-",
     ]  # fmt: skip
-    result = _run(cmd)
+    result = _run(cmd, cancel)
 
     parser = ProgressParser()
     frames = 0
@@ -245,6 +266,7 @@ def measure_ssim(
     fill_frames: bool = False,
     source_start: float | None = None,
     source_filter: str | None = None,
+    cancel: CancelToken | None = None,
 ) -> float:
     """SSIM of one `length`-second segment of `output` against the same span of `source`.
 
@@ -279,7 +301,7 @@ def measure_ssim(
         *seek, "-i", str(output), *source_seek, "-i", str(source),
         "-filter_complex", graph, "-an", "-f", "null", "-",
     ]  # fmt: skip
-    result = _run(cmd)
+    result = _run(cmd, cancel)
     score = parse_ssim(result.stderr)
     if result.returncode != 0 or score is None:
         tail = " | ".join(result.stderr.strip().splitlines()[-3:])
@@ -299,6 +321,7 @@ def verify_output(
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
     cfr_rate: Fraction | None = None,
+    cancel: CancelToken | None = None,
 ) -> VerifyReport:
     """Decide whether `output` is a faithful, playable version of `source`.
 
@@ -306,6 +329,7 @@ def verify_output(
     path may be a `.partial` file; ffprobe/ffmpeg identify the format from its contents.
     Pass `cfr_rate` when the encode converted to a constant frame rate: the frame check then
     expects the converted count, exactly as strictly as it compares a source's own count.
+    A cancelled `cancel` token stops the running check and raises `Cancelled`.
     """
     options = options or VerifyOptions()
     checks: list[Check] = []
@@ -336,11 +360,11 @@ def verify_output(
             basis = f"constant {cfr_rate.numerator}/{cfr_rate.denominator} fps"
         else:
             try:
-                expected_frames = source_frame_count(source, ffprobe=ffprobe)
+                expected_frames = source_frame_count(source, ffprobe=ffprobe, cancel=cancel)
             except VerifyError:
                 expected_frames = None
 
-        decoded = decode_video(output, ffmpeg=ffmpeg)
+        decoded = decode_video(output, ffmpeg=ffmpeg, cancel=cancel)
         if decoded.ok:
             checks.append(Check("decode", True, "decoded without errors"))
         else:
@@ -362,6 +386,7 @@ def verify_output(
                     length,
                     ffmpeg=ffmpeg,
                     fill_frames=cfr_rate is not None,
+                    cancel=cancel,
                 )
             )
         checks.append(check_ssim(scores, options.ssim_threshold))

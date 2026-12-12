@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from clipdump.core.presets import Encoder, get_preset, video_args
+from clipdump.core.proc import run_process
 
 # Order `auto` prefers hardware encoders in; CPU is the final fallback.
 HARDWARE_PRIORITY: tuple[Encoder, ...] = (Encoder.NVENC, Encoder.AMF, Encoder.QSV)
@@ -57,7 +58,7 @@ def _test_encode(
         "-f", "null", "-",
     ]  # fmt: skip
     try:
-        result = subprocess.run(
+        result = run_process(
             cmd,
             capture_output=True,
             text=True,
@@ -71,13 +72,18 @@ def _test_encode(
     return result.returncode == 0
 
 
+def missing_tools(names: tuple[str, ...] = ("ffmpeg", "ffprobe")) -> list[str]:
+    """The tools clipdump needs that are not on PATH (empty when all are there)."""
+    return [name for name in names if shutil.which(name) is None]
+
+
 @functools.cache
 def detect_encoders(ffmpeg: str = "ffmpeg") -> HardwareReport:
     """Probe this machine once per process; the result is cached."""
     exe = shutil.which(ffmpeg)
     if exe is None:
         raise EncoderUnavailableError("ffmpeg was not found on PATH")
-    result = subprocess.run(
+    result = run_process(
         [exe, "-hide_banner", "-encoders"],
         capture_output=True,
         text=True,
@@ -102,7 +108,7 @@ def detect_encoders_with(
     exe = shutil.which(ffmpeg)
     if exe is None:
         raise EncoderUnavailableError("ffmpeg was not found on PATH")
-    result = subprocess.run(
+    result = run_process(
         [exe, "-hide_banner", "-encoders"],
         capture_output=True,
         text=True,

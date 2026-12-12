@@ -130,11 +130,12 @@ def test_estimate_for_skipped_file_is_unchanged() -> None:
 
 def test_estimate_when_file_is_all_video() -> None:
     info = make_info(video_bps=30_000_000, file_bps=30_000_000, size=100_000_000)
-    assert estimate_output_size(info, PRESETS["balanced"]) == 40_000_000
+    expected = int(100_000_000 * PRESETS["balanced"].estimated_ratio)
+    assert estimate_output_size(info, PRESETS["balanced"]) == expected
 
 
 def test_estimate_keeps_audio_share_untouched() -> None:
-    # 20 of 30 Mbps is video (2/3 of the file); only that share shrinks to 40%.
+    # 20 of 30 Mbps is video (2/3 of the file); only that share shrinks.
     info = make_info(video_bps=20_000_000, file_bps=30_000_000, size=90_000_000)
-    expected = int(90_000_000 * (1 / 3 + 2 / 3 * 0.40))
+    expected = int(90_000_000 * (1 / 3 + 2 / 3 * PRESETS["balanced"].estimated_ratio))
     assert estimate_output_size(info, PRESETS["balanced"]) == expected

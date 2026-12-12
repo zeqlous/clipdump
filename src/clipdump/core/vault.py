@@ -107,6 +107,18 @@ class CompressedOutput:
 
 
 @dataclass(frozen=True, slots=True)
+class LastOutcome:
+    """The newest compress outcome (compressed, larger or failed) logged for a path."""
+
+    fingerprint: Fingerprint  # the file version it was recorded for
+    status: str
+    detail: str
+    preset: str
+    encoder: str
+    recorded_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class LargerRecord:
     """A remembered "output was not smaller than the source" for one file version."""
 
@@ -378,7 +390,14 @@ class Vault:
             cursor = conn.execute(
                 "INSERT INTO runs (started_at, source_root, out_dir, preset, encoder, audio)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
-                (self._now(), _root_text(source_root), _root_text(out_dir), preset, encoder, audio),
+                (
+                    self._now(),
+                    _absolute_text(source_root),
+                    _absolute_text(out_dir),
+                    preset,
+                    encoder,
+                    audio,
+                ),
             )
         return int(cursor.lastrowid or 0)
 
@@ -393,6 +412,7 @@ class Vault:
         """Append one file's result to the ledger (its own transaction)."""
         fp = outcome.fingerprint
         scores = outcome.ssim_scores
+        output = None if outcome.output_path is None else _absolute_text(outcome.output_path)
         with self._transaction() as conn:
             conn.execute(
                 "INSERT INTO outcomes (run_id, path_key, size_bytes, mtime_ns, game, relative,"
@@ -402,7 +422,7 @@ class Vault:
                 (
                     run_id, fp.path_key, fp.size_bytes, fp.mtime_ns, outcome.game,
                     outcome.relative, outcome.status, outcome.preset, outcome.encoder,
-                    outcome.settings_key, outcome.output_path, outcome.output_bytes,
+                    outcome.settings_key, output, outcome.output_bytes,
                     min(scores) if scores else None, json.dumps(list(scores)) if scores else None,
                     outcome.detail, outcome.elapsed, self._now(),
                 ),
@@ -425,6 +445,28 @@ class Vault:
             encoder=row["encoder"],
             output_bytes=row["output_bytes"],
         )
+
+    def latest_outcomes(self) -> dict[str, LastOutcome]:
+        """The newest compress outcome per path key, whatever the settings. Read-only; for
+        showing history. Quarantine log entries (replaced/restored/purged) are left out."""
+        rows = self._conn.execute(
+            "SELECT o.path_key, o.size_bytes, o.mtime_ns, o.status, o.detail, o.preset,"
+            " o.encoder, o.recorded_at FROM outcomes o JOIN ("
+            "  SELECT path_key, MAX(id) AS id FROM outcomes"
+            "  WHERE status IN ('compressed', 'larger', 'failed') GROUP BY path_key"
+            ") newest ON newest.id = o.id"
+        ).fetchall()
+        return {
+            r["path_key"]: LastOutcome(
+                fingerprint=Fingerprint(r["path_key"], r["size_bytes"], r["mtime_ns"]),
+                status=r["status"],
+                detail=r["detail"],
+                preset=r["preset"],
+                encoder=r["encoder"],
+                recorded_at=datetime.fromisoformat(r["recorded_at"]),
+            )
+            for r in rows
+        }
 
     def compressed_outputs(self) -> list[CompressedOutput]:
         """Every "compressed" outcome that recorded an output path, newest first."""
@@ -450,7 +492,7 @@ class Vault:
     ) -> None:
         """Store one row per game, all with the same timestamp, in one transaction."""
         taken_at = self._now()
-        root = _root_text(source_root)
+        root = _absolute_text(source_root)
         with self._transaction() as conn:
             conn.executemany(
                 "INSERT INTO snapshots (run_id, taken_at, source_root, game, files,"
@@ -507,8 +549,9 @@ class Vault:
         return result
 
 
-def _root_text(path: Path | str) -> str:
-    """Library roots are stored resolved but not case-folded, so they display nicely."""
+def _absolute_text(path: Path | str) -> str:
+    """Every path is stored absolute (it is read back from other working folders), but not
+    case-folded, so it displays nicely."""
     return str(Path(path).resolve())
 
 

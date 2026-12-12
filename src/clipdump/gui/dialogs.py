@@ -1,0 +1,148 @@
+"""Every message box the app shows goes through here, so errors always become readable
+dialogs (never tracebacks) and tests can replace the dialogs with recorders."""
+
+from __future__ import annotations
+
+import sys
+import traceback
+from pathlib import Path
+from types import TracebackType
+
+from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
+
+from clipdump.core.batch import BatchError
+from clipdump.core.hwdetect import EncoderUnavailableError
+from clipdump.core.job import JobError, JobFailed
+from clipdump.core.library import LibraryError
+from clipdump.core.lock import LockError
+from clipdump.core.probe import ProbeError
+from clipdump.core.quarantine import PurgeRefused, QuarantineError, ReplaceRefused
+from clipdump.core.scan import ScanError
+from clipdump.core.stats import StatsError
+from clipdump.core.vault import VaultError
+
+# Errors the core raises on purpose, with a message written for the user.
+_EXPECTED: tuple[type[BaseException], ...] = (
+    BatchError,
+    LibraryError,
+    ScanError,
+    JobError,
+    QuarantineError,
+    VaultError,
+    EncoderUnavailableError,
+    StatsError,
+    ProbeError,
+    OSError,
+    ValueError,
+)
+
+_ROOT_HINT = (
+    "\n\nIn the app: choose the library folder that this output folder was first used "
+    "with, or choose a different output folder."
+)
+
+
+def describe(exc: BaseException) -> tuple[str, str, str | None]:
+    """(title, message, technical details or None) for an exception."""
+    if isinstance(exc, ReplaceRefused | PurgeRefused):
+        return "Nothing was changed", _sentence(str(exc)), None
+    if isinstance(exc, LockError):
+        return "That folder is in use", _sentence(str(exc)), None
+    if isinstance(exc, JobFailed):
+        return "The output failed and was not kept", _sentence(str(exc)), None
+    if isinstance(exc, VaultError):
+        message = (
+            f"{_sentence(str(exc))}\n\nThe vault only holds a cache and a log: deleting the "
+            "vault file is safe and does not change what counts as compressed."
+        )
+        return "The vault could not be opened", message, None
+    if isinstance(
+        exc, BatchError | LibraryError
+    ) and "outside this output folder's library root" in str(exc):
+        return "Library and output folder don't match", _sentence(str(exc)) + _ROOT_HINT, None
+    if isinstance(exc, _EXPECTED):
+        return "Could not do that", _sentence(str(exc)), None
+    details = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    message = (
+        f"Something unexpected went wrong: {type(exc).__name__}: {exc}\n\n"
+        "Your files were not changed by this error. The details below help with a bug report."
+    )
+    return "Unexpected error", message, details
+
+
+def _sentence(text: str) -> str:
+    text = text.strip()
+    return text[:1].upper() + text[1:] if text else "Unknown error."
+
+
+def show_error(parent: QWidget | None, exc: BaseException) -> None:
+    title, message, details = describe(exc)
+    box = QMessageBox(QMessageBox.Icon.Warning, title, message, QMessageBox.StandardButton.Ok)
+    box.setParent(parent, box.windowFlags())
+    if details is not None:
+        box.setDetailedText(details)
+    box.exec()
+
+
+def show_info(parent: QWidget | None, title: str, message: str) -> None:
+    QMessageBox.information(parent, title, message)
+
+
+def show_warning(parent: QWidget | None, title: str, message: str) -> None:
+    QMessageBox.warning(parent, title, message)
+
+
+def ask_yes_no(parent: QWidget | None, title: str, question: str) -> bool:
+    """A plain yes/no question (never used for replacing or purging: see confirm.py)."""
+    answer = QMessageBox.question(
+        parent,
+        title,
+        question,
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    return answer == QMessageBox.StandardButton.Yes
+
+
+VIDEO_FILTER = "Videos (*.mp4 *.mkv *.mov *.m4v *.avi *.webm *.flv *.ts *.wmv);;All files (*)"
+OUTPUT_FILTER = "MP4 (*.mp4);;Matroska (*.mkv);;QuickTime (*.mov);;M4V (*.m4v)"
+
+
+def ask_open_clips(parent: QWidget | None, start: Path | None, *, many: bool) -> list[Path]:
+    """Pick one clip (or several). Empty if cancelled."""
+    folder = str(start or "")
+    if many:
+        names, _ = QFileDialog.getOpenFileNames(parent, "Add clips", folder, VIDEO_FILTER)
+        return [Path(n) for n in names]
+    name, _ = QFileDialog.getOpenFileName(parent, "Open a clip", folder, VIDEO_FILTER)
+    return [Path(name)] if name else []
+
+
+def ask_save_path(parent: QWidget | None, caption: str, suggestion: Path) -> Path | None:
+    """Choose where a new file goes. The dialog does not offer to overwrite: clipdump never
+    overwrites, so an existing name is refused by the core with a clear message."""
+    name, _ = QFileDialog.getSaveFileName(
+        parent,
+        caption,
+        str(suggestion),
+        OUTPUT_FILTER,
+        options=QFileDialog.Option.DontConfirmOverwrite,
+    )
+    return Path(name) if name else None
+
+
+def install_excepthook() -> None:
+    """A bug in a slot shows a dialog instead of killing the app with a traceback."""
+    previous = sys.excepthook
+
+    def hook(kind: type[BaseException], exc: BaseException, tb: TracebackType | None) -> None:
+        if issubclass(kind, KeyboardInterrupt):
+            previous(kind, exc, tb)
+            return
+        exc.__traceback__ = tb
+        try:
+            show_error(None, exc)
+        except Exception:
+            previous(kind, exc, tb)
+
+    sys.excepthook = hook

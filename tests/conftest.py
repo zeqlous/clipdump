@@ -9,10 +9,17 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from collections.abc import Callable, Sequence
+import threading
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 import pytest
+
+from clipdump.core.lock import output_lock
+
+# GUI tests render offscreen: no windows pop up, and CI has no display. Set before Qt loads.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 # 2024-01-15 12:00:00 UTC. Deliberately old, so tests can tell "mtime preserved"
 # apart from "mtime is now".
@@ -90,6 +97,33 @@ def _make_clip(
 
     os.utime(path, (FIXTURE_MTIME, FIXTURE_MTIME))
     return path
+
+
+@contextmanager
+def _held_elsewhere(out_dir: Path, action: str = "compress") -> Iterator[None]:
+    """While the block runs, another thread holds the output folder's lock, as a second page of
+    the app (or, to the code under test, a second clipdump) would."""
+    ready, finish = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with output_lock(out_dir, action):
+            ready.set()
+            finish.wait(60)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    try:
+        assert ready.wait(10)
+        yield
+    finally:
+        finish.set()
+        thread.join()
+
+
+@pytest.fixture(scope="session")
+def held_elsewhere() -> Callable[..., AbstractContextManager[None]]:
+    """`with held_elsewhere(out, "compress"):` another run is using that output folder."""
+    return _held_elsewhere
 
 
 @pytest.fixture(scope="session")

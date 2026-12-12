@@ -13,8 +13,12 @@ Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 - **v0.3 (done, 0.3.0):** trim, size-capped
   export, compilations, opt-in replace-original with quarantine. Decisions:
   `docs/v0.3-decisions.md`; run log: `docs/v0.3-progress.md`.
-- **v0.4+:** PySide6 GUI, libmpv trim UI.
-- All logic lives in the UI-free core (`clipdump.core`). `cli.py` is a thin client.
+- **v0.4 (done, 0.4.0, not tagged yet):** PySide6 GUI (`clipdump-gui`). Decisions:
+  `docs/v0.4-decisions.md`; run log: `docs/v0.4-progress.md`. Critical review and the fixes
+  for its HIGH findings: `docs/v0.4-review.md`.
+- **Next (v0.5):** draft plan in `docs/v0.5-plan.md` (.exe packaging, encoder order,
+  VFR frame step, scan probe cache; cross-drive replace later; ranked review leftovers).
+- All logic lives in the UI-free core (`clipdump.core`). `cli.py` and `gui/` are thin clients.
 
 ## Environment
 - Windows 10/11, PowerShell, Python 3.12, venv at `.venv` (activate before running anything),
@@ -32,7 +36,8 @@ Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 
 ## Stack
 Python 3.12, hatchling, src layout, Typer + Rich, pytest, ruff, pyright. Stdlib `sqlite3` for
-the vault. Subprocess calls to ffmpeg/ffprobe only (no ffmpeg wrappers). **Ask before adding
+the vault. GUI: PySide6 (optional extra `gui`, also in `dev`), QtMultimedia for the preview,
+pytest-qt (dev only). Subprocess calls to ffmpeg/ffprobe only (no ffmpeg wrappers). **Ask before adding
 any dependency.**
 
 ## Layout
@@ -44,6 +49,8 @@ src/clipdump/
   core/presets.py    archive/balanced/quality, per-encoder ffmpeg flags, skip rule, estimate
   core/scan.py       find videos, game = top-level folder, output path mirroring
   core/library.py    library root (what output paths are relative to) and its marker file
+  core/lock.py       one run at a time per output folder / quarantine: an OS lock on
+                     <out>/.clipdump/clipdump.lock (re-entrant per thread, LockError)
   core/volume.py     timestamp precision of a volume (FAT/exFAT get 2 s)
   core/analyze.py    probe a library + estimate savings (backs `scan`)
   core/hwdetect.py   list encoders, then real test-encode each hardware encoder
@@ -58,8 +65,24 @@ src/clipdump/
   core/trim.py       keyframe-snapped lossless cut or --precise re-encode
   core/export.py     size-capped export: plan, two-pass/capped VBR, retries, SSIM report
   core/compile.py    join clips: concat copy when they match, else normalised re-encode
-  core/quarantine.py replace/restore/purge, manifest + retention in .clipdump-quarantine
+  core/quarantine.py replace/restore/purge, manifest + retention in .clipdump-quarantine,
+                     ConfirmRequest + the confirmation callback (confirm_and_replace/_purge;
+                     confirm_and_set_retention: a refused new period is not saved)
+  core/proc.py       run_process/start_process: the only way to start ffmpeg/ffprobe (hides
+                     console windows when there is no console, i.e. the GUI exe)
+  core/cancel.py     CancelToken / Cancelled: stops ffmpeg like Ctrl+C (GUI Cancel button)
+  core/overview.py   per-file and per-game state of a library (backs the GUI Library page)
+  gui/app.py         `clipdump-gui` entry point; gui/__main__.py for `python -m clipdump.gui`
+  gui/tasks.py       Task (QThread running a core call with a CancelToken), ConfirmBridge
+  gui/session.py     shared folders/choices, QSettings persistence
+  gui/dialogs.py     error/info dialogs (`describe` maps core errors to plain messages)
+  gui/confirm.py     the typed-word dialog for replace/purge (invariant 7)
+  gui/widgets.py     tables, folder picker, theme colors, size-per-game bars
+  gui/player.py      QtMultimedia preview with timeline, frame step, in/out marks
+  gui/history_chart.py  QPainter line chart for Stats
+  gui/pages/         library, compress, clip_tools, quarantine, stats (one Page each)
 tests/               conftest.py generates fixture clips with ffmpeg (testsrc2 + sine)
+tests/gui/           pytest-qt tests (offscreen); conftest records dialogs instead of showing them
 ```
 Pattern used everywhere: a pure layer (parse / build / decide) plus a thin subprocess or I/O
 runner, so most logic is unit-tested without ffmpeg.
@@ -76,12 +99,22 @@ runner, so most logic is unit-tested without ffmpeg.
 6. Output is HEVC tagged `hvc1` (MP4/MOV), audio copied, metadata and chapters mapped,
    output mtime set to the source's.
 7. **Originals are only ever replaced or deleted when the user opts in, and is asked, on
-   every run.** There is no config toggle, no default, and no flag (such as `--yes`) that
-   skips the question. A run without an interactive terminal refuses to replace anything.
+   every run.** Replace and the immediate purge on setting a retention period require
+   interactive confirmation on every run: in the CLI, the existing typed prompt (refused
+   without an interactive terminal, where the CLI also refuses to change the retention period
+   at all and saves nothing); in the GUI, a modal dialog showing the file count, total
+   size and space freed, where the user must type `replace` (or `purge`) before the button
+   enables. No setting, checkbox or "don't ask again" may skip it, and there is no flag (such
+   as `--yes`). Both clients go through the core's confirmation callback
+   (`quarantine.confirm_and_replace` / `confirm_and_purge`), which checks the typed word
+   itself and refuses when no callback is given.
 8. Replacement never deletes immediately: the original moves into an app-managed quarantine
    folder first. Auto-purge only happens if the user explicitly set a retention period (days);
-   with none set, nothing is ever auto-deleted. Purge runs when a clipdump command runs, and
-   it reports what it removed.
+   with none set, nothing is ever auto-deleted. Purge runs when a clipdump command that works
+   on the library runs (`compress`, `replace`, `quarantine`, `purge`; never `restore`), and it
+   reports what it removed. Right before deleting an original it checks the replacement again:
+   same size as when it was put in place, the original's mtime and duration (as resume does),
+   and the `clipdump` tag. If any check fails, the original is kept.
 9. Size-capped exports, trims, and compilations create new files. They never delete or replace
    their sources.
 10. The vault is a ledger and cache, not the source of truth. The filesystem stays
@@ -93,6 +126,21 @@ runner, so most logic is unit-tested without ffmpeg.
 12. Every file clipdump writes carries the `clipdump` container tag (`outputs.tag_args`;
     MP4/MOV need `use_metadata_tags`). `compress` never re-encodes a tagged file or a path the
     quarantine manifest lists as a replacement.
+
+## GUI rules
+- No business logic in `gui/`: pages collect choices, call `clipdump.core` and show results.
+  Missing logic goes into the core, with tests.
+- Long work (scan, compress, trim, export, compile, replace, restore, purge) runs in a `Task`
+  (worker thread) with the page's CancelToken; the UI thread never blocks on ffmpeg.
+  Short read-only side lookups use `Page.lookup`. Tasks have no Qt parent (Python owns them).
+- Replace and the retention purge ask only through the core's callback, answered by
+  `gui/confirm.py` via `ConfirmBridge`. Never add a way around the typed word.
+- QSettings stores only folders and choices (preset, encoder, ...), never anything that changes
+  what counts as verified.
+- Core errors are shown with `dialogs.show_error` (plain message, details folded away), never
+  as tracebacks.
+- Tests: `QT_QPA_PLATFORM=offscreen`; dialogs are monkeypatched by `tests/gui/conftest.py`.
+  Offscreen screenshots need `QT_QPA_FONTDIR=C:\Windows\Fonts` for text to render.
 
 ## Workflow rules for the agent
 - Work on a git branch per feature (`git switch -c v0.2-vault`). Never commit to `main`
@@ -122,6 +170,7 @@ clipdump replace --out <dir>            # asks; type `replace`
 clipdump quarantine --out <dir> [--retention-days N|off]
 clipdump purge --out <dir> [--dry-run]
 clipdump restore --out <dir> (<file>... | --all)
+clipdump-gui                            # or: python -m clipdump.gui (needs .[gui])
 ```
 
 ## Known limits
@@ -140,8 +189,8 @@ clipdump restore --out <dir> (<file>... | --all)
 - VFR sources are converted to constant rate on QSV only (`encoder.cfr_rate`); encode and
   verify must get the same rate (the batch passes one value to both). A VFR source whose
   nominal rate is implausible is left as is, so QSV may still fail verification on it.
-- Savings estimates are rough: over-optimistic on tiny files (container overhead) and on
-  120 fps game footage (`estimated_ratio` not calibrated yet).
+- Savings estimates are rough: over-optimistic on tiny files (container overhead), and one
+  ratio per preset set for AMF (see `presets.py`), so QSV saves more than scan promises.
 - QSV and AMF presets are calibrated on real clips (see the comment in `presets.py`); CPU and
   NVENC values are still starting values.
 - SSIM pairing (`measure_ssim`): nearest timestamp for normal encodes, latest-at-or-before for
@@ -161,5 +210,19 @@ clipdump restore --out <dir> (<file>... | --all)
 - `compile --max-size` on mismatched clips encodes twice (normalise, then export).
 - The quarantine confirmation gate is `quarantine.confirm_and_replace`; tests stand in for the
   terminal by patching `sys.stdin`/`builtins.input` (core) or `cli._is_interactive` (CLI).
+- No-overwrite is enforced by the rename itself (`outputs.move_new`); an `exists()` check before
+  `os.replace` leaves a race.
+- One run at a time per output folder: anything that changes it (compress, replace, restore,
+  purge, quarantine settings) holds `lock.output_lock` for the whole command, and whatever moves
+  or deletes originals also locks the quarantine. Dry runs and other reads take no lock.
+- Paths are absolute from entry on (`--out`, library root, vault, manifest). A relative path
+  found in the vault or manifest is refused, never resolved against the current folder.
+- A purge (and its preview) runs ffprobe on each due original and its replacement. A replacement
+  without the `clipdump` tag (compressed before v0.3, or remuxed) is never purged automatically.
+- `ffmpeg.exe` may be a launcher (Chocolatey) with the real ffmpeg as its child: stop it only
+  through `cancel.stop_process`, which ends the whole process tree.
+- The lock file stays behind, empty, after a run; its existence means nothing (see `lock.py`).
+- GUI preview: QMediaPlayer cannot step decoded frames; frame step seeks by 1/fps.
+- Qt stores StrEnum values in combo boxes as plain `str`: store `.value`, convert back.
 - CI note: Typer forces colored output on GitHub Actions, so CLI tests that read help text
   strip ANSI codes first (`plain()` helper in tests/test_cli.py).

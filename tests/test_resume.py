@@ -188,6 +188,25 @@ def test_output_that_appears_during_encode_is_not_overwritten(
     assert (tmp_path / "out" / "Game" / "clip.mp4").read_bytes() == b"theirs"
 
 
+def test_output_that_appears_right_before_the_rename_is_not_overwritten(
+    tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The narrowest race: after verification and every other check, just before the rename."""
+    src, _ = one_clip_tree(tmp_path, clip_single_audio)
+    real = batch.commit_output
+
+    def late(partial: Path, final: Path, source: Path) -> None:
+        final.write_bytes(b"theirs")
+        real(partial, final, source)
+
+    monkeypatch.setattr(batch, "commit_output", late)
+    (only,) = run_batch(src, tmp_path / "out", OPTIONS).results
+
+    assert only.status is Status.CONFLICT and "appeared" in only.detail
+    assert [p.name for p in (tmp_path / "out" / "Game").iterdir()] == ["clip.mp4"]
+    assert (tmp_path / "out" / "Game" / "clip.mp4").read_bytes() == b"theirs"
+
+
 # --- Volume timestamp precision -----------------------------------------------------------
 
 

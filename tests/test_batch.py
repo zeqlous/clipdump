@@ -7,16 +7,17 @@ import hashlib
 import shutil
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from clipdump.core import batch
+from clipdump.core import batch, verify
 from clipdump.core.batch import BatchError, BatchHooks, BatchOptions, Status, run_batch
 from clipdump.core.encoder import EncodeOptions, EncodeResult, Progress, partial_path
 from clipdump.core.hwdetect import detect_encoders
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.probe import probe
-from clipdump.core.verify import VerifyOptions
+from clipdump.core.verify import DecodeResult, VerifyOptions
 from conftest import VFR_CFR_FRAMES
 
 OPTIONS = BatchOptions(
@@ -112,6 +113,24 @@ def test_failed_verification_leaves_no_output_and_source_untouched(
     assert snapshot(src) == before
 
 
+def test_an_output_that_decodes_with_errors_is_not_kept(
+    tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the decode check objects here: the output is fine in every other way, so nothing
+    else could reject it (as with QSV's out-of-order frames, see `explain_decode`)."""
+    real = verify.decode_video
+
+    def complaining(path: Path, **kwargs: Any) -> DecodeResult:
+        return dataclasses.replace(real(path, **kwargs), messages=("a decode error",))
+
+    monkeypatch.setattr(verify, "decode_video", complaining)
+    src = one_clip_tree(tmp_path, clip_single_audio)
+    (only,) = run_batch(src, tmp_path / "out", OPTIONS).results
+    assert only.status is Status.FAILED
+    assert "decode: 1 message(s): a decode error" in only.detail
+    assert files_under(tmp_path / "out") == []
+
+
 def test_a_failed_file_does_not_stop_the_batch(tmp_path: Path, clip_single_audio: Path) -> None:
     src = one_clip_tree(tmp_path, clip_single_audio, name="b good.mp4")
     (src / "Game" / "a bad.mp4").write_bytes(b"this is not a video" * 100)
@@ -138,6 +157,7 @@ def test_output_larger_than_source_is_discarded(
         on_progress: object = None,
         ffmpeg: str = "ffmpeg",
         cfr: Fraction | None = None,
+        cancel: object = None,
     ) -> EncodeResult:
         partial = partial_path(Path(final))
         partial.parent.mkdir(parents=True, exist_ok=True)

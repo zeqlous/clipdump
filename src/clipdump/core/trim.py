@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -41,6 +40,7 @@ from clipdump.core.job import (
 )
 from clipdump.core.outputs import OutputExistsError, commit_new, tag_args
 from clipdump.core.probe import MediaInfo, ProbeError, probe
+from clipdump.core.proc import run_process
 from clipdump.core.units import format_time
 from clipdump.core.verify import VerifyReport
 
@@ -137,7 +137,7 @@ def _ffprobe_packets(path: Path, interval: str, ffprobe: str) -> dict[str, Any]:
         exe, "-v", "error", "-select_streams", "v:0", "-read_intervals", interval,
         "-show_entries", "packet=pts_time,flags", "-of", "json", "-i", str(path),
     ]  # fmt: skip
-    result = subprocess.run(
+    result = run_process(
         cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
     )
     if result.returncode != 0:
@@ -179,7 +179,8 @@ def trim(
     """Write `start`..`end` of `source` to `final` (a new file), verify it, and commit it.
 
     Raises JobError for bad arguments or a failed output (nothing is kept). On any failure,
-    including Ctrl+C, the partial file is removed. The source is only read.
+    including Ctrl+C or a cancel through `hooks.cancel`, the partial file is removed. The
+    source is only read.
     """
     source, final = Path(source), Path(final)
     hooks = hooks or JobHooks()
@@ -202,7 +203,7 @@ def trim(
     try:
         hooks.stage("re-encoding" if precise is not None else "copying", length)
         try:
-            run_ffmpeg(cmd, hooks.on_progress)
+            run_ffmpeg(cmd, hooks.on_progress, cancel=hooks.cancel)
         except EncodeError as exc:
             raise JobFailed(str(exc)) from None
         hooks.stage("verifying")
@@ -212,6 +213,7 @@ def trim(
             expected_audio=len(info.audio_streams),
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,
+            cancel=hooks.cancel,
         )
         if not report.passed:
             hint = (

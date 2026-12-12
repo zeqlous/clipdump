@@ -9,8 +9,8 @@ size cap (for Discord, say), and joins clips into compilations. It is built for 
 (hundreds of GB, dozens of games) and long clips: video is streamed through FFmpeg, never loaded
 into memory.
 
-> Status: v0.3.0. Core library and CLI only.
-> A GUI and a trim editor are planned.
+> Status: v0.4.0 (core library, CLI and the desktop app `clipdump-gui`). v0.3.0 was the
+> last tagged release; v0.4.0 is tagged once human testing on real clips is done.
 
 ## Requirements
 
@@ -29,6 +29,39 @@ py -3.12 -m venv .venv
 pip install -e .
 clipdump --version
 ```
+
+For the desktop app as well, install the optional `gui` extra (it adds PySide6):
+
+```powershell
+pip install -e ".[gui]"
+clipdump-gui            # or: python -m clipdump.gui
+```
+
+## The desktop app
+
+The GUI does everything the CLI does, using the same core and the same safety rules; long work
+runs in the background with a Cancel button (which stops ffmpeg and removes the unfinished
+file, exactly like Ctrl+C). It remembers the last library, output folder, preset and encoder.
+
+- **Library:** pick the library and output folders, scan, and see each game's files, size,
+  estimated saving and how many are compressed, larger, failed or skipped, with a bar chart
+  of size per game. Double-click a game for its files (codec, bitrate, size, status).
+- **Compress:** preset, encoder (auto or any that passes a real test encode), audio, SSIM
+  threshold, and which games or files. *Preview* shows the plan without writing anything;
+  *Start* shows the current file's progress, speed and ETA, overall progress, and results as
+  they come, then a summary with any failures.
+- **Clip tools:** open a clip in a preview player (play/pause, scrub, frame step, in/out
+  marks with the buttons or the `I`/`O` keys; `Space` plays, arrow keys or `,`/`.` step,
+  Shift for a second). Trim losslessly (it shows the keyframe the cut will really start on)
+  or precisely; export under a size cap (Discord 10 MB, 8 MB, 25 MB or custom) with the plan
+  (resolution, frame rate, bitrates) shown before you start; or compile several clips
+  (add, reorder, remove). Outputs are always new files.
+- **Quarantine:** find originals that can be replaced by their verified outputs, replace them
+  (a dialog shows the count, total size and space freed, and the button only enables once you
+  type `replace`), see what is held and when it would be deleted, restore selected or all,
+  set the retention period (typing `purge` if that makes originals due at once), and purge.
+- **Stats:** per-game storage and a history chart of library size and potential saving, from
+  the vault.
 
 ## Usage
 
@@ -159,7 +192,8 @@ clipdump export match.mp4 --max-size 25MB --out share.mp4 --codec hevc --encoder
 
 How the size is hit: 95% of the cap is the budget (the rest covers container overhead and
 encoder rate-control error). Audio gets
-128 kbps (96 or 64 when the budget is tight); video gets the rest. If that is too little for
+128 kbps (96 or 64 when the budget is tight); video gets the rest, but never more than the
+source's own video bitrate (a short clip then comes out smaller than the cap). If that is too little for
 the clip's resolution, the export steps down to 720p, then 480p (60 fps at most once
 downscaled), and prints what it changed. If even 480p cannot fit, it refuses up front and tells
 you the longest duration that would. If an output still comes out over the cap, it is retried
@@ -206,7 +240,8 @@ clipdump restore --out E:\Compressed D:\Clips\Apex\match.mp4
 - **`replace` asks every time.** It lists how many originals can be replaced, their size and
   the space that will be freed, then waits for you to type the word `replace`. There is no
   flag, setting or environment variable that skips this, and without an interactive terminal
-  (a script or scheduled task) it refuses and changes nothing.
+  (a script or scheduled task) it refuses and changes nothing. The GUI asks the same way, in
+  a dialog whose button stays disabled until `replace` is typed.
 - **Only verified outputs qualify:** files `compress` recorded in the vault whose original
   still has the exact size and modified time it had then, and whose output still has the
   original's modified time, a duration within 0.5 s, and a smaller size.
@@ -217,15 +252,17 @@ clipdump restore --out E:\Compressed D:\Clips\Apex\match.mp4
   another drive, the file is not offered (a copy could be cut off midway). If the second move
   fails, the first is undone.
 - **Retention is yours to set, and off by default.** With it off, quarantined originals are
-  kept forever. With `--retention-days N`, any `compress`, `replace`, `restore`, `quarantine`
-  or `purge` run deletes originals that have been in quarantine longer than N days, and lists
-  each one. An original is only deleted while its replacement still exists unchanged.
+  kept forever. With `--retention-days N`, any `compress`, `replace`, `quarantine` or `purge`
+  run deletes originals that have been in quarantine longer than N days, and lists each one
+  (`restore` never does). An original is only deleted if its replacement is still good: the
+  size it had when it was put in place, the original's modified time, a duration within 0.5 s
+  of the original's, and clipdump's tag. Otherwise it is kept and listed with the reason.
   `--retention-days off` turns it off again.
 - **Setting a period never deletes silently.** If the new period makes some originals due at
   once, `quarantine --retention-days N` lists them and deletes them only if you type `purge`.
-  Without an interactive terminal (or with any other answer) the setting is saved but nothing
-  is deleted, and it tells you that the next command will purge them unless you change the
-  period first. `scan`, `stats` and dry runs never delete.
+  Any other answer (or Cancel in the app) changes nothing: the previous period stays and
+  nothing is deleted. Without an interactive terminal (a script or scheduled task) the period
+  cannot be changed at all. `scan`, `stats` and dry runs never delete.
 - **`restore`** moves each replacement back into the output folder (never over an existing
   file) and the original back to where it was.
 - The quarantine folder holds `manifest.json`, the record of every move. With the files
@@ -255,9 +292,14 @@ footage at the same file size: on real Apex Legends clips, QSV `balanced` scored
 - Sources are only ever read. Output goes to a separate folder.
 - Each file is encoded to `name.mp4.partial` and renamed to its final name **only after
   verification passes**, and never over an existing file.
+- Only one run at a time can work on an output folder, from the command line or the app. A
+  second one stops with a message naming the first, and changes nothing. Dry runs, `scan` and
+  `stats` only read, so they always work. If a run crashes or is killed, the next one just
+  starts; there is no lock file to delete.
 - If the output isn't smaller than the source, it is discarded and the original kept (the
   vault remembers this, so it isn't re-encoded on every run).
-- Ctrl+C stops ffmpeg, deletes the partial file, and prints a summary of what finished.
+- Ctrl+C (or Cancel in the GUI) stops ffmpeg, deletes the partial file, and reports what
+  finished.
 - Re-running the same command resumes. An existing output counts as done only if it has the
   source's modified time (exact; within 2 s on FAT/exFAT drives) and its duration is within
   0.5 s. Anything else is reported as a **conflict** and left untouched: move or delete that
@@ -318,7 +360,8 @@ ruff check . ; ruff format --check . ; pyright ; pytest
 ```
 
 Tests generate their own tiny clips with FFmpeg, so nothing large is stored in the repo.
-Tests that need a hardware encoder skip themselves when none works.
+Tests that need a hardware encoder skip themselves when none works. GUI tests use pytest-qt
+and run without a screen (`QT_QPA_PLATFORM=offscreen`, set by `tests/conftest.py`).
 
 ## License
 

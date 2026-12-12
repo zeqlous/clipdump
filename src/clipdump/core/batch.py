@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from clipdump.core.cancel import Cancelled, CancelToken, check
 from clipdump.core.encoder import (
     EncodeError,
     EncodeOptions,
@@ -37,6 +39,8 @@ from clipdump.core.library import (
     resolve_library_root,
     write_marker,
 )
+from clipdump.core.lock import output_lock
+from clipdump.core.outputs import OutputExistsError
 from clipdump.core.presets import estimate_output_size, skip_reason
 from clipdump.core.probe import MediaInfo, ProbeError, parse_probe_output, run_ffprobe
 from clipdump.core.quarantine import QuarantineError, replaced_paths
@@ -133,13 +137,15 @@ class BatchResult:
 
 @dataclass(slots=True)
 class BatchHooks:
-    """Optional callbacks so a UI can follow along. All default to doing nothing."""
+    """Optional callbacks so a UI can follow along, and an optional cancel token so it can
+    stop the run like Ctrl+C does (see `cancel.py`). All default to doing nothing."""
 
     on_file: Callable[[int, int, VideoFile], None] | None = None  # (index, total, file) starts
     on_encode: Callable[[VideoFile, MediaInfo], None] | None = None  # probed; encoding begins
     on_progress: Callable[[Progress], None] | None = None  # ffmpeg progress snapshots
     on_verify: Callable[[VideoFile], None] | None = None  # encode done; verifying
     on_result: Callable[[FileResult], None] | None = None  # file finished
+    cancel: CancelToken | None = None
 
 
 def _megabytes(size: int) -> str:
@@ -214,7 +220,7 @@ def _check_existing(
     video: VideoFile,
     fp: Fingerprint,
     final: Path,
-    options: BatchOptions,
+    tolerance: float,
     session: VaultSession,
     ffprobe: str,
 ) -> FileResult:
@@ -237,7 +243,7 @@ def _check_existing(
         output = _probe(final, output_fp, session, ffprobe)
     except ProbeError:
         return _conflict(video, final, "it cannot be read as a video")
-    check = check_duration(source.duration, output.duration, options.verify.duration_tolerance)
+    check = check_duration(source.duration, output.duration, tolerance)
     if not check.passed:
         return _conflict(video, final, f"its length differs ({check.detail})")
     return FileResult(
@@ -247,6 +253,23 @@ def _check_existing(
         output=final,
         output_bytes=stat.st_size,
     )
+
+
+def existing_output(
+    video: VideoFile,
+    out_dir: Path,
+    *,
+    duration_tolerance: float = 0.5,
+    ffprobe: str = "ffprobe",
+) -> FileResult | None:
+    """The resume check on its own, for UIs: None if `video` has no output yet, else RESUMED
+    (a verified output exists), CONFLICT (another file is in the way) or FAILED (the source
+    can't be read). Exactly the check `process_file` makes; reads only, changes nothing."""
+    final = output_path(video, Path(out_dir).resolve())
+    if not final.exists():
+        return None
+    session = VaultSession(None, dry_run=True)
+    return _check_existing(video, fingerprint(video), final, duration_tolerance, session, ffprobe)
 
 
 def process_file(
@@ -260,7 +283,8 @@ def process_file(
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
 ) -> FileResult:
-    """Handle one file end to end. Ctrl+C propagates (after the partial is removed).
+    """Handle one file end to end. Ctrl+C and Cancelled propagate (after the partial is
+    removed).
 
     `replaced` holds the path keys of files that `clipdump replace` put in place of their
     originals: those are compressed already and are never re-encoded.
@@ -275,7 +299,8 @@ def process_file(
     if fp.path_key in replaced:
         return FileResult(video, Status.SKIPPED, "replaced by clipdump (original in quarantine)")
     if final.exists():
-        return _check_existing(video, fp, final, options, session, ffprobe)
+        tolerance = options.verify.duration_tolerance
+        return _check_existing(video, fp, final, tolerance, session, ffprobe)
 
     # Checked before probing: a remembered "larger" needs no probe and no encode.
     enc = options.encode
@@ -300,6 +325,7 @@ def process_file(
         estimate = estimate_output_size(info, options.encode.preset)
         return FileResult(video, Status.PLANNED, "estimated", output=final, output_bytes=estimate)
 
+    check(hooks.cancel)
     if hooks.on_encode is not None:
         hooks.on_encode(video, info)
 
@@ -315,6 +341,7 @@ def process_file(
             on_progress=hooks.on_progress,
             ffmpeg=ffmpeg,
             cfr=cfr,
+            cancel=hooks.cancel,
         )
 
         if encoded.size_bytes >= video.size_bytes:
@@ -341,6 +368,7 @@ def process_file(
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,
             cfr_rate=cfr,
+            cancel=hooks.cancel,
         )
         if not report.passed:
             discard_partial(partial)
@@ -360,14 +388,16 @@ def process_file(
             discard_partial(partial)
             detail = "the source changed while it was being compressed; run again"
             return FileResult(video, Status.FAILED, detail, elapsed=time.monotonic() - started)
-        if final.exists():  # appeared since we started: never overwrite
+        try:
+            # The commit itself refuses an existing file. Checking `final.exists()` first would
+            # leave a moment in which a file that appears could be overwritten.
+            commit_output(encoded.partial, final, video.path)
+        except OutputExistsError:
             discard_partial(partial)
             return _conflict(video, final, "it appeared while this file was being compressed")
-
-        commit_output(encoded.partial, final, video.path)
     except EncodeError as exc:
         return FileResult(video, Status.FAILED, str(exc), elapsed=time.monotonic() - started)
-    except BaseException:  # includes Ctrl+C: never leave a partial behind, then re-raise
+    except BaseException:  # includes Ctrl+C/Cancelled: never leave a partial, then re-raise
         discard_partial(partial)
         raise
 
@@ -450,13 +480,18 @@ def run_batch(
     *,
     vault: Vault | None = None,
     library_root: Path | str | None = None,
+    only: Collection[Path] | None = None,
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
 ) -> BatchResult:
     """Process every video under `path`, mirroring the folder structure into `out_dir`.
 
-    A failure in one file is recorded and the run continues. Ctrl+C stops the run and
-    returns what was done so far with `interrupted=True`.
+    A failure in one file is recorded and the run continues. Ctrl+C (or cancelling
+    `hooks.cancel`) stops the run and returns what was done so far with `interrupted=True`.
+
+    `only` limits the run to these files and folders (each a file under `path`, or a folder
+    whose videos are all included). Output paths do not change; a run limited this way never
+    stores a storage snapshot, since it did not see the whole library.
 
     Output paths are relative to the library root (see `library.py`), which a real run
     records under `out_dir`. `library_root` overrides it.
@@ -465,66 +500,86 @@ def run_batch(
     time (same file, same settings) are not retried unless `options.retry_larger`, and a
     complete run over a folder stores a per-game storage snapshot. The caller owns the vault
     (opens and closes it); a dry run only reads from it.
+
+    A real run holds the output folder's lock (see `lock.py`): raises LockError, with nothing
+    written, if another run is using that folder.
     """
     hooks = hooks or BatchHooks()
     source = Path(path)
-    out = Path(out_dir)
+    # Absolute from here on: output paths end up in the vault and the quarantine manifest,
+    # which are read later from whatever folder the user happens to be in.
+    out = Path(out_dir).resolve()
     library = check_paths(source, out, library_root)
     root = library.path
 
     files = scan(source, exclude=out, root=root)  # never rescan our own results
-    try:
-        replaced = replaced_paths(root)
-    except QuarantineError as exc:
-        raise BatchError(str(exc)) from exc
-    if library.needs_write and files and not options.dry_run:
+    if only is not None:
+        files = select_files(files, only)
+    # A dry run only reads, so it may run next to anything.
+    with nullcontext() if options.dry_run else output_lock(out, "compress"):
         try:
-            write_marker(out, root)
-        except OSError as exc:
-            raise BatchError(f"could not record the library root under {out}: {exc}") from exc
-    result = BatchResult(dry_run=options.dry_run)
-    session = VaultSession(vault, dry_run=options.dry_run)
-    if session.writable:
-        enc = options.encode
-        session.run_id = session.call(
-            lambda v: v.start_run(
-                source_root=root,
-                out_dir=out,
-                preset=enc.preset.name,
-                encoder=enc.encoder.value,
-                audio=enc.audio,
-            )
-        )
-
-    try:
-        for index, video in enumerate(files, start=1):
-            if hooks.on_file is not None:
-                hooks.on_file(index, len(files), video)
+            replaced = replaced_paths(root)
+        except QuarantineError as exc:
+            raise BatchError(str(exc)) from exc
+        if library.needs_write and files and not options.dry_run:
             try:
-                file_result = process_file(
-                    video,
-                    out,
-                    options,
-                    hooks,
-                    session=session,
-                    replaced=replaced,
-                    ffmpeg=ffmpeg,
-                    ffprobe=ffprobe,
+                write_marker(out, root)
+            except OSError as exc:
+                raise BatchError(f"could not record the library root under {out}: {exc}") from exc
+        result = BatchResult(dry_run=options.dry_run)
+        session = VaultSession(vault, dry_run=options.dry_run)
+        if session.writable:
+            enc = options.encode
+            session.run_id = session.call(
+                lambda v: v.start_run(
+                    source_root=root,
+                    out_dir=out,
+                    preset=enc.preset.name,
+                    encoder=enc.encoder.value,
+                    audio=enc.audio,
                 )
-            except Exception as exc:  # a bug or odd I/O error in one file must not end the run
-                file_result = FileResult(video, Status.FAILED, f"{type(exc).__name__}: {exc}")
-            result.results.append(file_result)
-            # Logged only once the file is finished (for COMPRESSED: after the commit).
-            _record(session, file_result, options)
-            if hooks.on_result is not None:
-                hooks.on_result(file_result)
-    except KeyboardInterrupt:
-        result.interrupted = True
+            )
 
-    whole_library = source.is_dir() and source.resolve() == root
-    _finish_run(session, result, root, whole_library=whole_library)
-    result.vault_warning = session.warning
-    return result
+        try:
+            for index, video in enumerate(files, start=1):
+                check(hooks.cancel)
+                if hooks.on_file is not None:
+                    hooks.on_file(index, len(files), video)
+                try:
+                    file_result = process_file(
+                        video,
+                        out,
+                        options,
+                        hooks,
+                        session=session,
+                        replaced=replaced,
+                        ffmpeg=ffmpeg,
+                        ffprobe=ffprobe,
+                    )
+                except Exception as exc:  # a bug or odd I/O error in one file must not end the run
+                    file_result = FileResult(video, Status.FAILED, f"{type(exc).__name__}: {exc}")
+                result.results.append(file_result)
+                # Logged only once the file is finished (for COMPRESSED: after the commit).
+                _record(session, file_result, options)
+                if hooks.on_result is not None:
+                    hooks.on_result(file_result)
+        except (KeyboardInterrupt, Cancelled):
+            result.interrupted = True
+
+        whole_library = source.is_dir() and source.resolve() == root and only is None
+        _finish_run(session, result, root, whole_library=whole_library)
+        result.vault_warning = session.warning
+        return result
+
+
+def select_files(files: list[VideoFile], only: Collection[Path]) -> list[VideoFile]:
+    """The files that are, or are inside, one of the paths in `only` (order kept)."""
+    wanted = [Path(p).resolve() for p in only]
+    return [
+        video
+        for video in files
+        if any(video.path.resolve() == w or video.path.resolve().is_relative_to(w) for w in wanted)
+    ]
 
 
 def _record(session: VaultSession, result: FileResult, options: BatchOptions) -> None:

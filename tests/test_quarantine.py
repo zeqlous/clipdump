@@ -8,9 +8,11 @@ retention period the user set can ever delete them.
 from __future__ import annotations
 
 import builtins
+import dataclasses
 import json
 import os
 import shutil
+import subprocess
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -21,7 +23,9 @@ import pytest
 from clipdump.core import quarantine as q
 from clipdump.core.batch import BatchOptions, Status, run_batch
 from clipdump.core.encoder import EncodeOptions
+from clipdump.core.outputs import OUTPUT_TAG
 from clipdump.core.presets import Encoder, get_preset
+from clipdump.core.probe import probe
 from clipdump.core.quarantine import (
     MANIFEST_NAME,
     PurgeRefused,
@@ -61,6 +65,13 @@ class FakeStdin:
         return self._tty
 
 
+def fake_terminal(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    """A person at a real terminal who types `answer`."""
+    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=True))
+    monkeypatch.setattr(q, "_is_console", lambda _stream: True)
+    monkeypatch.setattr(builtins, "input", lambda prompt="": answer)
+
+
 class Library:
     """A compressed library in tmp_path: lib/Game/a.mp4 + b.mp4, outputs in out/."""
 
@@ -91,7 +102,9 @@ class Library:
 
     def replace_all(self, now: datetime = NOW) -> list[q.MoveResult]:
         return confirm_and_replace(
-            self.plan(), ask=lambda _prompt: "replace", interactive=True, now=now
+            self.plan(),
+            confirm=q.terminal_confirmation(lambda _prompt: "replace", interactive=True),
+            now=now,
         )
 
 
@@ -136,6 +149,85 @@ def test_plan_skips_an_output_that_no_longer_matches(lib: Library) -> None:
     assert "modified time" in plan.skipped[0].reason
 
 
+def test_plan_skips_an_output_of_another_length(
+    lib: Library, tmp_path: Path, make_clip: Callable[..., Path]
+) -> None:
+    """A cut-off output with the right modified time must never replace an original."""
+    shorter = make_clip(tmp_path / "short.mp4", duration=0.3, size="64x36", audio_tracks=0)
+    mtime = lib.output("b.mp4").stat().st_mtime_ns
+    shutil.copyfile(shorter, lib.output("b.mp4"))
+    os.utime(lib.output("b.mp4"), ns=(mtime, mtime))
+    assert lib.output("b.mp4").stat().st_size < lib.source("b.mp4").stat().st_size
+
+    plan = lib.plan()
+    assert [c.source.name for c in plan.candidates] == ["a.mp4"]
+    (skipped,) = plan.skipped
+    assert skipped.path.name == "b.mp4" and "lengths differ" in skipped.reason
+
+
+# --- Relative paths (review H3) ---------------------------------------------------------------
+
+
+def test_relative_out_survives_changing_folders(
+    tmp_path: Path, tiny_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compress, replace and restore, each from a different working folder."""
+    source = tmp_path / "lib" / "Game" / "a.mp4"
+    source.parent.mkdir(parents=True)
+    shutil.copy2(tiny_clip, source)
+    original = source.read_bytes()
+    out = tmp_path / "out"
+    folders = [tmp_path / name for name in ("second", "third")]
+    for folder in folders:
+        folder.mkdir()
+
+    monkeypatch.chdir(tmp_path)
+    with Vault.open(default_vault_path("out")) as vault:
+        (only,) = run_batch("lib", "out", OPTIONS, vault=vault).results
+    assert only.output == (out / "Game" / "a.mp4").resolve()
+
+    monkeypatch.chdir(folders[0])
+    with Vault.open(default_vault_path(out)) as vault:
+        plan = plan_replace(tmp_path / "lib", vault.compressed_outputs())
+    assert len(plan.candidates) == 1, plan.skipped
+    (replaced,) = confirm_and_replace(plan, confirm=lambda request: request.word)
+    assert replaced.ok and replaced.entry is not None
+    entry = replaced.entry
+    for stored in (entry.original, entry.quarantined, entry.replacement, entry.output):
+        assert Path(stored).is_absolute()
+
+    monkeypatch.chdir(folders[1])
+    (restored,) = restore(tmp_path / "lib", None)
+    assert restored.ok, restored.detail
+    assert source.read_bytes() == original
+    assert (out / "Game" / "a.mp4").is_file()
+    assert list(folders[0].iterdir()) == list(folders[1].iterdir()) == []
+
+
+def test_relative_paths_from_an_older_version_are_refused(
+    lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # even where the relative path happens to exist
+    relative = str(Path("out", "Game", "a.mp4"))
+    with Vault.open(default_vault_path(lib.out)) as vault:
+        records = [
+            dataclasses.replace(r, output_path=relative)
+            for r in vault.compressed_outputs()
+            if r.relative.endswith("a.mp4")
+        ]
+    plan = plan_replace(lib.root, records)
+    assert plan.candidates == () and "relative path" in plan.skipped[0].reason
+
+    lib.replace_all()
+    entries = [dataclasses.replace(e, output=relative) for e in load_manifest(lib.root)]
+    q.save_manifest(lib.root, entries)
+    before = snapshot(lib.root)
+    results = restore(lib.root, None)
+    assert [r.ok for r in results] == [False, False]
+    assert all("relative path" in r.detail for r in results)
+    assert snapshot(lib.root) == before
+
+
 # --- The confirmation gate --------------------------------------------------------------------
 
 
@@ -148,7 +240,9 @@ def test_refuses_without_an_interactive_terminal(
     monkeypatch.setattr(builtins, "input", lambda prompt="": asked.append(prompt) or "replace")
 
     with pytest.raises(ReplaceRefused, match="interactive terminal"):
-        confirm_and_replace(lib.plan(), ask=input, interactive=q.is_interactive())
+        confirm_and_replace(
+            lib.plan(), confirm=q.terminal_confirmation(input, interactive=q.is_interactive())
+        )
     assert asked == []  # not even asked
     assert snapshot(lib.root) == before_lib
     assert snapshot(lib.out) == before_out
@@ -160,14 +254,47 @@ def test_wrong_answer_changes_nothing(
     lib: Library, monkeypatch: pytest.MonkeyPatch, answer: str
 ) -> None:
     before_lib, before_out = snapshot(lib.root), snapshot(lib.out)
-    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=True))
-    monkeypatch.setattr(builtins, "input", lambda prompt="": answer)
+    fake_terminal(monkeypatch, answer)
 
     with pytest.raises(ReplaceRefused, match="did not type"):
-        confirm_and_replace(lib.plan(), ask=input, interactive=q.is_interactive())
+        confirm_and_replace(
+            lib.plan(), confirm=q.terminal_confirmation(input, interactive=q.is_interactive())
+        )
     assert snapshot(lib.root) == before_lib
     assert snapshot(lib.out) == before_out
     assert not quarantine_root(lib.root).exists()
+
+
+ASK_WHO = """
+import sys
+from pathlib import Path
+from clipdump.core.quarantine import is_interactive
+Path(sys.argv[1]).write_text(f"{sys.stdin.isatty()} {is_interactive()}")
+"""
+
+
+def test_nul_is_not_a_terminal(tmp_path: Path) -> None:
+    """Windows calls NUL a terminal, and scripts and scheduled tasks often have it as input."""
+    answer = tmp_path / "answer.txt"
+    cmd = [sys.executable, "-c", ASK_WHO, str(answer)]
+    subprocess.run(cmd, stdin=subprocess.DEVNULL, check=True)
+    isatty, interactive = answer.read_text().split()
+    assert interactive == "False"
+    if sys.platform == "win32":
+        assert isatty == "True"  # the trap this test is about
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows consoles")
+def test_a_real_console_is_a_terminal(tmp_path: Path) -> None:
+    answer = tmp_path / "answer.txt"
+    hidden = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=0)
+    subprocess.run(
+        [sys.executable, "-c", ASK_WHO, str(answer)],
+        creationflags=subprocess.CREATE_NEW_CONSOLE,
+        startupinfo=hidden,
+        check=True,
+    )
+    assert answer.read_text() == "True True"
 
 
 def test_end_of_input_counts_as_no(lib: Library) -> None:
@@ -175,7 +302,7 @@ def test_end_of_input_counts_as_no(lib: Library) -> None:
         raise EOFError
 
     with pytest.raises(ReplaceRefused):
-        confirm_and_replace(lib.plan(), ask=eof, interactive=True)
+        confirm_and_replace(lib.plan(), confirm=q.terminal_confirmation(eof, interactive=True))
     assert lib.source().read_bytes() == lib.originals["a.mp4"]
 
 
@@ -187,10 +314,11 @@ def test_success_quarantines_originals_and_puts_outputs_in_place(
 ) -> None:
     outputs = {name: lib.output(name).read_bytes() for name in ("a.mp4", "b.mp4")}
     mtime = lib.source().stat().st_mtime_ns
-    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=True))
-    monkeypatch.setattr(builtins, "input", lambda prompt="": "  replace\n")
+    fake_terminal(monkeypatch, "  replace\n")
 
-    results = confirm_and_replace(lib.plan(), ask=input, interactive=q.is_interactive(), now=NOW)
+    results = confirm_and_replace(
+        lib.plan(), confirm=q.terminal_confirmation(input, interactive=q.is_interactive()), now=NOW
+    )
 
     assert all(r.ok for r in results) and len(results) == 2
     for name in ("a.mp4", "b.mp4"):
@@ -337,6 +465,110 @@ def test_purge_keeps_an_original_whose_replacement_is_gone(lib: Library) -> None
     assert results["b.mp4"].ok
 
 
+def _expired(lib: Library) -> None:
+    lib.replace_all(now=NOW - timedelta(days=10))
+    save_retention(lib.root, 1)
+
+
+def _kept(lib: Library, name: str = "a.mp4") -> str:
+    """Purge, check that only `name` was kept, and return why."""
+    preview = purge(lib.root, now=NOW, dry_run=True)
+    results = {r.path.name: r for r in purge(lib.root, now=NOW).results}
+    assert {r.path.name for r in preview.removed} == {"a.mp4", "b.mp4"} - {name}
+    assert not results[name].ok
+    assert lib.quarantined(name).read_bytes() == lib.originals[name]
+    states = {Path(e.original).name: e.state for e in load_manifest(lib.root)}
+    assert states[name] == State.REPLACED
+    assert all(r.ok for other, r in results.items() if other != name)
+    return results[name].detail
+
+
+def test_purge_keeps_an_original_whose_replacement_changed_size(lib: Library) -> None:
+    _expired(lib)
+    mtime = lib.source().stat().st_mtime_ns
+    with lib.source().open("ab") as handle:
+        handle.write(b"x")
+    os.utime(lib.source(), ns=(mtime, mtime))
+    assert "changed since it was put in place" in _kept(lib)
+
+
+def test_purge_keeps_an_original_whose_replacement_has_another_mtime(lib: Library) -> None:
+    _expired(lib)
+    mtime = lib.source().stat().st_mtime_ns
+    os.utime(lib.source(), ns=(mtime, mtime + 100))
+    assert "modified time" in _kept(lib)
+
+
+def test_purge_keeps_an_original_whose_replacement_is_unreadable(lib: Library) -> None:
+    """The same size and mtime, but no longer a video (a disk error, for example)."""
+    _expired(lib)
+    stat = lib.source().stat()
+    lib.source().write_bytes(b"\0" * stat.st_size)
+    os.utime(lib.source(), ns=(stat.st_mtime_ns, stat.st_mtime_ns))
+    assert "could not be compared" in _kept(lib)
+
+
+def _stand_in(lib: Library, clip: Path) -> None:
+    """Put `clip` where a.mp4's replacement is, with everything the cheap checks look at
+    (size in the manifest, modified time) matching, so only the content gives it away."""
+    mtime = lib.source().stat().st_mtime_ns
+    shutil.copyfile(clip, lib.source())
+    os.utime(lib.source(), ns=(mtime, mtime))
+    size = lib.source().stat().st_size
+    entries = [
+        dataclasses.replace(e, replacement_bytes=size) if e.original.endswith("a.mp4") else e
+        for e in load_manifest(lib.root)
+    ]
+    q.save_manifest(lib.root, entries)
+
+
+def test_purge_keeps_an_original_whose_replacement_has_no_tag(
+    lib: Library, tiny_clip: Path
+) -> None:
+    _expired(lib)
+    _stand_in(lib, tiny_clip)  # the same clip, but not made by clipdump
+    assert "clipdump's tag" in _kept(lib)
+
+
+def test_purge_keeps_an_original_whose_replacement_has_another_length(
+    lib: Library, tmp_path: Path, make_clip: Callable[..., Path]
+) -> None:
+    tagged = ["-movflags", "use_metadata_tags", "-metadata", "clipdump=compress 0"]
+    longer = make_clip(tmp_path / "l.mp4", duration=2.0, size="160x90", output_args=tagged)
+    _expired(lib)
+    _stand_in(lib, longer)
+    assert "length differs" in _kept(lib)
+
+
+@pytest.mark.parametrize("sneaky", [False, True])
+def test_purge_never_deletes_outside_the_quarantine(
+    lib: Library, tmp_path: Path, sneaky: bool
+) -> None:
+    """A manifest edited by hand (or damaged) must not turn purge into "delete any file"."""
+    _expired(lib)
+    outside = tmp_path / "elsewhere" / "a.mp4"
+    outside.parent.mkdir()
+    shutil.copy2(lib.quarantined(), outside)  # valid in every other way
+    through = quarantine_root(lib.root) / ".." / ".." / "elsewhere" / "a.mp4"
+    path = through if sneaky else outside
+    entries = [
+        dataclasses.replace(e, quarantined=str(path)) if e.original.endswith("a.mp4") else e
+        for e in load_manifest(lib.root)
+    ]
+    q.save_manifest(lib.root, entries)
+    assert "not inside the quarantine folder" in _kept(lib)
+    assert outside.read_bytes() == lib.originals["a.mp4"]
+
+
+def test_restore_never_purges(lib: Library) -> None:
+    """Long past the retention period: asking for an original back must not delete it."""
+    _expired(lib)
+    (result,) = restore(lib.root, [lib.source("a.mp4")], now=NOW)
+    assert result.ok, result.detail
+    assert lib.source("a.mp4").read_bytes() == lib.originals["a.mp4"]
+    assert lib.quarantined("b.mp4").read_bytes() == lib.originals["b.mp4"]  # not asked for: kept
+
+
 def test_retention_off_turns_purging_off_again(lib: Library) -> None:
     lib.replace_all(now=NOW - timedelta(days=10))
     save_retention(lib.root, 1)
@@ -369,9 +601,23 @@ def test_replaced_files_are_never_reencoded_by_compress(lib: Library) -> None:
     with Vault.open(default_vault_path(lib.out)) as vault:
         result = run_batch(lib.root, lib.out, OPTIONS, vault=vault)
     assert {r.status for r in result.results} == {Status.SKIPPED}
-    details = {r.detail for r in result.results}
-    assert details <= {"replaced by clipdump (original in quarantine)", "already a clipdump output"}
+    # The manifest check, not the tag check behind it, which would give another reason.
+    assert {r.detail for r in result.results} == {"replaced by clipdump (original in quarantine)"}
     assert not lib.output("a.mp4").exists()  # nothing new was written
+
+
+def test_a_replaced_file_that_lost_its_tag_is_still_not_reencoded(lib: Library) -> None:
+    """Remuxed by another tool without metadata: only the manifest still knows the file."""
+    lib.replace_all()
+    for name in ("a.mp4", "b.mp4"):
+        stripped = lib.source(name).with_name("stripped.mp4")
+        cmd = ["ffmpeg", "-v", "error", "-i", str(lib.source(name)), "-map", "0", "-c", "copy"]
+        subprocess.run([*cmd, "-map_metadata", "-1", str(stripped)], check=True)
+        stripped.replace(lib.source(name))
+        assert OUTPUT_TAG not in probe(lib.source(name)).tags
+    result = run_batch(lib.root, lib.out, OPTIONS)
+    assert {r.detail for r in result.results} == {"replaced by clipdump (original in quarantine)"}
+    assert not lib.output("a.mp4").exists()
 
 
 def test_damaged_manifest_stops_compress_and_replace(lib: Library) -> None:
@@ -404,7 +650,12 @@ def test_purge_confirmation_refuses_without_a_terminal(
     asked: list[str] = []
     monkeypatch.setattr(builtins, "input", lambda prompt="": asked.append(prompt) or "purge")
     with pytest.raises(PurgeRefused, match="interactive terminal"):
-        confirm_and_purge(lib.root, preview, ask=input, interactive=q.is_interactive(), now=NOW)
+        confirm_and_purge(
+            lib.root,
+            preview,
+            confirm=q.terminal_confirmation(input, interactive=q.is_interactive()),
+            now=NOW,
+        )
     assert asked == []
     assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
 
@@ -413,7 +664,12 @@ def test_purge_confirmation_refuses_without_a_terminal(
 def test_purge_confirmation_wrong_answer_deletes_nothing(lib: Library, answer: str) -> None:
     preview = _due(lib)
     with pytest.raises(PurgeRefused, match="did not type"):
-        confirm_and_purge(lib.root, preview, ask=lambda _p: answer, interactive=True, now=NOW)
+        confirm_and_purge(
+            lib.root,
+            preview,
+            confirm=q.terminal_confirmation(lambda _p: answer, interactive=True),
+            now=NOW,
+        )
     assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
     assert {e.state for e in load_manifest(lib.root)} == {State.REPLACED}
 
@@ -422,8 +678,139 @@ def test_purge_confirmation_deletes_exactly_what_was_listed(lib: Library) -> Non
     preview = _due(lib)
     shown = q.PurgeReport(preview.retention_days, preview.results[:1], True)  # only one listed
     report = confirm_and_purge(
-        lib.root, shown, ask=lambda _p: " purge\n", interactive=True, now=NOW
+        lib.root,
+        shown,
+        confirm=q.terminal_confirmation(lambda _p: " purge\n", interactive=True),
+        now=NOW,
     )
     assert len(report.removed) == 1
     remaining = [lib.quarantined(n).exists() for n in ("a.mp4", "b.mp4")]
     assert sorted(remaining) == [False, True]
+
+
+# --- Setting a retention period (asks first; a cancel keeps the previous period) --------------
+
+
+def _replaced_long_ago(lib: Library, previous: int | None) -> None:
+    lib.replace_all(now=NOW - timedelta(days=10))
+    save_retention(lib.root, previous)
+
+
+def test_retention_preview_uses_the_new_period_without_saving_it(lib: Library) -> None:
+    _replaced_long_ago(lib, 30)
+    preview = q.retention_preview(lib.root, 1, now=NOW)
+    assert preview.dry_run and preview.retention_days == 1 and len(preview.removed) == 2
+    assert load_retention(lib.root) == 30
+    assert lib.quarantined("a.mp4").is_file()
+
+
+@pytest.mark.parametrize("previous", [None, 30])
+@pytest.mark.parametrize("answer", [None, "", "yes", "replace"])
+def test_a_refused_retention_keeps_the_previous_period(
+    lib: Library, previous: int | None, answer: str | None
+) -> None:
+    _replaced_long_ago(lib, previous)
+    preview = q.retention_preview(lib.root, 1, now=NOW)
+    with pytest.raises(PurgeRefused):
+        q.confirm_and_set_retention(lib.root, 1, preview, confirm=lambda _r: answer, now=NOW)
+    assert load_retention(lib.root) == previous
+    assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
+    assert purge(lib.root, now=NOW).removed == ()  # nothing became due through the back door
+
+
+def test_retention_without_a_callback_is_refused_and_kept(lib: Library) -> None:
+    _replaced_long_ago(lib, None)
+    preview = q.retention_preview(lib.root, 1, now=NOW)
+    with pytest.raises(PurgeRefused, match="no way to ask"):
+        q.confirm_and_set_retention(lib.root, 1, preview, confirm=None, now=NOW)
+    assert load_retention(lib.root) is None
+
+
+def test_a_confirmed_retention_saves_and_purges_what_was_shown(lib: Library) -> None:
+    _replaced_long_ago(lib, None)
+    preview = q.retention_preview(lib.root, 1, now=NOW)
+    asked: list[q.ConfirmRequest] = []
+    report = q.confirm_and_set_retention(
+        lib.root, 1, preview, confirm=lambda r: asked.append(r) or "purge", now=NOW
+    )
+    assert [r.action for r in asked] == ["purge"] and asked[0].files == 2
+    assert load_retention(lib.root) == 1
+    assert len(report.removed) == 2 and not report.dry_run
+    assert not lib.quarantined("a.mp4").exists()
+
+
+def test_a_retention_that_makes_nothing_due_is_saved_without_asking(lib: Library) -> None:
+    _replaced_long_ago(lib, None)
+    preview = q.retention_preview(lib.root, 30, now=NOW)
+    asked: list[q.ConfirmRequest] = []
+    report = q.confirm_and_set_retention(
+        lib.root, 30, preview, confirm=lambda r: asked.append(r) or None, now=NOW
+    )
+    assert asked == [] and report.results == ()
+    assert load_retention(lib.root) == 30
+
+
+# --- The confirmation callback (invariant 7, shared by the CLI and the GUI) --------------------
+
+
+def test_replace_refuses_without_a_confirmation_callback(lib: Library) -> None:
+    before_lib, before_out = snapshot(lib.root), snapshot(lib.out)
+    with pytest.raises(ReplaceRefused, match="no way to ask"):
+        confirm_and_replace(lib.plan(), confirm=None)
+    assert snapshot(lib.root) == before_lib
+    assert snapshot(lib.out) == before_out
+    assert not quarantine_root(lib.root).exists()
+
+
+def test_purge_refuses_without_a_confirmation_callback(lib: Library) -> None:
+    preview = _due(lib)
+    with pytest.raises(PurgeRefused, match="no way to ask"):
+        confirm_and_purge(lib.root, preview, confirm=None, now=NOW)
+    assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
+
+
+def test_the_callback_is_shown_counts_and_sizes_and_must_return_the_word(lib: Library) -> None:
+    plan = lib.plan()
+    requests: list[q.ConfirmRequest] = []
+
+    def dialog(request: q.ConfirmRequest) -> str | None:
+        requests.append(request)
+        return None  # the user pressed Cancel
+
+    with pytest.raises(ReplaceRefused, match="did not type"):
+        confirm_and_replace(plan, confirm=dialog)
+    (request,) = requests
+    assert (request.action, request.word, request.files) == ("replace", "replace", 2)
+    assert request.total_bytes == plan.source_bytes
+    assert request.freed_bytes == plan.freed_bytes
+    assert lib.source().read_bytes() == lib.originals["a.mp4"]
+
+    # Asked again on the next call: no answer is remembered.
+    with pytest.raises(ReplaceRefused):
+        confirm_and_replace(plan, confirm=dialog)
+    assert len(requests) == 2
+
+
+def test_the_core_not_the_client_checks_the_word(lib: Library) -> None:
+    """A client that 'confirms' with anything but the exact word gets nowhere."""
+    with pytest.raises(ReplaceRefused):
+        confirm_and_replace(lib.plan(), confirm=lambda _request: "yes")
+    results = confirm_and_replace(lib.plan(), confirm=lambda request: request.word, now=NOW)
+    assert len(results) == 2 and all(r.ok for r in results)
+
+
+def test_purge_request_counts_the_files_and_space(lib: Library) -> None:
+    preview = _due(lib)
+    seen: list[q.ConfirmRequest] = []
+
+    def dialog(request: q.ConfirmRequest) -> str | None:
+        seen.append(request)
+        return None
+
+    with pytest.raises(PurgeRefused):
+        confirm_and_purge(lib.root, preview, confirm=dialog, now=NOW)
+    (request,) = seen
+    assert (request.action, request.word, request.files) == ("purge", "purge", 2)
+    expected = sum(r.entry.original_bytes for r in preview.removed if r.entry is not None)
+    assert request.total_bytes == request.freed_bytes == expected
+    assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()

@@ -31,7 +31,10 @@ def test_marker_round_trip(tmp_path: Path, lib: Path) -> None:
     assert list(marker_path(out).parent.iterdir()) == [marker_path(out)]  # no temp file left
 
 
-@pytest.mark.parametrize("content", ["", "not json", "[]", "{}", '{"library_root": 3}'])
+@pytest.mark.parametrize(
+    "content",
+    ["", "not json", "[]", "{}", '{"library_root": 3}', '{"library_root": "lib"}'],
+)
 def test_damaged_marker_is_an_error_unless_overridden(
     tmp_path: Path, lib: Path, content: str
 ) -> None:

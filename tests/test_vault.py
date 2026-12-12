@@ -240,9 +240,10 @@ def test_outcome_stores_ssim_and_output(vault: Vault, vault_path: Path) -> None:
         run,
         outcome("compressed", output_path="o/a.mp4", output_bytes=400, ssim_scores=(0.99, 0.97)),
     )
-    ((worst, scores, out_bytes),) = table(
-        vault_path, "SELECT ssim_worst, ssim_scores, output_bytes FROM outcomes"
+    ((worst, scores, out_bytes, out_path),) = table(
+        vault_path, "SELECT ssim_worst, ssim_scores, output_bytes, output_path FROM outcomes"
     )
+    assert out_path == str(Path("o/a.mp4").resolve())  # stored absolute, whatever was given
     assert worst == pytest.approx(0.97)
     assert scores == "[0.99, 0.97]"
     assert out_bytes == 400

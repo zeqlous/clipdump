@@ -1,0 +1,229 @@
+"""Where a library stands: every file's status, and totals per game. Backs the GUI's Library
+page. UI-free and read-only: it writes nothing, not even the library-root marker.
+
+Each file's status comes from, in order of authority:
+1. The quarantine manifest: the file is a clipdump replacement (its original is held).
+2. The filesystem: the resume check that `compress` uses (`batch.existing_output`) decides
+   whether a verified output exists, or another file is in the way. The vault is never asked
+   whether a file is done (invariant 10).
+3. The probe: unreadable, or left alone by skip-smart.
+4. The vault, as history only: the last attempt on this exact file version came out larger,
+   or failed. With no vault (or a broken one), those files simply show as not compressed yet.
+
+`decide` is the pure rule; `build_overview` gathers the facts and applies it.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+from clipdump.core.analyze import FileAnalysis, analyze_file
+from clipdump.core.batch import FileResult, Status, check_paths, existing_output
+from clipdump.core.cancel import CancelToken, check
+from clipdump.core.presets import Preset
+from clipdump.core.quarantine import replaced_paths
+from clipdump.core.scan import VideoFile, output_path, scan
+from clipdump.core.vault import LastOutcome, Vault, VaultError, fingerprint, path_key
+
+
+class FileState(StrEnum):
+    COMPRESSED = "compressed"  # a verified output exists
+    REPLACED = "replaced"  # clipdump put its output here; the original is in quarantine
+    TO_DO = "not compressed"  # compress would encode it
+    SKIPPED = "skipped"  # skip-smart leaves it alone
+    LARGER = "larger"  # last time, the output was not smaller (vault)
+    FAILED = "failed"  # last time, it failed (vault), or the source can't be checked
+    CONFLICT = "conflict"  # a different file is where its output goes
+    UNREADABLE = "unreadable"  # ffprobe could not read it
+
+
+@dataclass(frozen=True, slots=True)
+class FileStatus:
+    analysis: FileAnalysis
+    state: FileState
+    detail: str = ""
+    output: Path | None = None  # the verified output, when COMPRESSED
+    output_bytes: int | None = None
+
+    @property
+    def video(self) -> VideoFile:
+        return self.analysis.video
+
+    @property
+    def codec(self) -> str | None:
+        info = self.analysis.info
+        return info.video.codec_name if info is not None else None
+
+    @property
+    def bitrate(self) -> int | None:
+        """Overall bitrate in bits per second, from size and duration."""
+        info = self.analysis.info
+        if info is None or info.duration <= 0:
+            return None
+        return int(self.video.size_bytes * 8 / info.duration)
+
+    @property
+    def estimated_saving(self) -> int:
+        """What compressing it might still save: only for files not compressed yet."""
+        return self.analysis.estimated_saving if self.state is FileState.TO_DO else 0
+
+
+@dataclass(frozen=True, slots=True)
+class GameOverview:
+    game: str
+    files: int
+    size_bytes: int  # what the game's files take on disk now
+    estimated_saving: int  # from files not compressed yet
+    compressed: int  # files with a verified output, or already replaced by one
+    compressed_bytes: int  # disk size of those files (for replaced ones, the replacement)
+    to_do: int
+    larger: int
+    failed: int  # failed, conflict or unreadable
+    skipped: int
+
+    @property
+    def compressed_share(self) -> float:
+        """Fraction of the game's size whose files are compressed (0 to 1)."""
+        return self.compressed_bytes / self.size_bytes if self.size_bytes > 0 else 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryOverview:
+    library_root: Path
+    out_dir: Path
+    files: tuple[FileStatus, ...]
+    games: tuple[GameOverview, ...]
+    vault_warning: str | None = None  # the vault could not be read; history is missing
+
+    def files_of(self, game: str) -> list[FileStatus]:
+        return [f for f in self.files if f.video.game == game]
+
+
+# --- Pure ---------------------------------------------------------------------------------------
+
+
+def decide(
+    analysis: FileAnalysis,
+    *,
+    replaced: bool,
+    existing: FileResult | None,
+    last: LastOutcome | None,
+) -> FileStatus:
+    """A file's status from the facts about it. `existing` is the resume check's result (None:
+    no output yet); `last` is the vault's newest outcome for this path, if any."""
+    if replaced:
+        return FileStatus(analysis, FileState.REPLACED, "original held in quarantine")
+    if existing is not None:
+        if existing.status is Status.RESUMED:
+            return FileStatus(
+                analysis,
+                FileState.COMPRESSED,
+                "verified output exists",
+                existing.output,
+                existing.output_bytes,
+            )
+        state = FileState.CONFLICT if existing.status is Status.CONFLICT else FileState.FAILED
+        return FileStatus(analysis, state, existing.detail)
+    if analysis.error is not None:
+        return FileStatus(analysis, FileState.UNREADABLE, analysis.error)
+    if analysis.skip is not None:
+        return FileStatus(analysis, FileState.SKIPPED, analysis.skip)
+    if last is not None and last.fingerprint == fingerprint(analysis.video):
+        when = last.recorded_at.astimezone().strftime("%Y-%m-%d")
+        settings = f"{last.preset}/{last.encoder}"
+        if last.status == "larger":
+            return FileStatus(
+                analysis, FileState.LARGER, f"output was not smaller ({when}, {settings})"
+            )
+        if last.status == "failed":
+            return FileStatus(analysis, FileState.FAILED, f"{last.detail} ({when}, {settings})")
+    return FileStatus(analysis, FileState.TO_DO)
+
+
+def summarize(files: Iterable[FileStatus]) -> list[GameOverview]:
+    """One row per game, in the order games first appear."""
+    grouped: dict[str, list[FileStatus]] = {}
+    for status in files:
+        grouped.setdefault(status.video.game, []).append(status)
+    done = (FileState.COMPRESSED, FileState.REPLACED)
+    bad = (FileState.FAILED, FileState.CONFLICT, FileState.UNREADABLE)
+    rows: list[GameOverview] = []
+    for game, items in grouped.items():
+        compressed = [f for f in items if f.state in done]
+        rows.append(
+            GameOverview(
+                game=game,
+                files=len(items),
+                size_bytes=sum(f.video.size_bytes for f in items),
+                estimated_saving=sum(f.estimated_saving for f in items),
+                compressed=len(compressed),
+                compressed_bytes=sum(f.video.size_bytes for f in compressed),
+                to_do=sum(1 for f in items if f.state is FileState.TO_DO),
+                larger=sum(1 for f in items if f.state is FileState.LARGER),
+                failed=sum(1 for f in items if f.state in bad),
+                skipped=sum(1 for f in items if f.state is FileState.SKIPPED),
+            )
+        )
+    return rows
+
+
+# --- Runner -------------------------------------------------------------------------------------
+
+
+def _vault_history(vault: Vault | None) -> tuple[dict[str, LastOutcome], str | None]:
+    if vault is None:
+        return {}, None
+    try:
+        return vault.latest_outcomes(), None
+    except (sqlite3.Error, VaultError) as exc:
+        return {}, f"could not read the vault ({exc}); past results are not shown"
+
+
+def build_overview(
+    path: Path | str,
+    out_dir: Path | str,
+    preset: Preset,
+    *,
+    library_root: Path | str | None = None,
+    vault: Vault | None = None,
+    on_file: Callable[[int, int, VideoFile], None] | None = None,
+    cancel: CancelToken | None = None,
+    ffprobe: str = "ffprobe",
+) -> LibraryOverview:
+    """Probe every video under `path` and work out where it stands against `out_dir`.
+
+    Raises BatchError for a bad source/output/root combination, ScanError for a missing path,
+    QuarantineError for a damaged quarantine manifest, and Cancelled if `cancel` is
+    cancelled (checked before each file). Writes nothing.
+    """
+    library = check_paths(path, out_dir, library_root)
+    root = library.path
+    out = Path(out_dir).resolve()
+    files = scan(path, exclude=out, root=root)
+    replaced = replaced_paths(root)
+    history, warning = _vault_history(vault)
+
+    statuses: list[FileStatus] = []
+    for index, video in enumerate(files, start=1):
+        check(cancel)
+        if on_file is not None:
+            on_file(index, len(files), video)
+        analysis = analyze_file(video, preset, ffprobe=ffprobe)
+        key = path_key(video.path)
+        existing = None
+        if key not in replaced and output_path(video, out).exists():
+            existing = existing_output(video, out, ffprobe=ffprobe)
+        statuses.append(
+            decide(analysis, replaced=key in replaced, existing=existing, last=history.get(key))
+        )
+    return LibraryOverview(
+        library_root=root,
+        out_dir=out,
+        files=tuple(statuses),
+        games=tuple(summarize(statuses)),
+        vault_warning=warning,
+    )

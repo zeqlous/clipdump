@@ -32,8 +32,9 @@ class ActionBar(QFrame):
         self.setFixedHeight(60)
 
     def say(self, summary: str, note: str = "", *, tone: str = "text") -> None:
-        """`summary` in bold, with `note` below it."""
+        """`summary` in bold, with `note` below it. Either may be empty."""
         set_text(self.summary, summary, tone)
+        self.summary.setVisible(bool(summary))
         self.note.setText(note)
         self.note.setVisible(bool(note))
 

@@ -15,6 +15,7 @@ from clipdump.core.compile import (
     compile_clips,
     concat_list,
     mismatches,
+    odd_clips,
     plan_compile,
 )
 from clipdump.core.encoder import EncodeOptions, partial_path
@@ -194,3 +195,15 @@ def test_ctrl_c_removes_partial_and_scratch(
     assert not final.exists()
     assert not partial_path(final).exists()
     assert not list(tmp_path.glob(".clipdump-compile-*"))
+
+
+def test_odd_clips_says_what_is_different_in_plain_words() -> None:
+    same, big = info("a.mp4"), info("b.mp4", width=2560, height=1440, codec_name="hevc")
+    silent = dataclasses.replace(info("c.mp4"), audio_streams=())
+    assert odd_clips([same, same]) == ()
+    assert [(o.number, o.differences) for o in odd_clips([same, big, same, silent])] == [
+        (2, ("picture size", "codec")),
+        (4, ("sound",)),
+    ]
+    for clips in ([same, same], [same, big], [same, silent]):
+        assert bool(odd_clips(clips)) == bool(mismatches(clips))

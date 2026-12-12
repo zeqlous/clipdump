@@ -56,6 +56,11 @@ def listing(names: Sequence[str]) -> str:
     return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def picture(width: int, height: int, fps: float) -> str:
+    """`1920 x 1080, 60 fps`, with a real multiplication sign."""
+    return f"{width} \u00d7 {height}, {fps:.4g} fps"
+
+
 def shorten(words: str, most: int = 46) -> str:
     return words if len(words) <= most else words[: most - 1].rstrip() + "\u2026"
 

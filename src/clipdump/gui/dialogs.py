@@ -110,6 +110,11 @@ def open_folder(path: Path) -> None:
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
 
+def open_file(path: Path) -> None:
+    """Open a file in the app Windows uses for it."""
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+
 VIDEO_FILTER = "Videos (*.mp4 *.mkv *.mov *.m4v *.avi *.webm *.flv *.ts *.wmv);;All files (*)"
 OUTPUT_FILTER = "MP4 (*.mp4);;Matroska (*.mkv);;QuickTime (*.mov);;M4V (*.m4v)"
 

@@ -22,8 +22,8 @@ from PySide6.QtWidgets import (
 from clipdump import __version__
 from clipdump.gui.controls import Item, box, button, rule, text
 from clipdump.gui.pages.base import Page
-from clipdump.gui.pages.clip_tools import ClipToolsPage
 from clipdump.gui.pages.compress import CompressPage
+from clipdump.gui.pages.edit import EditPage
 from clipdump.gui.pages.folders import FoldersPage
 from clipdump.gui.pages.overview import OverviewPage
 from clipdump.gui.pages.quarantine import QuarantinePage
@@ -48,7 +48,7 @@ class MainWindow(QMainWindow):
         self.pages: list[Page] = [
             self.overview,
             self.compress,
-            ClipToolsPage(self.session),
+            EditPage(self.session),
             QuarantinePage(self.session),
             StatsPage(self.session),
             self.folders,

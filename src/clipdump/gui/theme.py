@@ -189,6 +189,7 @@ def stylesheet(t: Mapping[str, str], name: str) -> str:
     QFrame[look="well"] {{ background: {t["page"]}; border: 0; border-radius: 6px; }}
     QFrame[look="bar"] {{ background: {t["surface"]}; border: 0;
         border-top: 1px solid {t["border"]}; }}
+    QFrame[look="screen"] {{ background: #000000; border: 0; }}
     QFrame[look="rule"] {{ background: {t["border"]}; border: 0; }}
     QFrame[look="segments"] {{ background: {t["sunken"]}; border: 0; border-radius: 8px; }}
 

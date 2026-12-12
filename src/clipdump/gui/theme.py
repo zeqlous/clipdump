@@ -124,7 +124,9 @@ def install(app: QApplication, mode: str = "system") -> None:
         if _mode == "system":
             apply(app, dark=scheme == Qt.ColorScheme.Dark)
 
-    app.styleHints().colorSchemeChanged.connect(windows_changed)
+    if not app.property("followsWindows"):  # connect once, however often it is installed
+        app.setProperty("followsWindows", True)
+        app.styleHints().colorSchemeChanged.connect(windows_changed)
     set_mode(app, mode)
 
 

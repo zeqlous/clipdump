@@ -14,7 +14,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QSettings, Signal
 
 from clipdump.core.overview import LibraryOverview
-from clipdump.core.presets import DEFAULT_PRESET, PRESETS
+from clipdump.core.presets import DEFAULT_PRESET, PRESETS, get_preset
 from clipdump.core.setup import no_output_yet
 from clipdump.core.sources import SourcesError, load_layout
 from clipdump.core.vault import default_vault_path
@@ -107,3 +107,10 @@ class Session(QObject):
     def preset_name(self) -> str:
         name = self.choice("preset", DEFAULT_PRESET)
         return name if name in PRESETS else DEFAULT_PRESET
+
+    def set_preset(self, name: str) -> None:
+        """The quality to compress with. All estimates in the app follow it."""
+        if name != self.preset_name:
+            self.remember("preset", name)
+            if self.overview is not None:
+                self.set_overview(self.overview.for_preset(get_preset(name)))

@@ -13,7 +13,7 @@ Presentation only: pages hand in rows of cells and get back the keys of the rows
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
     QHeaderView,
+    QLayout,
     QSizePolicy,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -58,7 +59,7 @@ HEADER = 36
 ROW = 40
 ROW_IN_DIALOG = 32
 CHECK_WIDTH = 44
-NAME_MIN = 180  # the stretch column keeps at least this before other columns are dropped
+NAME_MIN = 230  # the stretch column keeps at least this before other columns are dropped
 BAR_TRACK = 110  # room for the bar itself, beside its value
 
 _LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -319,6 +320,8 @@ class Table(QTableView):
         self._anchor = -1  # where a Shift+click range starts
         self._dragging = -1
         self._needed: list[int] = []
+        self.all_rows: list[Row] = []
+        self._filter: Callable[[Row], bool] = lambda _row: True
 
         self.model_ = _Model(self.columns, mode == "check")
         self.setModel(self.model_)
@@ -357,9 +360,10 @@ class Table(QTableView):
         scroll = self.verticalScrollBar().value()
         state = self.model_.state
         self.model_.beginResetModel()
-        state.rows = self._in_order(list(rows))
+        self.all_rows = self._in_order(list(rows))
+        state.rows = [row for row in self.all_rows if row.pinned or self._filter(row)]
         before = len(state.checked)
-        state.checked &= {row.key for row in state.rows if row.checkable}
+        state.checked &= {row.key for row in self.all_rows if row.checkable}
         self.model_.endResetModel()
         self.hovered = self._anchor = -1
         self._measure()
@@ -368,6 +372,11 @@ class Table(QTableView):
         self.verticalScrollBar().setValue(scroll)
         if len(state.checked) != before:
             self.checked_changed.emit()
+
+    def set_filter(self, shows: Callable[[Row], bool]) -> None:
+        """Show only some of the rows. Hidden rows keep their ticks."""
+        self._filter = shows
+        self.set_rows(self.all_rows)
 
     def _in_order(self, rows: list[Row]) -> list[Row]:
         if self.sorted_by >= 0:
@@ -384,13 +393,14 @@ class Table(QTableView):
 
     def sort_by(self, column: int, *, descending: bool) -> None:
         self.sorted_by, self.descending = column, descending
-        self.set_rows(self.rows)
+        self.set_rows(self.all_rows)
 
     def _heading_clicked(self, section: int) -> None:
         column = section - self.model_.offset
         if column < 0:
             possible = {row.key for row in self.rows if row.checkable}
-            self.set_checked(set() if possible <= self.model_.state.checked else possible)
+            checked = self.model_.state.checked
+            self.set_checked(checked - possible if possible <= checked else checked | possible)
         elif self.sortable:
             same = column == self.sorted_by
             numbers = self.columns[column].kind != "text"  # biggest first on the first click
@@ -412,11 +422,11 @@ class Table(QTableView):
         return self.mode == "one" and self.currentIndex().row() == row
 
     def checked(self) -> list[Hashable]:
-        """The keys of the ticked rows, from top to bottom."""
-        return [row.key for row in self.rows if row.key in self.model_.state.checked]
+        """The keys of the ticked rows, also of hidden ones, from top to bottom."""
+        return [row.key for row in self.all_rows if row.key in self.model_.state.checked]
 
     def set_checked(self, keys: Iterable[Hashable]) -> None:
-        allowed = {row.key for row in self.rows if row.checkable}
+        allowed = {row.key for row in self.all_rows if row.checkable}
         wanted = set(keys) & allowed
         if wanted != self.model_.state.checked:
             self.model_.state.checked = wanted
@@ -499,7 +509,7 @@ class Table(QTableView):
         key = event.key()
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_A:
             if self.mode == "check":
-                self.set_checked(r.key for r in self.rows)
+                self.set_checked(self.model_.state.checked | {r.key for r in self.rows})
             return
         if key == Qt.Key.Key_Space and self.mode == "check" and row >= 0:
             if self.rows[row].checkable:
@@ -532,7 +542,7 @@ class Table(QTableView):
             mark = " \u25be" if self.sortable else ""
             width = heading.horizontalAdvance(column.title + mark)
             widest = 0
-            for row in self.rows:
+            for row in self.all_rows:  # also hidden ones, so a filter moves no column
                 metrics = strong if row.pinned else body
                 widest = max(widest, metrics.horizontalAdvance(row.cells[index].text))
             if column.kind == "bar":
@@ -600,4 +610,7 @@ def table_card(table: Table) -> QFrame:
     """The white, rounded card a table sits in."""
     frame = card(table, gap=0, margin=(1, 4, 1, 4))
     frame.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+    layout = frame.layout()
+    if layout is not None:  # never higher than the table's rows
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
     return frame

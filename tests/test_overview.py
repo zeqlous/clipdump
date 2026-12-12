@@ -10,12 +10,23 @@ from pathlib import Path
 import pytest
 
 from clipdump.core import hwdetect
+from clipdump.core import overview as overview_module
 from clipdump.core.analyze import FileAnalysis
 from clipdump.core.batch import BatchError, BatchOptions, FileResult, Status, run_batch
 from clipdump.core.cancel import Cancelled, CancelToken
 from clipdump.core.encoder import EncodeOptions
-from clipdump.core.overview import FileState, FileStatus, build_overview, decide, summarize
+from clipdump.core.overview import (
+    FileState,
+    FileStatus,
+    Work,
+    build_overview,
+    decide,
+    for_preset,
+    summarize,
+    work_in,
+)
 from clipdump.core.presets import Encoder, get_preset
+from clipdump.core.probe import MediaInfo, VideoStream
 from clipdump.core.quarantine import Entry, State
 from clipdump.core.scan import VideoFile, output_path
 from clipdump.core.sources import Layout, resolve_scope, save_layout
@@ -230,3 +241,75 @@ def test_stale_output_mtime_is_a_conflict(library: Path, tmp_path: Path) -> None
     overview = build_overview(out, BALANCED)
     states = {f.video.path.name: f.state for f in overview.files}
     assert states["clip a.mp4"] is FileState.CONFLICT
+
+
+def test_another_preset_is_judged_without_reading_the_clips_again(
+    library: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, layout = tmp_path / "out", layout_of(library, tmp_path / "out")
+    by_preset = {
+        name: build_overview(out, get_preset(name), layout=layout)
+        for name in ("archive", "balanced", "quality")
+    }
+    monkeypatch.setattr("clipdump.core.analyze.probe", None)  # a probe would crash
+    for name, expected in by_preset.items():
+        got = by_preset["balanced"].for_preset(get_preset(name))
+        assert (got.files, got.games) == (expected.files, expected.games), name
+    savings = [sum(g.estimated_saving for g in o.games) for o in by_preset.values()]
+    assert savings == sorted(savings, reverse=True) and savings[0] > savings[-1] > 0
+
+
+def test_the_skip_rule_follows_the_preset() -> None:
+    skipped = FileStatus(analysis(info=info(bitrate=9_000_000)), FileState.SKIPPED, "already hevc")
+    limits = {name: get_preset(name).skip_bitrate for name in ("archive", "quality")}
+    assert limits["archive"] < 9_000_000 < limits["quality"]
+    (archive,) = for_preset([skipped], get_preset("archive"))
+    (quality,) = for_preset([archive], get_preset("quality"))
+    assert (archive.state, archive.detail) == (FileState.TO_DO, "")
+    assert quality.state is FileState.SKIPPED and "already hevc" in quality.detail
+    failed = dataclasses.replace(skipped, state=FileState.FAILED, detail="ffmpeg broke")
+    (again,) = for_preset([failed], get_preset("archive"))
+    assert (again.state, again.detail) == (FileState.FAILED, "ffmpeg broke")
+
+
+def info(bitrate: int) -> MediaInfo:
+    seconds = 10
+    size = bitrate * seconds // 8
+    stream = VideoStream(0, "hevc", 1920, 1080, 60.0, bitrate, "yuv420p", None)
+    return MediaInfo(video().path, "mov,mp4", float(seconds), size, bitrate, (stream,), (), {})
+
+
+def test_a_rescan_only_reads_what_changed(
+    library: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, layout = tmp_path / "out", layout_of(library, tmp_path / "out")
+    first = build_overview(out, BALANCED, layout=layout)
+    assert first.scanned_at is not None
+    changed = library / "Game One" / "clip a.mp4"
+    os.utime(changed, ns=(1, 1_600_000_000_000_000_000))
+    read: list[Path] = []
+    real = overview_module.analyze_file
+
+    def recording(clip: VideoFile, *args: object, **kwargs: object) -> FileAnalysis:
+        read.append(clip.path)
+        return real(clip, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(overview_module, "analyze_file", recording)
+    again = build_overview(out, BALANCED, layout=layout, known=first)
+    assert read == [changed.resolve()]
+    assert [f.state for f in again.files] == [f.state for f in first.files]
+
+
+def test_the_work_in_a_selection(library: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    overview = build_overview(out, BALANCED, layout=layout_of(library, out))
+    game = next(g for g in overview.games if g.game == "Game One")
+    picked = overview.pick([game.folder])
+    assert work_in(picked) == Work(2, game.size_bytes, game.estimated_saving)
+    one = picked[0]
+    assert overview.pick([one.video.path, Path("/not/there")]) == [one]
+    small = next(g for g in overview.games if g.game == "Already Small")
+    assert work_in(overview.pick([small.folder])) == Work(0, 0, 0)
+    failed = dataclasses.replace(one, state=FileState.FAILED)
+    larger = dataclasses.replace(one, state=FileState.LARGER)
+    assert work_in([failed, larger]).clips == 1  # a failed clip gets another try

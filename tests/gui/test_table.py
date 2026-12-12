@@ -112,6 +112,19 @@ def test_new_rows_keep_the_ticks_and_the_order(table: Table) -> None:
     assert table.checked() == ["Halo"]
 
 
+def test_rows_hidden_by_a_filter_keep_their_ticks(qtbot: QtBot, table: Table) -> None:
+    table.set_checked(["Halo"])
+    table.set_filter(lambda row: "o" in str(row.key).casefold().replace("halo", ""))
+    assert [r.key for r in table.rows] == ["Valorant", "Doom"]
+    table._heading_clicked(0)
+    assert table.checked() == ["Valorant", "Halo", "Doom"]
+    table._heading_clicked(0)
+    assert table.checked() == ["Halo"]
+    qtbot.keyClick(table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    table.set_filter(lambda _row: True)
+    assert len(table.rows) == 4 and table.checked() == ["Valorant", "Halo", "Doom"]
+
+
 def test_a_totals_row_stays_on_top(qtbot: QtBot) -> None:
     table = Table(COLUMNS, sort=(1, True))
     qtbot.addWidget(table)

@@ -18,10 +18,11 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
-from clipdump.core.analyze import FileAnalysis, analyze_file
+from clipdump.core.analyze import FileAnalysis, analyze_file, judge
 from clipdump.core.batch import BatchError, FileResult, Status, existing_output
 from clipdump.core.cancel import CancelToken, check
 from clipdump.core.paths import path_key
@@ -41,6 +42,10 @@ class FileState(StrEnum):
     FAILED = "failed"  # last time, it failed (vault), or the source can't be checked
     CONFLICT = "conflict"  # a different file is where its output goes
     UNREADABLE = "unreadable"  # ffprobe could not read it
+
+
+# What `compress` would work on: new clips, and another try at those that failed last time.
+WORK = (FileState.TO_DO, FileState.FAILED)
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,9 +120,38 @@ class LibraryOverview:
     files: tuple[FileStatus, ...]
     games: tuple[GameOverview, ...]
     vault_warning: str | None = None  # the vault could not be read; history is missing
+    scanned_at: datetime | None = None  # when the files were looked at
 
     def files_of(self, folder: Path) -> list[FileStatus]:
         return [f for f in self.files if f.video.game_folder == folder]
+
+    def pick(self, targets: Iterable[Path]) -> list[FileStatus]:
+        """The clips of these game folders, and these single clips."""
+        wanted = set(targets)
+        return [f for f in self.files if f.video.game_folder in wanted or f.video.path in wanted]
+
+    def for_preset(self, preset: Preset) -> LibraryOverview:
+        """The same scan judged by another preset: what it would skip, and the estimates."""
+        files = tuple(for_preset(self.files, preset))
+        return replace(self, files=files, games=_games(files, self.layout))
+
+
+@dataclass(frozen=True, slots=True)
+class Work:
+    """What compressing some clips comes down to."""
+
+    clips: int
+    size_bytes: int
+    saving: int  # an estimate
+
+
+def work_in(files: Iterable[FileStatus]) -> Work:
+    todo = [f for f in files if f.state in WORK]
+    return Work(
+        len(todo),
+        sum(f.video.size_bytes for f in todo),
+        sum(f.analysis.estimated_saving for f in todo),
+    )
 
 
 # --- Pure ---------------------------------------------------------------------------------------
@@ -169,6 +203,24 @@ def decide(
     return FileStatus(analysis, FileState.TO_DO)
 
 
+def for_preset(files: Iterable[FileStatus], preset: Preset) -> list[FileStatus]:
+    """The same clips judged by another preset. Only "not compressed" and "skipped" depend on
+    it; everything else is about what happened already."""
+    judged: list[FileStatus] = []
+    for status in files:
+        info = status.analysis.info
+        if info is None:
+            judged.append(status)
+            continue
+        analysis = judge(status.video, info, preset)
+        status = replace(status, analysis=analysis)
+        if status.state in (FileState.TO_DO, FileState.SKIPPED):
+            state = FileState.TO_DO if analysis.skip is None else FileState.SKIPPED
+            status = replace(status, state=state, detail=analysis.skip or "")
+        judged.append(status)
+    return judged
+
+
 def summarize(files: Iterable[FileStatus]) -> list[GameOverview]:
     """One row per game, in the order games first appear."""
     grouped: dict[Path, list[FileStatus]] = {}
@@ -199,6 +251,12 @@ def summarize(files: Iterable[FileStatus]) -> list[GameOverview]:
     return rows
 
 
+def _games(files: Iterable[FileStatus], layout: Layout) -> tuple[GameOverview, ...]:
+    return tuple(
+        replace(game, name_problem=layout.name_of(game.folder).problem) for game in summarize(files)
+    )
+
+
 # --- Runner -------------------------------------------------------------------------------------
 
 
@@ -211,18 +269,26 @@ def _vault_history(vault: Vault | None) -> tuple[dict[str, LastOutcome], str | N
         return {}, f"could not read the vault ({exc}); past results are not shown"
 
 
+def _unchanged(old: VideoFile, new: VideoFile) -> bool:
+    return (old.size_bytes, old.mtime_ns) == (new.size_bytes, new.mtime_ns)
+
+
 def build_overview(
     out_dir: Path | str,
     preset: Preset,
     *,
     layout: Layout | None = None,
     vault: Vault | None = None,
+    known: LibraryOverview | None = None,
     on_file: Callable[[int, int, VideoFile], None] | None = None,
     cancel: CancelToken | None = None,
     ffprobe: str = "ffprobe",
 ) -> LibraryOverview:
     """Probe every clip in the source folders of `out_dir` (or of `layout`, to look at folders
     that are not recorded yet) and work out where each one stands.
+
+    `known` is an earlier result: clips that have not changed since (same path, size and
+    modified time) are not probed again. Copies are always checked afresh.
 
     An output folder that still needs the update is shown as it is, with its old paths.
 
@@ -239,12 +305,17 @@ def build_overview(
     replaced = replacements(layout.quarantine_homes())
     history, warning = _vault_history(vault)
 
+    probed = {f.video.path: f.analysis for f in known.files} if known is not None else {}
     statuses: list[FileStatus] = []
     for index, video in enumerate(files, start=1):
         check(cancel)
         if on_file is not None:
             on_file(index, len(files), video)
-        analysis = analyze_file(video, preset, ffprobe=ffprobe)
+        old = probed.get(video.path)
+        if old is not None and old.info is not None and _unchanged(old.video, video):
+            analysis = judge(video, old.info, preset)
+        else:
+            analysis = analyze_file(video, preset, ffprobe=ffprobe)
         key = path_key(video.path)
         existing = None
         if key not in replaced and (video.problem or output_path(video, out).exists()):
@@ -252,14 +323,11 @@ def build_overview(
         statuses.append(
             decide(analysis, replaced=replaced.get(key), existing=existing, last=history.get(key))
         )
-    games = tuple(
-        replace(game, name_problem=layout.name_of(game.folder).problem)
-        for game in summarize(statuses)
-    )
     return LibraryOverview(
         layout=layout,
         out_dir=out,
         files=tuple(statuses),
-        games=games,
+        games=_games(statuses, layout),
         vault_warning=warning,
+        scanned_at=datetime.now().astimezone(),
     )

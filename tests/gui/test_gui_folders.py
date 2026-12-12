@@ -288,6 +288,23 @@ def test_folders_that_cannot_be_added_say_why(
     assert "must be different" in shown.messages[-1][2]
 
 
+def test_the_clip_folder_cannot_be_the_output_folder(
+    qtbot: QtBot,
+    ready: Session,
+    tmp_path: Path,
+    shown: Shown,
+    pick: Callable[[Path | None], None],
+) -> None:
+    page = open_page(qtbot, ready)
+    out = ready.out_dir
+    pick(tmp_path / "Captures" / "Apex")
+    press(page, "Change...")
+    (kind, title, message) = shown.messages[0]
+    assert kind == "error" and title == "Could not do that"
+    assert "different" in message and "Traceback" not in message
+    assert ready.out_dir == out
+
+
 def test_removing_a_folder_asks_and_touches_no_file(
     qtbot: QtBot, ready: Session, tmp_path: Path, shown: Shown
 ) -> None:

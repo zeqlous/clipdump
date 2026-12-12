@@ -25,7 +25,7 @@ from clipdump.gui.pages.base import Page
 from clipdump.gui.pages.clip_tools import ClipToolsPage
 from clipdump.gui.pages.compress import CompressPage
 from clipdump.gui.pages.folders import FoldersPage
-from clipdump.gui.pages.library import LibraryPage
+from clipdump.gui.pages.overview import OverviewPage
 from clipdump.gui.pages.quarantine import QuarantinePage
 from clipdump.gui.pages.stats import StatsPage
 from clipdump.gui.session import Session
@@ -43,8 +43,9 @@ class MainWindow(QMainWindow):
         self.resize(1280, 800)
 
         self.folders = FoldersPage(self.session)
+        self.overview = OverviewPage(self.session)
         self.pages: list[Page] = [
-            LibraryPage(self.session),
+            self.overview,
             CompressPage(self.session),
             ClipToolsPage(self.session),
             QuarantinePage(self.session),
@@ -80,6 +81,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         self.folders.setup_done.connect(lambda: self._show(0))
+        self.overview.compress_wanted.connect(lambda: self.show_page(CompressPage))
+        self.overview.folders_wanted.connect(lambda: self.show_page(FoldersPage))
         self._show(0 if self.session.ready else self.pages.index(self.folders))
 
     def _nav_button(self, title: str, index: int) -> QPushButton:

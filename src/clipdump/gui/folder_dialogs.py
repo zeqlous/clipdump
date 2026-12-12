@@ -33,10 +33,7 @@ from clipdump.gui.controls import (
 )
 from clipdump.gui.table import ROW_IN_DIALOG, Cell, Column, Row, Table, table_card
 from clipdump.gui.theme import XL, XS, L, M, S
-
-
-def plural(count: int, word: str) -> str:
-    return f"{count:,} {word}" + ("" if count == 1 else "s")
+from clipdump.gui.words import plural
 
 
 class Dialog(QDialog):
@@ -342,7 +339,7 @@ class MovesDialog(Dialog):
         ]
         if plan.left:
             facts.append(text(f"{plural(len(plan.left), 'file')} will stay (listed above)."))
-        headline = f"{plural(count, 'compressed copy').replace('copys', 'copies')} will move"
+        headline = f"{plural(count, 'compressed copy')} will move"
         if not count:
             headline = "No compressed copy has to move"
         content += [text(headline + ", only inside", "strong"), ElidedText(str(out))]

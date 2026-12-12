@@ -6,7 +6,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QFrame, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from clipdump.gui import dialogs
@@ -35,6 +36,42 @@ class ActionBar(QFrame):
         set_text(self.summary, summary, tone)
         self.note.setText(note)
         self.note.setVisible(bool(note))
+
+
+class PageScroll(QScrollArea):
+    """Scrolls a page only if its content does not fit even at its smallest. Qt's own resizing
+    gives the content its preferred height, so a page with a long table would always scroll
+    as a whole instead of inside the table."""
+
+    def __init__(self, body: QWidget, layout: QVBoxLayout) -> None:
+        super().__init__()
+        self._body, self._layout = body, layout
+        layout.addStretch(0)  # takes what is left when nothing else wants it
+        self.setWidget(body)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body.installEventFilter(self)
+
+    def _fit(self) -> None:
+        view, bar = self.maximumViewportSize(), self.verticalScrollBar().sizeHint().width()
+        width = view.width()
+        if self._needed(width) > view.height():
+            width -= bar
+        self._body.resize(width, max(self._needed(width), view.height()))
+
+    def _needed(self, width: int) -> int:
+        layout = self._layout
+        if layout.hasHeightForWidth():
+            return layout.minimumHeightForWidth(width)
+        return layout.minimumSize().height()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._body and event.type() == QEvent.Type.LayoutRequest:
+            self._fit()
+        return super().eventFilter(watched, event)
 
 
 class Page(QWidget):
@@ -72,10 +109,7 @@ class Page(QWidget):
         body = QWidget()
         body_layout = column(column(*head, gap=XS), *content, gap=gap, margin=(XXL, XL, XXL, XL))
         body.setLayout(body_layout)
-        self.scroller = QScrollArea()
-        self.scroller.setWidget(body)
-        self.scroller.setWidgetResizable(True)
-        self.scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroller = PageScroll(body, body_layout)
         frame = QVBoxLayout(self)
         frame.setContentsMargins(0, 0, 0, 0)
         frame.setSpacing(0)

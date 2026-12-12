@@ -61,10 +61,11 @@ from clipdump.gui.controls import (
     row,
     text,
 )
-from clipdump.gui.folder_dialogs import Interrupted, plural
+from clipdump.gui.folder_dialogs import Interrupted
 from clipdump.gui.pages.base import ActionBar, Page
 from clipdump.gui.session import Session
 from clipdump.gui.theme import XL, XS, L, M, S
+from clipdump.gui.words import plural
 
 KINDS = [("collection of game folders", Kind.COLLECTION.value), ("game folder", Kind.GAME.value)]
 
@@ -619,7 +620,7 @@ class FoldersPage(Page):
 
     def _moved(self, report: object) -> None:
         assert isinstance(report, MoveReport)
-        moved = plural(report.moved, "compressed copy").replace("copys", "copies")
+        moved = plural(report.moved, "compressed copy")
         self._say(f"Moved {moved} inside the output folder." if report.moved else "")
         if report.problems:
             listed = "\n".join(f"{p.path}: {p.reason}" for p in report.problems[:20])

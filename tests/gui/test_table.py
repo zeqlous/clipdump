@@ -186,3 +186,17 @@ def test_dragging_reports_moves_and_one_row_is_selected(qtbot: QtBot) -> None:
     qtbot.mouseRelease(table.viewport(), left, pos=QPoint(50, 2 * ROW + 10))
     qtbot.mouseMove(table.viewport(), QPoint(50, 10))
     assert moves == [(0, 1), (1, 2)]
+
+
+def test_the_header_box_tells_all_some_and_none_apart(table: Table) -> None:
+    def box() -> bytes:
+        header = table.horizontalHeader()
+        image = header.grab(header.rect().adjusted(0, 0, CHECK_WIDTH - header.width(), 0)).toImage()
+        return bytes(image.constBits())
+
+    pictures = []
+    for names, state in (([], "none"), (["Halo"], "some"), (list(SIZES), "all")):
+        table.set_checked(names)
+        assert table.ticked() == state
+        pictures.append(box())
+    assert len(set(pictures)) == 3  # it was painted as "some" even with everything ticked

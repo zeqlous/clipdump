@@ -219,7 +219,7 @@ def stylesheet(t: Mapping[str, str], name: str) -> str:
         min-height: 36px; background: transparent; }}
     QPushButton[kind="nav"]:hover {{ background: {t["hover"]}; }}
     QPushButton[kind="nav"]:checked {{ background: {t["soft"]}; font-weight: 600; }}
-    QPushButton[kind="nav"]:focus {{ border: 2px solid {t["accent"]}; padding: 0 10px; }}
+    QPushButton[kind="nav"][ring="true"] {{ border: 2px solid {t["accent"]}; padding: 0 10px; }}
 
     QLineEdit, QComboBox, QAbstractSpinBox {{ min-height: 28px; padding: 1px 10px;
         border: 1px solid {t["control"]}; border-radius: 6px; background: {t["surface"]};

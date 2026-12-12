@@ -269,10 +269,9 @@ class _Header(QHeaderView):
         painter.fillRect(line, theme.color("border"))
         offset = table.model_.offset
         if section < offset:
-            possible = [r.key for r in table.rows if r.checkable]
-            on = [key for key in possible if key in table.model_.state.checked]
-            if possible:
-                _paint_check(painter, rect, len(on) == len(possible), bool(on))
+            if any(r.checkable for r in table.rows):
+                ticked = table.ticked()
+                _paint_check(painter, rect, ticked == "all", partly=ticked == "some")
         else:
             column = table.columns[section - offset]
             title = column.title
@@ -424,6 +423,12 @@ class Table(QTableView):
     def checked(self) -> list[Hashable]:
         """The keys of the ticked rows, also of hidden ones, from top to bottom."""
         return [row.key for row in self.all_rows if row.key in self.model_.state.checked]
+
+    def ticked(self) -> Literal["all", "some", "none"]:
+        """Of the rows shown, for the box in the header."""
+        possible = [r.key for r in self.rows if r.checkable]
+        on = sum(key in self.model_.state.checked for key in possible)
+        return "none" if not on else "all" if on == len(possible) else "some"
 
     def set_checked(self, keys: Iterable[Hashable]) -> None:
         allowed = {row.key for row in self.all_rows if row.checkable}

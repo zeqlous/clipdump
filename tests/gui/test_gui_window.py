@@ -6,6 +6,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QFocusEvent
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
@@ -51,3 +53,16 @@ def test_no_page_cuts_text_or_scrolls_sideways_at_the_smallest_size(
     assert window.size() == window.minimumSize()  # no page forced it wider
     assert shown.errors == []
     window.close()
+
+
+def test_the_focus_ring_is_for_the_keyboard(qtbot: QtBot, session: Session) -> None:
+    window = MainWindow(session)
+    qtbot.addWidget(window)
+    window.show()
+    open_page, other = window.nav[-1], window.nav[0]
+    assert open_page.property("ring") != "true"  # opened, not tabbed to
+    other.setFocus(Qt.FocusReason.TabFocusReason)
+    QApplication.sendEvent(other, QFocusEvent(QEvent.Type.FocusIn, Qt.FocusReason.TabFocusReason))
+    assert other.property("ring") == "true"
+    QApplication.sendEvent(other, QFocusEvent(QEvent.Type.FocusOut))
+    assert other.property("ring") == "false"

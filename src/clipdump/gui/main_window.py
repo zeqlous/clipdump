@@ -8,7 +8,7 @@ page.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QCloseEvent, QFocusEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (
 )
 
 from clipdump import __version__
-from clipdump.gui.controls import Item, box, button, rule, text
+from clipdump.gui import theme
+from clipdump.gui.controls import Item, box, rule, set_property, text
 from clipdump.gui.pages.base import Page
 from clipdump.gui.pages.compress import CompressPage
 from clipdump.gui.pages.edit import EditPage
@@ -32,6 +33,23 @@ from clipdump.gui.session import Session
 from clipdump.gui.theme import XL, XS, L
 
 SIDEBAR = 200
+
+
+class NavButton(QPushButton):
+    """A page in the sidebar. The focus ring only shows for someone using the keyboard: after a
+    click the highlighted page already says where you are."""
+
+    def focusInEvent(self, event: QFocusEvent) -> None:
+        tabbed = event.reason() in (
+            Qt.FocusReason.TabFocusReason,
+            Qt.FocusReason.BacktabFocusReason,
+        )
+        set_property(self, "ring", "true" if tabbed else "false")
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        set_property(self, "ring", "false")
+        super().focusOutEvent(event)
 
 
 class MainWindow(QMainWindow):
@@ -89,7 +107,11 @@ class MainWindow(QMainWindow):
         self._show(0 if self.session.ready else self.pages.index(self.folders))
 
     def _nav_button(self, title: str, index: int) -> QPushButton:
-        widget = button(title, kind="nav", tip=f"Ctrl+{index + 1}")
+        widget = NavButton(title)
+        widget.setProperty("kind", "nav")
+        widget.setFont(theme.font())
+        widget.setAutoDefault(False)
+        widget.setToolTip(f"Ctrl+{index + 1}")
         widget.setCheckable(True)
         widget.setFixedHeight(40)
         widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)

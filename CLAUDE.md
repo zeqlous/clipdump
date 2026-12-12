@@ -16,8 +16,10 @@ Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 - **v0.4 (done, 0.4.0, not tagged yet):** PySide6 GUI (`clipdump-gui`). Decisions:
   `docs/v0.4-decisions.md`; run log: `docs/v0.4-progress.md`. Critical review and the fixes
   for its HIGH findings: `docs/v0.4-review.md`.
-- **v0.5 (in progress on branch `v0.5-ux`, usability):** design in `docs/ux/` (approved). Decisions:
-  `docs/v0.5-decisions.md`; run log: `docs/v0.5-progress.md`.
+- **v0.5 (built on branch `v0.5-ux`, usability; waits for human testing, version not bumped):**
+  design in `docs/ux/`, finished app in `docs/ux/implemented/`. Decisions:
+  `docs/v0.5-decisions.md`; run log: `docs/v0.5-progress.md`; sabotage table:
+  `docs/v0.5-review.md`.
 - **v0.6:** `docs/v0.5-plan.md` (.exe packaging, encoder order, VFR frame step, scan probe
   cache; cross-drive replace later; ranked review leftovers).
 - All logic lives in the UI-free core (`clipdump.core`). `cli.py` and `gui/` are thin clients.
@@ -77,16 +79,25 @@ src/clipdump/
   core/proc.py       run_process/start_process: the only way to start ffmpeg/ffprobe (hides
                      console windows when there is no console, i.e. the GUI exe)
   core/cancel.py     CancelToken / Cancelled: stops ffmpeg like Ctrl+C (GUI Cancel button)
-  core/overview.py   per-file and per-game state of a library (backs the GUI Library page)
+  core/overview.py   per-file and per-game state over all source folders (backs Overview, Compress
+                     and Savings)
+  core/setup.py      what a choice of folders means, before it is saved (first start, add a folder)
   gui/app.py         `clipdump-gui` entry point; gui/__main__.py for `python -m clipdump.gui`
   gui/tasks.py       Task (QThread running a core call with a CancelToken), ConfirmBridge
-  gui/session.py     shared folders/choices, QSettings persistence
-  gui/dialogs.py     error/info dialogs (`describe` maps core errors to plain messages)
+  gui/session.py     what the pages share: output folder, source folders, last scan, selection;
+                     QSettings persistence
+  gui/main_window.py the sidebar, shortcuts and which page opens first
+  gui/theme.py       colors (light/dark, following Windows), fonts and the one style sheet
+  gui/controls.py    building blocks: text, buttons, cards, tiles, segments, notices
+  gui/table.py       the one table: whole-row ticks, sorting, columns that are never cut
+  gui/charts.py      bars and the line chart, painted with QPainter
+  gui/words.py       states, results, sizes and dates in words
+  gui/dialogs.py     the Dialog frame, error/info dialogs (`describe` maps core errors to words)
+  gui/folder_dialogs.py  add a folder, same name, rename, update, interrupted move
   gui/confirm.py     the typed-word dialog for replace/purge (invariant 7)
-  gui/widgets.py     tables, folder picker, theme colors, size-per-game bars
   gui/player.py      QtMultimedia preview with timeline, frame step, in/out marks
-  gui/history_chart.py  QPainter line chart for Stats
-  gui/pages/         library, compress, clip_tools, quarantine, stats (one Page each)
+  gui/pages/         overview, compress, edit, quarantine, savings, folders (one Page each; the
+                     shared frame with the action bar is in base.py)
 tests/               conftest.py generates fixture clips with ffmpeg (testsrc2 + sine)
 tests/gui/           pytest-qt tests (offscreen); conftest records dialogs instead of showing them
 ```
@@ -151,6 +162,11 @@ runner, so most logic is unit-tested without ffmpeg.
   Short read-only side lookups use `Page.lookup`. Tasks have no Qt parent (Python owns them).
 - Replace and the retention purge ask only through the core's callback, answered by
   `gui/confirm.py` via `ConfirmBridge`. Never add a way around the typed word.
+- Looks come from `theme.py`, `controls.py` and `table.py` only (`docs/ux/design-system.md`): no
+  colors, fonts or pixel sizes in pages. `tests/gui/test_theme.py` checks this.
+- No text may be cut: `support.cut_texts` runs over every page and dialog at the smallest window
+  size, light and dark. Add new pages and dialogs to it. Zeros are shown as `0`.
+- After anything that changes files, emit `session.library_changed`; every page listens to it.
 - QSettings stores only the last output folder and choices (preset, encoder, ...), never anything
   that changes what counts as verified. The source folders live in `sources.json`, shared with the
   CLI.

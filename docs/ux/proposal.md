@@ -1,6 +1,8 @@
 # v0.5 proposal: usability and the new folder model
 
-Status: **proposal, waiting for review.** No code in `src/` has changed. Read with
+Status: **approved, and built on branch `v0.5-ux`** (pictures of the finished app:
+`docs/ux/implemented/`; where it differs: `docs/v0.5-decisions.md`). The text below is the proposal as
+approved. Read with
 [heuristic-review.md](heuristic-review.md) (what is wrong today) and
 [design-system.md](design-system.md) (spacing, colors, tables). Mockups are in [`after/`](after/);
 their games and numbers are made up.

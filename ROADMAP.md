@@ -36,7 +36,7 @@ x265 and Steam licensing questions.
 - HEVC with quality-based rate control (x265 CRF, NVENC `-rc vbr -cq` with `-b:v 0`, AMF CQP,
   QSV global_quality). MP4/MOV outputs are tagged `hvc1`. Audio is copied, never re-encoded.
 - Output mirrors the full relative path under `--out`. Game = top-level folder under the scan
-  root. Extensions are lowercased; AVI/FLV/WebM/etc. become `.mkv`.
+  root (**changed in v0.5:** see invariant 13). Extensions are lowercased; AVI/FLV/WebM/etc. become `.mkv`.
 - Hardware detection is two-stage: parse `ffmpeg -encoders`, then run a real test encode.
 
 **Verification**
@@ -161,16 +161,24 @@ Leftovers noticed in v0.4:
 - The preview player steps by one frame's duration (QMediaPlayer has no frame step), so on
   VFR sources a step can land between frames.
 
-## Next: v0.5, usability (design proposal, waiting for review)
+## v0.5: usability (built on branch `v0.5-ux`; version bump and tag after human testing)
 
 Scope decided by the author after using v0.4 on the real library: make the app easy to
 understand, and make output paths depend on the clip instead of on the folder that was picked.
-No code yet.
-- `docs/ux/heuristic-review.md`: what is wrong today, page by page, with screenshots.
-- `docs/ux/design-system.md`: spacing, type, colors (WCAG AA, light and dark), table rules.
-- `docs/ux/proposal.md`: source folders (game folder or collection), the new marker file, one
-  quarantine per game folder, the one-time update of old output folders, changed invariants,
-  new pages and CLI changes. Mockups in `docs/ux/after/`.
+Design: `docs/ux/` (proposal, design system, heuristic review, mockups in `docs/ux/after/`).
+Decisions: `docs/v0.5-decisions.md`; run log: `docs/v0.5-progress.md`; sabotage table:
+`docs/v0.5-review.md`; the finished app in pictures: `docs/ux/implemented/`.
+
+1. **(done) Folder model.** Source folders with a kind (game folder or collection) in
+   `<out>/.clipdump/sources.json`; a clip always goes to `<out>/<game>/<path inside the game>`
+   (invariant 13); same-name game folders are flagged and named by the user; one quarantine per
+   game folder; `clipdump sources`.
+2. **(done) One-time update of old output folders** (`clipdump migrate`, or the app): confirmed,
+   inside the output folder only, never overwrites, with a journal to finish or undo it.
+3. **(done) New app:** one design system (light and dark, following Windows), first-start setup,
+   pages Overview, Compress, Edit clips, Quarantine, Savings and Folders; several games at once;
+   totals over all folders; pages refresh after every run.
+4. Open: testing on real clips, then version 0.5.0 and the tag.
 
 ## v0.6: packaging and encoder choice (was the v0.5 plan)
 
@@ -182,7 +190,7 @@ refer to it. Recommended scope:
 4. Scan uses the vault's probe cache.
 
 Cross-drive `replace` comes after that and needs its own design review. The v0.4 review
-leftovers are ranked in section 7 of the plan; the v0.5 proposal covers M3 and L2 and eases M7.
+leftovers are ranked in section 7 of the plan; v0.5 fixed M3 and L2 and eased M7.
 
 Further candidates:
 - Evaluate libmpv for the preview (exact frame stepping, every codec ffmpeg plays).

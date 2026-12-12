@@ -8,72 +8,80 @@ core, which checks the word again itself (`quarantine.confirm_and_replace`).
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import (
-    QDialog,
-    QDialogButtonBox,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QDialog, QWidget
 
 from clipdump.core.quarantine import ConfirmRequest
 from clipdump.core.units import format_size
+from clipdump.gui.controls import button, card, column, field, row, text
+from clipdump.gui.dialogs import Dialog
+from clipdump.gui.theme import XS
+from clipdump.gui.words import plural
 
 
-def explain(request: ConfirmRequest, where: str = "") -> str:
-    files = f"{request.files} file(s)"
+def facts(request: ConfirmRequest, delete_after: str = "") -> list[tuple[str, str]]:
+    """The numbers to agree to. `delete_after`: the user's delete setting, in words."""
+    files, total = f"{request.files:,}", format_size(request.total_bytes)
+    freed = format_size(request.freed_bytes)
+    if request.action == "purge":
+        return [
+            ("Originals that are deleted now", files),
+            ("Their total size", total),
+            ("Space freed", freed),
+        ]
+    shown = [
+        ("Originals that move to quarantine", files),
+        ("Their total size", total),
+        ("Space freed once they are deleted from quarantine", freed),
+    ]
+    if delete_after:
+        shown.append(("Deleted from quarantine after (your setting)", delete_after))
+    return shown
+
+
+def explain(request: ConfirmRequest) -> str:
     if request.action == "purge":
         return (
-            f"{files} in the quarantine, {format_size(request.total_bytes)} in total, will be "
-            f"permanently deleted.\n\nSpace freed: {format_size(request.freed_bytes)}.\n\n"
-            "This cannot be undone: these originals cannot be restored afterwards."
+            "These originals are permanently deleted from quarantine. This cannot be undone: they "
+            "cannot be restored afterwards. Their compressed copies stay."
         )
-    folder = f" ({where})" if where else ""
     return (
-        f"{files}, {format_size(request.total_bytes)} of originals, will be moved into the "
-        f"quarantine folder{folder}, and their verified compressed versions will take their "
-        f"place.\n\nSpace freed once the quarantined originals are purged: "
-        f"{format_size(request.freed_bytes)}. Until then they still use their space, and "
-        "Restore puts them back."
+        "The compressed copies take their place. Until the originals are deleted they still use "
+        "their space, and you can restore them."
     )
 
 
-class TypedConfirmDialog(QDialog):
+class TypedConfirmDialog(Dialog):
     def __init__(
-        self, request: ConfirmRequest, where: str = "", parent: QWidget | None = None
+        self, request: ConfirmRequest, delete_after: str = "", parent: QWidget | None = None
     ) -> None:
-        super().__init__(parent)
         self.request = request
         purge = request.action == "purge"
-        self.setWindowTitle("Delete quarantined originals" if purge else "Replace originals")
-        self.setModal(True)
-        self.setMinimumWidth(460)
-
-        message = QLabel(explain(request, where))
-        message.setWordWrap(True)
-        prompt = QLabel(f"Type <b>{request.word}</b> to confirm:")
-        self.answer = QLineEdit()
-        self.answer.setPlaceholderText(request.word)
-        self.answer.textChanged.connect(self._typed)
-
-        buttons = QDialogButtonBox()
-        self.confirm_button = QPushButton("Delete" if purge else "Replace")
+        self.answer = field()
+        self.confirm_button = button("Delete" if purge else "Replace", kind="primary")
         self.confirm_button.setEnabled(False)
         self.confirm_button.setAutoDefault(False)
-        self.cancel_button = buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
-        assert self.cancel_button is not None
+        self.cancel_button = button("Cancel")
         self.cancel_button.setDefault(True)  # Enter cancels unless the word was typed
-        buttons.addButton(self.confirm_button, QDialogButtonBox.ButtonRole.AcceptRole)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(message)
-        layout.addWidget(prompt)
-        layout.addWidget(self.answer)
-        layout.addWidget(buttons)
+        prompt = text(f"Type <b>{request.word}</b> to confirm")
+        prompt.setTextFormat(Qt.TextFormat.RichText)
+        numbers = [
+            row(text(label, tone="text2"), None, text(value, "strong"))
+            for label, value in facts(request, delete_after)
+        ]
+        verb = "Delete" if purge else "Replace"
+        super().__init__(
+            f"{verb} {plural(request.files, 'original')}?",
+            card(*numbers),
+            text(explain(request), wrap=True),
+            column(prompt, self.answer, gap=XS),
+            buttons=(self.cancel_button, self.confirm_button),
+            width=560,
+            parent=parent,
+        )
+        self.answer.textChanged.connect(self._typed)
+        self.confirm_button.clicked.connect(self.accept)
+        self.cancel_button.clicked.connect(self.reject)
         self.answer.setFocus()
 
     def _matches(self) -> bool:
@@ -84,7 +92,6 @@ class TypedConfirmDialog(QDialog):
         self.confirm_button.setEnabled(ok)
         # Enter confirms only once the word is typed; until then it cancels.
         self.confirm_button.setDefault(ok)
-        assert self.cancel_button is not None
         self.cancel_button.setDefault(not ok)
 
     def accept(self) -> None:
@@ -100,9 +107,9 @@ class TypedConfirmDialog(QDialog):
 
 
 def ask_typed_confirmation(
-    parent: QWidget | None, request: ConfirmRequest, where: str = ""
+    parent: QWidget | None, request: ConfirmRequest, delete_after: str = ""
 ) -> str | None:
     """Show the dialog modally; the typed word, or None if cancelled."""
-    dialog = TypedConfirmDialog(request, where, parent)
+    dialog = TypedConfirmDialog(request, delete_after, parent)
     dialog.exec()
     return dialog.typed()

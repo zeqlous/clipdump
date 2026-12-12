@@ -39,6 +39,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, TextIO
 
+from clipdump.core.cancel import CancelToken, check
 from clipdump.core.lock import LOCK_FILENAME, folder_lock
 from clipdump.core.outputs import is_clipdump_output, move_new
 from clipdump.core.paths import (
@@ -266,6 +267,13 @@ class ReplacePlan:
         """What the source folders shrink by once the quarantined originals are purged."""
         return self.source_bytes - self.output_bytes
 
+    def limited_to(self, homes: Iterable[Path]) -> ReplacePlan:
+        """The part of the plan for these game folders."""
+        wanted = {path_key(home) for home in homes}
+        return replace(
+            self, candidates=tuple(c for c in self.candidates if path_key(c.home) in wanted)
+        )
+
 
 def _same_volume(a: Path, b: Path) -> bool:
     return a.stat().st_dev == b.stat().st_dev
@@ -358,6 +366,8 @@ def plan_replace(
     records: Iterable[CompressedOutput],
     *,
     only: Iterable[Path] | None = None,
+    on_record: Callable[[int, int], None] | None = None,
+    cancel: CancelToken | None = None,
 ) -> ReplacePlan:
     """Which vault-recorded outputs could replace their originals right now. Changes nothing.
 
@@ -366,7 +376,8 @@ def plan_replace(
     within 0.5 s), has the size it was verified with, carries clipdump's tag and is smaller;
     both are on one drive; and neither the quarantine slot nor the replacement path is taken.
 
-    `only` limits the plan to these files and folders (such as some game folders).
+    `only` limits the plan to these files and folders (such as some game folders). Checking
+    runs ffprobe on every copy: `on_record` gets how many of how many are done.
     """
     layout = _layout(out_dir)
     if layout.needs_update:
@@ -376,7 +387,11 @@ def plan_replace(
     candidates: list[Candidate] = []
     skipped: list[Skipped] = []
     seen: set[str] = set()
-    for record in records:  # newest first; only the newest record per file counts
+    everything = list(records)
+    for number, record in enumerate(everything):  # newest first; only the newest per file counts
+        check(cancel)
+        if on_record is not None:
+            on_record(number, len(everything))
         key = record.fingerprint.path_key
         if key in seen:
             continue
@@ -703,6 +718,14 @@ def _replaced_from(entry: Entry, out_dir: Path) -> bool:
     """Was this original replaced by a copy from `out_dir`? Says no when unsure."""
     output = Path(entry.output)
     return output.is_absolute() and Path(path_key(output)).is_relative_to(path_key(out_dir))
+
+
+def deletion_time(entry: Entry, out_dir: Path, days: int | None) -> datetime | None:
+    """From when a purge with this retention period may delete a held original. None: never
+    (it is not held, there is no period, or it was replaced from another output folder)."""
+    if days is None or entry.state != State.REPLACED or not _replaced_from(entry, out_dir):
+        return None
+    return entry.replaced_time + timedelta(days=days)
 
 
 def _copy_address(entry: Entry, layout: Layout) -> Path:

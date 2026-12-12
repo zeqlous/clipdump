@@ -1,5 +1,5 @@
-"""Quarantine page: replace originals with their verified outputs, see the originals held in
-quarantine, set the retention period, preview and run purges, and restore.
+"""Quarantine page: replace originals with their compressed copies, see the originals that are
+held, get them back, and choose when they are deleted.
 
 This is the only page that moves or deletes originals, so it adds no rules of its own: every
 move goes through `core.quarantine`. Replacing, and the purge right after setting a retention
@@ -9,26 +9,17 @@ period, ask through the core's confirmation callback, which here shows the typed
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QCheckBox,
-    QGroupBox,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QSpinBox,
-    QSplitter,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QAbstractSpinBox, QSpinBox, QWidget
 
 from clipdump.core.cancel import CancelToken
 from clipdump.core.lock import output_lock
 from clipdump.core.quarantine import (
+    Candidate,
     Confirm,
     ConfirmRequest,
     Entry,
@@ -39,6 +30,7 @@ from clipdump.core.quarantine import (
     State,
     confirm_and_replace,
     confirm_and_set_retention,
+    deletion_time,
     load_entries,
     load_retention,
     log_to_vault,
@@ -47,31 +39,54 @@ from clipdump.core.quarantine import (
     restore,
     retention_preview,
 )
-from clipdump.core.sources import Layout, load_layout
+from clipdump.core.sources import Layout
 from clipdump.core.units import format_size
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.gui import confirm, dialogs
-from clipdump.gui.pages.base import Page, heading, hint
-from clipdump.gui.session import Session
-from clipdump.gui.tasks import ConfirmBridge, Report
-from clipdump.gui.widgets import (
-    Cell,
-    error_color,
-    fill_table,
-    make_table,
-    selected_data,
-    size_cell,
+from clipdump.gui.controls import (
+    Segments,
+    Tile,
+    button,
+    card,
+    checkbox,
+    column,
+    holder,
+    notice,
+    progress_bar,
+    row,
+    set_text,
+    text,
+    tiles,
 )
+from clipdump.gui.pages.base import ActionBar, Page
+from clipdump.gui.session import Session
+from clipdump.gui.table import ROW_IN_DIALOG, Cell, Column, Row, Table, table_card
+from clipdump.gui.tasks import ConfirmBridge, Report, Task
+from clipdump.gui.theme import XS, L, M
+from clipdump.gui.words import plural
 
-HELD_HEADERS = ["Original", "Size", "Replaced", "Deleted after"]
-CANDIDATE_HEADERS = ["Original", "Size", "Compressed", "Saving"]
+PURPOSE = "Swap originals for their compressed copies, and get them back if you change your mind."
+READY_COLUMNS = [
+    Column("Game", stretch=True),
+    Column("Originals", "number"),
+    Column("Their size", "number"),
+    Column("Compressed size", "number", drop=1),
+    Column("Space you get back", "number"),
+]
+CLIP_COLUMNS = [Column("Original", stretch=True), *READY_COLUMNS[2:]]
+HELD_COLUMNS = [
+    Column("Original", stretch=True),
+    Column("Game"),
+    Column("Size", "number"),
+    Column("Replaced on", drop=1),
+    Column("Deleted after"),
+]
 
 
 @dataclass(frozen=True, slots=True)
 class QuarantineState:
     """What the page shows, read in the background."""
 
-    layout: Layout
     entries: tuple[Entry, ...]
     retention_days: int | None
     due: PurgeReport  # a dry run: what the next purge would delete now
@@ -92,32 +107,24 @@ def _log(out_dir: Path, action: str, results: list[MoveResult]) -> str | None:
         return f"could not log to the vault: {exc}"
 
 
-def layout_of(out_dir: Path) -> Layout:
-    """The recorded source folders. Raises SourcesError if damaged, ValueError if none are
-    recorded yet."""
-    layout = load_layout(out_dir)
-    if not (layout.sources or layout.games or layout.old_homes):
-        raise ValueError(f"no source folders are recorded under {out_dir} yet: compress first")
-    return layout
-
-
 def read_state(out_dir: Path, _token: CancelToken, _report: Report) -> QuarantineState:
     return QuarantineState(
-        layout=layout_of(out_dir),
         entries=tuple(load_entries(out_dir)),
         retention_days=load_retention(out_dir),
         due=purge(out_dir, dry_run=True),
     )
 
 
-def find_candidates(out_dir: Path, _token: CancelToken, _report: Report) -> ReplacePlan:
-    layout_of(out_dir)
+def find_candidates(out_dir: Path, token: CancelToken, report: Report) -> ReplacePlan | None:
+    """What could be replaced now. None: there is no record of finished copies."""
     vault_path = default_vault_path(out_dir)
     if not vault_path.is_file():
-        raise ValueError(f"no vault at {vault_path}: nothing is recorded as compressed yet")
+        return None
     with Vault.open(vault_path) as vault:
         records = vault.compressed_outputs()
-    return plan_replace(out_dir, records)
+    return plan_replace(
+        out_dir, records, on_record=lambda done, total: report((done, total)), cancel=token
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,19 +180,6 @@ def run_set_retention(
 # --- The page ----------------------------------------------------------------------------------
 
 
-def shown_path(path: Path | str, layout: Layout) -> str:
-    """Game and path inside it for a clip of a listed folder (the full path is in the
-    tooltip), else as is."""
-    folder = layout.game_folder(Path(path).parent)
-    if folder is None:
-        return str(path)
-    return str(Path(folder.name, Path(path).relative_to(folder)))
-
-
-def _local(entry: Entry) -> str:
-    return entry.replaced_time.astimezone().strftime("%Y-%m-%d %H:%M")
-
-
 class QuarantinePage(Page):
     title = "Quarantine"
 
@@ -193,123 +187,158 @@ class QuarantinePage(Page):
         super().__init__(session)
         self.state: QuarantineState | None = None
         self.plan: ReplacePlan | None = None
+        self.game: Path | None = None  # the game whose clips are listed; None: the list of games
         self.bridge = ConfirmBridge(self._ask)
+        self._stale = True  # the plan has to be worked out again
+        self._looking: Task | None = None
+        self._moved_count = 0
 
-        self.where = QLabel()
-        self.where.setWordWrap(True)
-        self.where.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-        # Replace
-        self.find_button = QPushButton("Find replaceable originals")
-        self.find_button.clicked.connect(self.look_for_candidates)
-        self.replace_button = QPushButton("Replace...")
-        self.replace_button.setEnabled(False)
-        self.replace_button.clicked.connect(self.replace)
-        self.candidates = make_table(CANDIDATE_HEADERS, stretch=0)
-        self.plan_label = QLabel(
-            "Only outputs that passed verification, still match their original, and are "
-            "smaller are offered."
+        self.view = Segments([("Ready to replace", "ready"), ("Held originals", "held")])
+        self.view.changed.connect(lambda _v: self._show_view())
+        self.back = button(
+            "\N{SINGLE LEFT-POINTING ANGLE QUOTATION MARK} All games", self.go_back, kind="link"
         )
-        self.plan_label.setWordWrap(True)
-        replace_box = QGroupBox("Replace originals with their compressed versions")
-        replace_layout = QVBoxLayout(replace_box)
-        row = QHBoxLayout()
-        row.addWidget(self.find_button)
-        row.addWidget(self.replace_button)
-        row.addStretch()
-        replace_layout.addLayout(row)
-        replace_layout.addWidget(self.plan_label)
-        replace_layout.addWidget(self.candidates, 1)
+        self.back.hide()
+        self.check_button = button("Check again", self._check_again)
 
-        # Held originals
-        self.held = make_table(HELD_HEADERS, stretch=0)
-        self.held_label = QLabel()
-        self.held_label.setWordWrap(True)
-        self.restore_button = QPushButton("Restore selected")
-        self.restore_button.clicked.connect(self.restore_selected)
-        self.restore_all_button = QPushButton("Restore all")
-        self.restore_all_button.clicked.connect(self.restore_all)
-        held_box = QGroupBox("Originals held in quarantine")
-        held_layout = QVBoxLayout(held_box)
-        held_layout.addWidget(self.held_label)
-        held_layout.addWidget(self.held, 1)
-        row = QHBoxLayout()
-        row.addWidget(self.restore_button)
-        row.addWidget(self.restore_all_button)
-        row.addStretch()
-        held_layout.addLayout(row)
+        # What has to be done first, what went wrong, what was done.
+        self.problem_text = text("", wrap=True)
+        self.problem = notice("Look at this first", self.problem_text)
+        self.problem.hide()
+        self.status = text("", wrap=True)
+        self.progress = progress_bar()
+        self.status_card = card(self.status, self.progress, margin=(L, M, L, M))
+        self.status_card.hide()
 
-        # Retention and purge
-        self.retention_on = QCheckBox("Delete quarantined originals after")
+        self.ready_box = self._build_ready()
+        self.held_box = self._build_held()
+
+        self.replace_button = button("Replace...", self.replace, kind="primary")
+        self.restore_all_button = button("Restore all", self.restore_all)
+        self.restore_button = button("Restore", self.restore_selected, kind="primary")
+        self.bar = ActionBar(self.restore_all_button, self.restore_button, self.replace_button)
+        self.compose(
+            self.title,
+            PURPOSE,
+            row(self.view, None),
+            self.problem,
+            self.status_card,
+            (self.ready_box, 1),
+            (self.held_box, 1),
+            right=(self.check_button,),
+            crumb=holder(row(self.back, None)),
+            bar=self.bar,
+            gap=L,
+        )
+        self.busy_changed.connect(lambda _busy: self._show_actions())
+        session.library_changed.connect(self._outdated)
+        session.folders_changed.connect(self._outdated)
+        self._show_view()
+
+    def _build_ready(self) -> QWidget:
+        steps = [
+            (
+                "1. Originals are set aside",
+                text(
+                    "Each one moves to a quarantine folder inside its own game folder.",
+                    "small",
+                    wrap=True,
+                ),
+            ),
+            (
+                "2. Copies take their place",
+                text(
+                    "Same name, same date. You can restore an original until it is deleted.",
+                    "small",
+                    wrap=True,
+                ),
+            ),
+            ("3. Space is freed later", text("", "small", wrap=True)),
+        ]
+        self.step_three = steps[2][1]
+        self.steps = holder(
+            row(
+                *(
+                    (card(text(title, "strong"), words, None, gap=XS, margin=(L, M, L, M)), 1)
+                    for title, words in steps
+                ),
+                gap=L,
+            )
+        )
+        self.games = Table(
+            READY_COLUMNS, mode="check", opens=True, sort=(2, True),
+            empty="No compressed copies to swap right now.",
+        )  # fmt: skip
+        self.games.opened.connect(self._open_game)
+        self.games.checked_changed.connect(self._show_actions)
+        self.games_card = table_card(self.games)
+        self.clips = Table(CLIP_COLUMNS, sort=(1, True))
+        self.clips_card = table_card(self.clips)
+        self.skipped_text = text("", "small")
+        self.skipped_link = button("See which", self.show_skipped, kind="link")
+        self.skipped_row = holder(row(self.skipped_text, self.skipped_link, None))
+        layout = column(
+            self.steps, XS, (self.games_card, 1), (self.clips_card, 1), self.skipped_row, gap=M
+        )
+        layout.addStretch(0)
+        return holder(layout)
+
+    def _build_held(self) -> QWidget:
+        self.held_tile = Tile("Held now")
+        self.restored_tile = Tile("Restored so far", "back in their place")
+        self.deleted_tile = Tile("Deleted so far")
+        self.retention_on = checkbox("Delete held originals after")
         self.retention_days = QSpinBox()
         self.retention_days.setRange(1, 3650)
         self.retention_days.setValue(30)
-        self.retention_days.setSuffix(" day(s)")
-        self.retention_on.toggled.connect(self.retention_days.setEnabled)
-        self.retention_days.setEnabled(False)
-        self.apply_button = QPushButton("Apply")
-        self.apply_button.clicked.connect(self.apply_retention)
-        self.due_label = QLabel()
-        self.due_label.setWordWrap(True)
-        self.purge_button = QPushButton("Purge now")
-        self.purge_button.clicked.connect(self.purge_now)
-        retention_box = QGroupBox("Retention")
-        retention_layout = QVBoxLayout(retention_box)
-        row = QHBoxLayout()
-        row.addWidget(self.retention_on)
-        row.addWidget(self.retention_days)
-        row.addWidget(self.apply_button)
-        row.addStretch()
-        retention_layout.addLayout(row)
-        retention_layout.addWidget(
-            hint(
-                "Off (the default) keeps originals until you restore them. With a period set, "
-                "originals older than it are deleted when clipdump compresses or replaces in "
-                "this library, and only while their replacement is still in place."
-            )
+        self.retention_days.setSuffix(" days")
+        self.retention_days.setFixedWidth(112)
+        self.retention_days.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.retention_on.toggled.connect(lambda _on: self._show_actions())
+        self.retention_days.valueChanged.connect(self._days_changed)
+        self.apply_button = button("Save", self.apply_retention)
+        self.due_label = text("", "small")
+        self.purge_button = button("Delete now...", self.purge_now)
+        setting = card(
+            row(
+                self.retention_on,
+                self.retention_days,
+                self.apply_button,
+                None,
+                self.due_label,
+                self.purge_button,
+            ),
+            text(
+                "They are deleted the next time you compress or replace after that day, and only "
+                "if the compressed copy is still good. Turn this off to keep them until you "
+                "restore them.",
+                "small",
+                wrap=True,
+            ),
         )
-        row = QHBoxLayout()
-        row.addWidget(self.due_label, 1)
-        row.addWidget(self.purge_button)
-        retention_layout.addLayout(row)
-
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.addWidget(held_box, 1)
-        right_layout.addWidget(retention_box)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(replace_box)
-        split.addWidget(right)
-        split.setSizes([560, 560])
-
-        self.status = QLabel()
-        self.status.setWordWrap(True)
-        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout = QVBoxLayout(self)
-        layout.addWidget(heading("Quarantine"))
-        layout.addWidget(
-            hint(
-                "Replacing moves each original into the quarantine folder inside your library "
-                "and puts its verified compressed version in its place. Nothing is deleted "
-                "until a retention period you set has passed. You are asked every time."
-            )
+        self.held = Table(
+            HELD_COLUMNS, mode="check", sort=(3, True), empty="No originals are held."
         )
-        layout.addWidget(self.where)
-        layout.addWidget(split, 1)
-        layout.addWidget(self.status)
-
-        self._refresh_when_idle = False
-        self.busy_changed.connect(self._busy_changed)
-        session.folders_changed.connect(self.refresh)
-        self._set_busy(False)
+        self.held.checked_changed.connect(self._show_actions)
+        layout = column(
+            tiles(self.held_tile, self.restored_tile, self.deleted_tile),
+            setting,
+            (table_card(self.held), 1),
+            gap=L,
+        )
+        layout.addStretch(0)
+        return holder(layout)
 
     # --- Reading ---
 
     def refresh(self) -> None:
+        """Read the manifests again (cheap), and the plan if files changed since."""
         out = self.session.out_dir
-        if out is None:
-            self._no_library("Choose an output folder on the Library page first.")
+        if out is None or not self.session.ready:
+            self._nothing_to_show("Choose your folders first, on the Folders page.")
+            return
+        if self.session.layout_error is not None:
+            self._nothing_to_show(str(self.session.layout_error))
             return
         if self.busy:
             return
@@ -317,130 +346,202 @@ class QuarantinePage(Page):
             lambda t, r: read_state(out, t, r), self._show_state, on_failed=self._read_failed
         )
 
-    def _no_library(self, text: str) -> None:
+    def _check_again(self) -> None:
+        self._stale = True
+        self.refresh()
+
+    def _outdated(self) -> None:
+        """Files moved, or the folders changed."""
+        self._stale = True
+        self._forget_plan()
+        self._show_actions()
+        if self.isVisible() and not self.busy:
+            self.refresh()
+
+    def _forget_plan(self) -> None:
+        if self._looking is not None:
+            self._looking.cancel()
+            self._looking = None
+        self.plan = None
+
+    def _nothing_to_show(self, why: str) -> None:
         self.state = None
-        self.where.setText(text)
-        fill_table(self.held, [])
-        self.held_label.setText("")
-        self.due_label.setText("")
-        self._set_busy(self.busy)
+        self._forget_plan()
+        self.games.set_rows([])
+        self._say_problem(why)
+        self._show_ready()
+        self._show_held()
+        self._show_view()
+
+    def _say_problem(self, why: str) -> None:
+        self.problem_text.setText(why)
+        self.problem.setVisible(bool(why))
 
     def _read_failed(self, exc: object) -> None:
-        if isinstance(exc, ValueError):  # no library recorded yet: not an error worth a dialog
-            self._no_library(str(exc)[:1].upper() + str(exc)[1:] + ".")
-            return
-        self._no_library("The quarantine could not be read.")
+        self._nothing_to_show("The quarantine could not be read.")
         self.show_error(exc)
 
     def _show_state(self, state: object) -> None:
         assert isinstance(state, QuarantineState)
         self.state = state
-        self.where.setText("Originals are held inside each game folder.")
         days = state.retention_days
         self.retention_on.setChecked(days is not None)
-        self.retention_days.setEnabled(days is not None)
         if days is not None:
             self.retention_days.setValue(days)
-
-        held = [e for e in state.entries if e.state == State.REPLACED]
-        rows = []
-        for e in held:
-            due = "never (retention off)"
-            if days is not None:
-                due = (e.replaced_time + timedelta(days=days)).astimezone().strftime("%Y-%m-%d")
-            rows.append(
-                [
-                    Cell(
-                        shown_path(e.original, state.layout),
-                        tooltip=f"{e.original}\nHeld at {e.quarantined}",
-                    ),
-                    size_cell(e.original_bytes),
-                    Cell(_local(e), e.replaced_at),
-                    Cell(due),
-                ]
+        pending = sum(e.state == State.PENDING for e in state.entries)
+        if self.session.layout.needs_update:
+            self._say_problem(
+                "This output folder has to be updated before anything can be replaced: see the "
+                "Folders page. You can still restore originals."
             )
-        fill_table(self.held, rows, data=[e.original for e in held])
-        restored = sum(1 for e in state.entries if e.state == State.RESTORED)
-        purged = sum(1 for e in state.entries if e.state == State.PURGED)
-        text = (
-            f"{len(held)} original(s) held, {format_size(sum(e.original_bytes for e in held))}; "
-            f"{restored} restored and {purged} purged so far."
-        )
-        pending = [e for e in state.entries if e.state == State.PENDING]
-        if pending:
-            text += f" {len(pending)} replacement(s) were interrupted: Restore all puts them back."
-            self.held_label.setStyleSheet(f"color: {error_color(self).name()}")
-        else:
-            self.held_label.setStyleSheet("")
-        self.held_label.setText(text)
-
-        due = state.due
-        if due.retention_days is None:
-            self.due_label.setText("Retention is off: nothing is ever deleted.")
-        elif not due.removed:
-            self.due_label.setText(f"Nothing is older than {due.retention_days} day(s).")
-        else:
-            size = sum(r.entry.original_bytes for r in due.removed if r.entry is not None)
-            self.due_label.setText(
-                f"{len(due.removed)} original(s), {format_size(size)}, are past the retention "
-                "period and will be deleted the next time clipdump compresses or replaces "
-                "in this library (or now, with Purge now)."
+            self.games.set_rows([])
+        elif pending:
+            self._say_problem(
+                f"Replacing {plural(pending, 'original')} was interrupted. \u201cRestore all"
+                "\u201d under Held originals puts everything back."
             )
-        self._set_busy(self.busy)
+        else:
+            self._say_problem("")
+        self._show_held()
+        self._show_ready()
+        self._show_view()
+        if self._stale and not self.session.layout.needs_update:
+            self.look_for_candidates()
 
-    # --- Replace ---
+    # --- Ready to replace ---
 
     def look_for_candidates(self) -> None:
+        """Work out what can be replaced. Runs beside the page's other work: checking hundreds
+        of copies takes a while, and restoring need not wait for it."""
         out = self.session.out_dir
         if out is None:
-            dialogs.show_warning(self, "Choose folders", "Choose the folders on the Library page.")
             return
-        self.plan = None
-        self.status.setText("Checking compressed outputs against their originals...")
-        self.start(lambda t, r: find_candidates(out, t, r), self._show_plan)
+        self._forget_plan()
+        self._stale = False
+        task: Task | None = None
+
+        def found(plan: object) -> None:
+            if self._looking is task:  # else: started again meanwhile
+                self._looking = None
+                self._show_plan(plan)
+
+        def failed(exc: BaseException) -> None:
+            if self._looking is task:
+                self._looking = None
+                self._show_ready()
+                self.show_error(exc)
+
+        task = self.lookup(lambda t, r: find_candidates(out, t, r), found, on_failed=failed)
+        task.progress.connect(self._looked_at)
+        self._looking = task
+        self._show_ready()
+
+    def _looked_at(self, update: object) -> None:
+        if self._looking is not None:
+            done, total = update  # type: ignore[misc]
+            self.skipped_text.setText(f"Checking copy {done + 1:,} of {total:,}...")
 
     def _show_plan(self, plan: object) -> None:
-        assert isinstance(plan, ReplacePlan)
-        self.plan = plan
-        assert self.state is not None
-        layout = self.state.layout
-        rows = [
-            [
-                Cell(
-                    shown_path(c.source, layout),
-                    tooltip=f"{c.source}\nCompressed version: {c.output}",
-                ),
-                size_cell(c.source_bytes),
-                size_cell(c.output_bytes),
-                size_cell(c.source_bytes - c.output_bytes),
-            ]
-            for c in plan.candidates
-        ]
-        fill_table(self.candidates, rows)
-        text = (
-            f"{len(plan.candidates)} original(s), {format_size(plan.source_bytes)}, can be "
-            f"replaced by verified outputs totalling {format_size(plan.output_bytes)}; "
-            f"{format_size(plan.freed_bytes)} freed once the originals are purged."
-        )
-        if plan.skipped:
-            reasons = "\n".join(f"{s.path}: {s.reason}" for s in plan.skipped)
-            text += f" {len(plan.skipped)} not offered (hover for why)."
-            self.plan_label.setToolTip(reasons)
+        first = not self.games.all_rows
+        before = {item.key for item in self.games.all_rows}
+        left_out = before - set(self.games.checked())
+        self.plan = plan if isinstance(plan, ReplacePlan) else None
+        self._show_ready()
+        homes = {c.home for c in self.plan.candidates} if self.plan is not None else set()
+        # Everything is ticked at first; what the user unticked stays that way.
+        self.games.set_checked(homes if first else homes - left_out)
+        self._show_view()
+
+    def _show_ready(self) -> None:
+        plan, looking = self.plan, self._looking is not None
+        candidates = plan.candidates if plan is not None else ()
+        if not looking and not self._stale:  # while checking, the old list stays
+            by_game: dict[Path, list[Candidate]] = {}
+            for c in candidates:
+                by_game.setdefault(c.home, []).append(c)
+            self.games.set_rows(_game_row(home, found) for home, found in by_game.items())
+            if self.game not in by_game:
+                self.game = None
+            self.clips.set_rows(_clip_row(c) for c in by_game.get(self.game or Path(), []))
+        label = "Ready to replace" + (f" {len(candidates):,}" if plan is not None else "")
+        self.view.set_label("ready", label)
+        skipped = plan.skipped if plan is not None else ()
+        if looking:
+            self.skipped_text.setText("Checking the compressed copies...")
+        elif skipped:
+            verb = "is" if len(skipped) == 1 else "are"
+            self.skipped_text.setText(
+                f"{plural(len(skipped), 'compressed clip')} {verb} not offered, for example "
+                "because the original changed or is gone."
+            )
+        elif plan is None and self.state is not None and not self.session.layout.needs_update:
+            self.skipped_text.setText("No finished copies are recorded for this output folder yet.")
         else:
-            self.plan_label.setToolTip("")
-        self.plan_label.setText(text)
-        self.status.setText("")
-        self._set_busy(self.busy)
+            self.skipped_text.setText("")
+        self.skipped_row.setVisible(bool(self.skipped_text.text()))
+        self.skipped_link.setVisible(bool(skipped) and not looking)
+        days = self.state.retention_days if self.state is not None else None
+        self.step_three.setText(
+            f"Set-aside originals are deleted after {plural(days, 'day')}, as you chose. You can "
+            "turn that off."
+            if days is not None
+            else "Originals are kept until you choose when to delete them, under Held originals."
+        )
+        self._show_actions()
+
+    def _open_game(self, home: object) -> None:
+        self.game = Path(str(home))
+        self._show_ready()
+        self._show_view()
+
+    def go_back(self) -> None:
+        if self.game is not None:
+            self.game = None
+            self._show_view()
+
+    def show_skipped(self) -> None:
+        if self.plan is None:
+            return
+        table = Table(
+            [Column("Original"), Column("Why", stretch=True)],
+            row_height=ROW_IN_DIALOG,
+            sort=(0, False),
+        )
+        table.set_rows(
+            Row(n, (Cell(s.path.name, tip=str(s.path)), Cell(_reason(s.reason), tip=s.reason)))
+            for n, s in enumerate(self.plan.skipped)
+        )
+        close = button("Close", kind="primary")
+        shown = dialogs.Dialog(
+            "Compressed clips that are not offered",
+            text("Their originals stay where they are.", tone="text2"),
+            table_card(table),
+            buttons=(close,),
+            width=760,
+            parent=self,
+        )
+        close.clicked.connect(shown.accept)
+        dialogs.run(shown)
 
     def _ask(self, request: ConfirmRequest) -> str | None:
         """The confirmation callback the core calls (on the UI thread, via the bridge)."""
-        return confirm.ask_typed_confirmation(self, request, "inside each game folder")
+        days = self.state.retention_days if self.state is not None else None
+        setting = "never, until you choose so" if days is None else plural(days, "day")
+        return confirm.ask_typed_confirmation(self, request, setting)
+
+    def chosen(self) -> ReplacePlan | None:
+        """What the Replace button is about: the open game, else the ticked games."""
+        if self.plan is None:
+            return None
+        homes = [self.game] if self.game is not None else self.games.checked()
+        return self.plan.limited_to(Path(str(home)) for home in homes)
 
     def replace(self) -> None:
-        out, plan = self.session.out_dir, self.plan
+        out, plan = self.session.out_dir, self.chosen()
         if out is None or plan is None or not plan.candidates:
             return
-        self.status.setText("Waiting for your confirmation...")
+        self._moved_count = 0
+        self._say("Waiting for your confirmation...", total=len(plan.candidates))
         self.start(
             lambda t, r: run_replace(out, plan, self.bridge.ask, t, r),
             self._replaced,
@@ -451,35 +552,60 @@ class QuarantinePage(Page):
     def _moved(self, update: object) -> None:
         match update:
             case ("moved", MoveResult() as result):
-                word = "Replaced" if result.ok else "Not replaced"
-                self.status.setText(f"{word}: {result.path} ({result.detail})")
+                self._moved_count += 1
+                self.progress.setValue(self._moved_count)
+                set_text(self.status, f"{self._moved_count:,} done: {result.path.name}")
             case _:
                 pass
 
     def _replaced(self, outcome: object) -> None:
         assert isinstance(outcome, ReplaceOutcome)
-        done = sum(1 for r in outcome.results if r.ok)
+        done = [r for r in outcome.results if r.ok]
         problems = [r for r in outcome.results if not r.ok]
-        text = f"{done} of {len(outcome.results)} replaced. Restore puts any of them back."
+        words = (
+            f"{len(done):,} of {plural(len(outcome.results), 'original')} replaced. You can get "
+            "any of them back under Held originals."
+        )
         if outcome.purged.removed:
-            text += f" Retention purge removed {len(outcome.purged.removed)} older original(s)."
+            held = plural(len(outcome.purged.removed), "older original")
+            words += f" {held} reached the day you chose and {_was(outcome.purged)} deleted."
         if outcome.log_warning:
-            text += f" Vault: {outcome.log_warning}."
-        self.status.setText(text)
-        if problems:
-            dialogs.show_warning(
-                self,
-                "Some originals were not replaced",
-                "\n".join(f"{r.path}: {r.detail}" for r in problems),
-            )
+            words += f" The run could not be recorded ({outcome.log_warning})."
+        self._say(words)
+        self._list_problems("Some originals were not replaced", problems)
         self._after_change()
 
-    # --- Restore ---
+    # --- Held originals ---
+
+    def _show_held(self) -> None:
+        state = self.state
+        entries = state.entries if state is not None else ()
+        days = state.retention_days if state is not None else None
+        out, layout = self.session.out_dir or Path(), self.session.layout
+        held = [e for e in entries if e.state == State.REPLACED]
+        self.held.set_rows(_held_row(e, layout, deletion_time(e, out, days)) for e in held)
+        self.view.set_label("held", "Held originals" + (f" {len(held):,}" if state else ""))
+        games = len({_game_of(e, layout) for e in held})
+        size = format_size(sum(e.original_bytes for e in held))
+        self.held_tile.show_value(
+            f"{len(held):,}", f"{size} in {plural(games, 'game')}" if held else "nothing held"
+        )
+        restored = sum(e.state == State.RESTORED for e in entries)
+        self.restored_tile.show_value(f"{restored:,}")
+        gone = [e for e in entries if e.state == State.PURGED]
+        freed = format_size(sum(e.original_bytes for e in gone))
+        self.deleted_tile.show_value(
+            f"{len(gone):,}", f"{freed} of disk space freed" if gone else "nothing so far"
+        )
+        self.due_label.setText(_next_deletion(held, state.due if state else None, out, days))
+        self._show_actions()
 
     def restore_selected(self) -> None:
-        chosen = [Path(str(p)) for p in selected_data(self.held)]
+        ids = set(self.held.checked())
+        entries = self.state.entries if self.state is not None else ()
+        chosen = [Path(e.original) for e in entries if e.id in ids]
         if not chosen:
-            dialogs.show_warning(self, "Nothing selected", "Select originals to restore.")
+            dialogs.show_warning(self, "Nothing selected", "Tick the originals to restore.")
             return
         self._restore(chosen)
 
@@ -490,7 +616,7 @@ class QuarantinePage(Page):
         out = self.session.out_dir
         if out is None:
             return
-        self.status.setText("Restoring...")
+        self._say("Restoring...", total=0)
         self.start(
             lambda t, r: run_restore(out, targets, t, r),
             self._restored,
@@ -500,48 +626,55 @@ class QuarantinePage(Page):
     def _restored(self, results: object) -> None:
         assert isinstance(results, list)
         done = sum(1 for r in results if r.ok)
-        self.status.setText(
-            f"{done} of {len(results)} restored." if results else "Nothing to restore."
+        self._say(
+            f"{done:,} of {plural(len(results), 'original')} restored. Their compressed copies are "
+            "back in the output folder."
+            if results
+            else "There was nothing to restore."
         )
-        problems = [r for r in results if not r.ok]
-        if problems:
-            dialogs.show_warning(
-                self,
-                "Some originals were not restored",
-                "\n".join(f"{r.path}: {r.detail}" for r in problems),
-            )
+        self._list_problems("Some originals were not restored", [r for r in results if not r.ok])
         self._after_change()
 
-    # --- Retention and purge ---
+    # --- Deleting held originals ---
+
+    def _days_changed(self, days: int) -> None:
+        self.retention_days.setSuffix(" day" if days == 1 else " days")
+        self._show_actions()
+
+    def _wanted_days(self) -> int | None:
+        return self.retention_days.value() if self.retention_on.isChecked() else None
 
     def apply_retention(self) -> None:
-        if self.state is None or self.session.out_dir is None:
-            return
-        days = self.retention_days.value() if self.retention_on.isChecked() else None
         out = self.session.out_dir
-        setting = "off" if days is None else f"{days} day(s)"
+        if self.state is None or out is None:
+            return
+        days = self._wanted_days()
         # A new period can make originals due at once: deleting those needs its own
         # confirmation (the typed word `purge`), never the silent automatic purge. The period
         # itself is only saved once the user confirmed. In the background, because finding out
         # what is due probes each of those files and its replacement.
-        self.status.setText(f"Checking what a retention of {setting} would delete now...")
+        self._say("Checking what this would delete right away...", total=0)
         self.start(
             lambda t, r: run_set_retention(out, days, self.bridge.ask, t, r),
-            lambda report: self._retention_set(setting, report),
+            lambda report: self._retention_set(days, report),
             on_failed=self._purge_refused,
         )
 
-    def _retention_set(self, setting: str, report: object) -> None:
+    def _retention_set(self, days: int | None, report: object) -> None:
         assert isinstance(report, PurgeReport)
         if report.results:
             self._purged(report)
             return
-        self.status.setText(f"Retention set to {setting}.")
+        self._say(
+            "Saved. Held originals are kept until you restore them."
+            if days is None
+            else f"Saved. Held originals are deleted after {plural(days, 'day')}."
+        )
         self._after_change()
 
     def _purge_refused(self, exc: object) -> None:
         if isinstance(exc, PurgeRefused):
-            self.status.setText(f"Retention not changed: {exc}.")
+            self._say(f"The setting was not changed: {exc}.")
             self._after_change()  # re-reads the saved (previous) period into the controls
             return
         self._action_failed(exc)
@@ -550,62 +683,194 @@ class QuarantinePage(Page):
         out = self.session.out_dir
         if out is None or self.state is None or not self.state.due.removed:
             return
-        count = len(self.state.due.removed)
+        due = self.state.due
         question = (
-            f"Permanently delete the {count} quarantined original(s) that are past the "
-            f"retention period ({self.state.due.retention_days} day(s))? They cannot be "
-            "restored afterwards."
+            f"Delete {plural(len(due.removed), 'original')} that {_was(due)} held for longer than "
+            f"{plural(due.retention_days or 0, 'day')}? They cannot be restored afterwards. Their "
+            "compressed copies stay."
         )
-        if not dialogs.ask_yes_no(self, "Purge now", question):
+        if not dialogs.ask_yes_no(self, "Delete now", question):
             return
-        self.start(lambda t, r: run_purge(out, t, r), self._purged)
+        self._say("Deleting...", total=0)
+        self.start(lambda t, r: run_purge(out, t, r), self._purged, on_failed=self._action_failed)
 
     def _purged(self, report: object) -> None:
         assert isinstance(report, PurgeReport)
         kept = [r for r in report.results if not r.ok]
-        self.status.setText(
-            f"Purged {len(report.removed)} original(s)" + (f"; kept {len(kept)}." if kept else ".")
-        )
+        freed = sum(r.entry.original_bytes for r in report.removed if r.entry is not None)
+        words = f"{plural(len(report.removed), 'original')} deleted, {format_size(freed)} freed."
         if kept:
-            dialogs.show_warning(
-                self, "Some originals were kept", "\n".join(f"{r.path}: {r.detail}" for r in kept)
-            )
+            words += f" {plural(len(kept), 'original')} kept, to be safe."
+        self._say(words)
+        self._list_problems("Some originals were kept", kept)
         self._after_change()
 
     # --- Shared ---
 
+    def _say(self, words: str, *, total: int | None = None) -> None:
+        """Show what is going on or was done. `total`: work is running (0: no known end)."""
+        set_text(self.status, words)
+        self.status_card.show()
+        self.progress.setVisible(total is not None)
+        if total is not None:
+            self.progress.setRange(0, total)
+            self.progress.setValue(0)
+
+    def _list_problems(self, title: str, problems: Sequence[MoveResult]) -> None:
+        if problems:
+            lines = [f"{r.path}: {r.detail}" for r in problems[:20]]
+            if len(problems) > 20:
+                lines.append(f"... and {len(problems) - 20:,} more")
+            dialogs.show_warning(self, title, "\n".join(lines))
+
     def _action_failed(self, exc: object) -> None:
-        self.status.setText("Nothing more was changed.")
+        self._say("Nothing more was changed.")
         self.show_error(exc)
         self._after_change()
 
     def _after_change(self) -> None:
-        """Files moved: forget the old plan and re-read the quarantine once the task ends
-        (this runs inside the task's own result slot, while the page is still busy)."""
-        self.plan = None
-        fill_table(self.candidates, [])
+        """Files moved, or may have. The page is still busy (this runs in its task's own result
+        slot), so it reads again once that task has ended."""
         self.session.library_changed.emit()
-        self._refresh_when_idle = True
+        self.when_idle(self.refresh)
 
-    def _busy_changed(self, busy: bool) -> None:
-        self._set_busy(busy)
-        if not busy and self._refresh_when_idle:
-            self._refresh_when_idle = False
-            self.refresh()
+    def _show_view(self) -> None:
+        ready = self.view.value == "ready"
+        inside = ready and self.game is not None
+        self.back.setVisible(inside)
+        self.title_label.setText(self.game.name if inside and self.game else self.title)
+        self.purpose_label.setText(
+            "Originals that can be swapped for their compressed copies." if inside else PURPOSE
+        )
+        self.ready_box.setVisible(ready)
+        self.held_box.setVisible(not ready)
+        self.steps.setVisible(not inside)
+        self.games_card.setVisible(not inside)
+        self.clips_card.setVisible(inside)
+        for widget in (self.restore_all_button, self.restore_button):
+            widget.setVisible(not ready)
+        self.replace_button.setVisible(ready)
+        self._show_actions()
 
-    def _set_busy(self, busy: bool) -> None:
-        has_library = self.state is not None
-        self.find_button.setEnabled(not busy and self.session.out_dir is not None)
-        self.replace_button.setEnabled(
-            not busy and self.plan is not None and bool(self.plan.candidates)
+    def _show_actions(self) -> None:
+        """What can be pressed now, and what it would do."""
+        state, free = self.state, not self.busy and self.state is not None
+        plan = self.chosen()
+        files = len(plan.candidates) if plan is not None else 0
+        self.check_button.setEnabled(free and self._looking is None)
+        self.replace_button.setEnabled(free and files > 0 and self._looking is None)
+        self.replace_button.setText(
+            f"Replace {plural(files, 'original')}..." if files else "Replace..."
         )
-        held = has_library and any(
-            e.state in (State.REPLACED, State.PENDING)
-            for e in self.state.entries  # type: ignore[union-attr]
+        entries = state.entries if state is not None else ()
+        chosen = len(self.held.checked())
+        back = any(e.state in (State.REPLACED, State.PENDING) for e in entries)
+        self.restore_all_button.setEnabled(free and back)
+        self.restore_button.setEnabled(free and chosen > 0)
+        self.restore_button.setText(
+            f"Restore {plural(chosen, 'original')}" if chosen else "Restore"
         )
-        self.restore_button.setEnabled(not busy and held)
-        self.restore_all_button.setEnabled(not busy and held)
-        self.apply_button.setEnabled(not busy and has_library)
-        self.purge_button.setEnabled(
-            not busy and has_library and bool(self.state and self.state.due.removed)
-        )
+        self.retention_on.setEnabled(free)
+        self.retention_days.setEnabled(free and self.retention_on.isChecked())
+        changed = state is not None and self._wanted_days() != state.retention_days
+        self.apply_button.setEnabled(free and changed and not self.session.layout.needs_update)
+        due = state is not None and bool(state.due.removed)
+        self.purge_button.setVisible(due)
+        self.purge_button.setEnabled(free and due)
+        if self.view.value == "held":
+            if chosen:
+                self.bar.say(f"{plural(chosen, 'original')} selected")
+            else:
+                self.bar.say("Nothing selected", "Tick the originals you want back")
+        elif files and plan is not None:
+            games = len({c.home for c in plan.candidates})
+            self.bar.say(
+                f"{plural(files, 'original')} in {plural(games, 'game')}, "
+                f"{format_size(plan.source_bytes)}",
+                "You will be asked to confirm before anything moves",
+            )
+        else:
+            self.bar.say("Nothing selected", "Tick the games whose originals you want to replace")
+
+
+# --- Rows and words (pure) ---------------------------------------------------------------------
+
+
+def _bytes(count: int) -> Cell:
+    return Cell(format_size(count), count)
+
+
+def _game_row(home: Path, found: Sequence[Candidate]) -> Row:
+    before, after = sum(c.source_bytes for c in found), sum(c.output_bytes for c in found)
+    return Row(
+        home,
+        (
+            Cell(home.name, tip=str(home)),
+            Cell(f"{len(found):,}", len(found)),
+            _bytes(before),
+            _bytes(after),
+            _bytes(before - after),
+        ),
+    )
+
+
+def _clip_row(c: Candidate) -> Row:
+    name = c.source.relative_to(c.home).as_posix()
+    return Row(
+        c.source,
+        (
+            Cell(name, tip=f"{c.source}\nCompressed copy: {c.output}"),
+            _bytes(c.source_bytes),
+            _bytes(c.output_bytes),
+            _bytes(c.source_bytes - c.output_bytes),
+        ),
+    )
+
+
+def _day(when: datetime) -> date:
+    return when.astimezone().date()
+
+
+def _game_of(entry: Entry, layout: Layout) -> Path:
+    folder = Path(entry.original).parent
+    return layout.game_folder(folder) or folder
+
+
+def _held_row(entry: Entry, layout: Layout, deleted: datetime | None) -> Row:
+    original = Path(entry.original)
+    folder = layout.game_folder(original.parent)
+    name = original.relative_to(folder).as_posix() if folder is not None else original.name
+    return Row(
+        entry.id,
+        (
+            Cell(name, tip=f"{entry.original}\nHeld at {entry.quarantined}"),
+            Cell(_game_of(entry, layout).name),
+            _bytes(entry.original_bytes),
+            Cell(_day(entry.replaced_time).isoformat(), entry.replaced_at),
+            Cell(_day(deleted).isoformat() if deleted is not None else "never"),
+        ),
+    )
+
+
+def _was(report: PurgeReport) -> str:
+    return "was" if len(report.removed) == 1 else "were"
+
+
+def _next_deletion(
+    held: Sequence[Entry], due: PurgeReport | None, out: Path, days: int | None
+) -> str:
+    if days is None:
+        return "Nothing is ever deleted"
+    if due is not None and due.removed:
+        return f"{plural(len(due.removed), 'original')} can be deleted now"
+    times = [when for e in held if (when := deletion_time(e, out, days)) is not None]
+    if not times:
+        return "Nothing to delete"
+    first = min(_day(when) for when in times)
+    count = sum(_day(when) == first for when in times)
+    return f"Next: {plural(count, 'original')} on {first.isoformat()}"
+
+
+def _reason(reason: str) -> str:
+    words = reason.replace("output", "copy")
+    return words[:1].upper() + words[1:]

@@ -9,8 +9,15 @@ from pathlib import Path
 from types import TracebackType
 
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
+from PySide6.QtGui import QDesktopServices, QShowEvent
+from PySide6.QtWidgets import (
+    QDialog,
+    QFileDialog,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from clipdump.core.batch import BatchError
 from clipdump.core.hwdetect import EncoderUnavailableError
@@ -23,6 +30,8 @@ from clipdump.core.scan import ScanError
 from clipdump.core.sources import SourcesError
 from clipdump.core.stats import StatsError
 from clipdump.core.vault import VaultError
+from clipdump.gui.controls import Item, column, row, text
+from clipdump.gui.theme import XL, L, S
 
 # Errors the core raises on purpose, with a message written for the user.
 _EXPECTED: tuple[type[BaseException], ...] = (
@@ -65,9 +74,9 @@ def describe(exc: BaseException) -> tuple[str, str, str | None]:
     return "Unexpected error", message, details
 
 
-def _sentence(text: str) -> str:
-    text = text.strip()
-    return text[:1].upper() + text[1:] if text else "Unknown error."
+def _sentence(words: str) -> str:
+    words = words.strip()
+    return words[:1].upper() + words[1:] if words else "Unknown error."
 
 
 def show_error(parent: QWidget | None, exc: BaseException) -> None:
@@ -157,3 +166,40 @@ def install_excepthook() -> None:
             previous(kind, exc, tb)
 
     sys.excepthook = hook
+
+
+class Dialog(QDialog):
+    """The frame of every dialog: title, content, buttons at the bottom right. Esc cancels."""
+
+    def __init__(
+        self, title: str, *content: Item, buttons: tuple[QPushButton, ...], width: int = 640,
+        parent: QWidget | None = None,
+    ) -> None:  # fmt: skip
+        super().__init__(parent)
+        self.setWindowTitle("clipdump")
+        self.setModal(True)
+        self.setFixedWidth(width)
+        self.title_label = text(title, "title", wrap=True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(
+            column(
+                self.title_label, *content, S, row(None, *buttons, gap=S), gap=L, margin=XL
+            )
+        )  # fmt: skip
+
+    def fit(self) -> None:
+        """Just high enough for the content. Qt guesses the height of wrapped text too high."""
+        layout = self.layout()
+        if layout is not None:
+            layout.activate()
+            self.setFixedHeight(layout.totalHeightForWidth(self.width()))
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self.fit()
+
+
+def run(dialog: QDialog) -> None:
+    """Show a dialog that only informs."""
+    dialog.exec()

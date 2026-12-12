@@ -81,4 +81,4 @@ def test_no_page_sets_colors_or_sizes_of_its_own() -> None:
 
 
 # Pages not moved to the design system yet (phase 3 empties this).
-OLD = ("widgets.py", "quarantine.py")
+OLD = ("widgets.py",)

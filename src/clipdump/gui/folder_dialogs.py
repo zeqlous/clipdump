@@ -11,8 +11,7 @@ from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 
-from PySide6.QtGui import QShowEvent
-from PySide6.QtWidgets import QDialog, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QLineEdit, QWidget
 
 from clipdump.core.migrate import MovePlan, OldLayout
 from clipdump.core.setup import AddPreview, FoundGame, preview_add
@@ -31,42 +30,10 @@ from clipdump.gui.controls import (
     set_text,
     text,
 )
+from clipdump.gui.dialogs import Dialog
 from clipdump.gui.table import ROW_IN_DIALOG, Cell, Column, Row, Table, table_card
-from clipdump.gui.theme import XL, XS, L, M, S
+from clipdump.gui.theme import XS, L, M, S
 from clipdump.gui.words import plural
-
-
-class Dialog(QDialog):
-    """The frame of every dialog: title, content, buttons at the bottom right. Esc cancels."""
-
-    def __init__(
-        self, title: str, *content: Item, buttons: tuple[QPushButton, ...], width: int = 640,
-        parent: QWidget | None = None,
-    ) -> None:  # fmt: skip
-        super().__init__(parent)
-        self.setWindowTitle("clipdump")
-        self.setModal(True)
-        self.setFixedWidth(width)
-        self.title_label = text(title, "title", wrap=True)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(
-            column(
-                self.title_label, *content, S, row(None, *buttons, gap=S), gap=L, margin=XL
-            )
-        )  # fmt: skip
-
-    def fit(self) -> None:
-        """Just high enough for the content. Qt guesses the height of wrapped text too high."""
-        layout = self.layout()
-        if layout is not None:
-            layout.activate()
-            self.setFixedHeight(layout.totalHeightForWidth(self.width()))
-
-    def showEvent(self, event: QShowEvent) -> None:
-        super().showEvent(event)
-        self.fit()
-
 
 # --- Adding a folder --------------------------------------------------------------------------
 

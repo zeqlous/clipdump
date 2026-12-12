@@ -161,12 +161,33 @@ Leftovers noticed in v0.4:
 - The preview player steps by one frame's duration (QMediaPlayer has no frame step), so on
   VFR sources a step can land between frames.
 
-## Next (v0.5 candidates)
+## Next: v0.5, usability (design proposal, waiting for review)
 
+Scope decided by the author after using v0.4 on the real library: make the app easy to
+understand, and make output paths depend on the clip instead of on the folder that was picked.
+No code yet.
+- `docs/ux/heuristic-review.md`: what is wrong today, page by page, with screenshots.
+- `docs/ux/design-system.md`: spacing, type, colors (WCAG AA, light and dark), table rules.
+- `docs/ux/proposal.md`: source folders (game folder or collection), the new marker file, one
+  quarantine per game folder, the one-time update of old output folders, changed invariants,
+  new pages and CLI changes. Mockups in `docs/ux/after/`.
+
+## v0.6: packaging and encoder choice (was the v0.5 plan)
+
+Moved here unchanged from `docs/v0.5-plan.md`, which keeps its name because other documents
+refer to it. Recommended scope:
+1. Windows `.exe` with PyInstaller, with and without ffmpeg included.
+2. Config file with the encoder order, and savings estimates per encoder.
+3. Exact frame step on VFR clips from a table of real timestamps.
+4. Scan uses the vault's probe cache.
+
+Cross-drive `replace` comes after that and needs its own design review. The v0.4 review
+leftovers are ranked in section 7 of the plan; the v0.5 proposal covers M3 and L2 and eases M7.
+
+Further candidates:
 - Evaluate libmpv for the preview (exact frame stepping, every codec ffmpeg plays).
 - Package as a Windows `.exe` (ffmpeg alongside or a clear "install ffmpeg" message).
 - Possibly a GUI-only distribution for people who never use a terminal.
-- Draft plan with effort, risk and a recommended scope: `docs/v0.5-plan.md`.
 
 ## Later / out of scope for now
 

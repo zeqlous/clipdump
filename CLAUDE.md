@@ -16,8 +16,11 @@ Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 - **v0.4 (done, 0.4.0, not tagged yet):** PySide6 GUI (`clipdump-gui`). Decisions:
   `docs/v0.4-decisions.md`; run log: `docs/v0.4-progress.md`. Critical review and the fixes
   for its HIGH findings: `docs/v0.4-review.md`.
-- **Next (v0.5):** draft plan in `docs/v0.5-plan.md` (.exe packaging, encoder order,
-  VFR frame step, scan probe cache; cross-drive replace later; ranked review leftovers).
+- **Next (v0.5, usability):** design proposal in `docs/ux/` (`proposal.md`, `design-system.md`,
+  `heuristic-review.md`, mockups). Waiting for the author's review: the invariants below stay as
+  they are until it is approved. No code yet.
+- **v0.6:** `docs/v0.5-plan.md` (.exe packaging, encoder order, VFR frame step, scan probe
+  cache; cross-drive replace later; ranked review leftovers).
 - All logic lives in the UI-free core (`clipdump.core`). `cli.py` and `gui/` are thin clients.
 
 ## Environment

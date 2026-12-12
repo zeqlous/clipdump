@@ -2,9 +2,9 @@
 selected to be compressed, and the remembered choices.
 
 Settings (QSettings) only remember the last output folder and choices to pre-fill: preset,
-encoder, audio. The source folders live in the output folder's `sources.json`, shared with the
-CLI. Nothing stored here changes what counts as verified or done; that is always decided by the
-core from the files on disk.
+encoder, audio, theme. The source folders live in the output folder's `sources.json`, shared
+with the CLI. Nothing stored here changes what counts as verified or done; that is always decided
+by the core from the files on disk.
 """
 
 from __future__ import annotations
@@ -82,6 +82,16 @@ class Session(QObject):
     def select(self, targets: tuple[Path, ...]) -> None:
         self.selection = targets
         self.selection_changed.emit()
+
+    # --- Settings ---
+
+    @property
+    def theme(self) -> str:
+        mode = self.choice("theme", "system")
+        return mode if mode in ("system", "light", "dark") else "system"
+
+    def set_theme(self, mode: str) -> None:
+        self.remember("theme", mode)
 
     # --- Remembered choices ---
 

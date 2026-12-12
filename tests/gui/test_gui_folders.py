@@ -145,7 +145,7 @@ def test_the_window_opens_on_folders_until_the_setup_is_done(
     window = MainWindow(session)
     qtbot.addWidget(window)
     assert window.current_page is window.folders
-    assert [b.text() for b in window.nav][-1] == "Folders"
+    assert [b.text() for b in window.nav][-2:] == ["Folders", "Settings"]
     setup = window.folders.setup
     assert setup is not None
     setup.layout = no_output_yet().with_source(make_names(tmp_path / "Apex", "a.mp4"), Kind.GAME)

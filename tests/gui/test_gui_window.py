@@ -15,10 +15,11 @@ from clipdump.core.overview import LibraryOverview
 from clipdump.core.sources import Kind, Layout, save_layout
 from clipdump.gui import theme
 from clipdump.gui.main_window import MainWindow
+from clipdump.gui.pages.settings import SettingsPage
 from clipdump.gui.session import Session
 
 from .conftest import Shown
-from .support import cut_texts, settle
+from .support import cut_texts, press, settle
 
 
 @pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])
@@ -55,11 +56,41 @@ def test_no_page_cuts_text_or_scrolls_sideways_at_the_smallest_size(
     window.close()
 
 
+def test_the_theme_is_chosen_on_the_settings_page_and_remembered(
+    qtbot: QtBot, qapp: QApplication, session: Session
+) -> None:
+    theme.install(qapp)  # listens to Windows, as in the app
+    window = MainWindow(session)
+    qtbot.addWidget(window)
+    window.show()
+    page = window.page(SettingsPage)
+    assert isinstance(page, SettingsPage)
+    window.show_page(SettingsPage)
+    assert page.theme.value == "system"
+    try:
+        press(page, "Dark")
+        assert theme.is_dark() and session.theme == "dark"
+        qapp.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Light)
+        assert theme.is_dark()  # a chosen theme ignores Windows
+        press(page, "Light")
+        assert not theme.is_dark()
+        press(page, "System")
+        qapp.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Dark)
+        assert theme.is_dark() and session.theme == "system"
+    finally:
+        theme.set_mode(qapp, "system")
+        theme.apply(qapp, dark=False)
+    again = SettingsPage(session)
+    qtbot.addWidget(again)
+    assert again.theme.value == "system"
+    window.close()
+
+
 def test_the_focus_ring_is_for_the_keyboard(qtbot: QtBot, session: Session) -> None:
     window = MainWindow(session)
     qtbot.addWidget(window)
     window.show()
-    open_page, other = window.nav[-1], window.nav[0]
+    open_page, other = window.nav[window.stack.currentIndex()], window.nav[0]
     assert open_page.property("ring") != "true"  # opened, not tabbed to
     other.setFocus(Qt.FocusReason.TabFocusReason)
     QApplication.sendEvent(other, QFocusEvent(QEvent.Type.FocusIn, Qt.FocusReason.TabFocusReason))

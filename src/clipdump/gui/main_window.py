@@ -1,7 +1,7 @@
 """The main window: the sidebar with the pages, and the page that is open.
 
 Opens on Folders until there is a source folder and an output folder, then on the Overview.
-Ctrl+1 to Ctrl+6 open the pages, Ctrl+F goes to a page's search field, Esc goes back inside a
+Ctrl+1 to Ctrl+7 open the pages, Ctrl+F goes to a page's search field, Esc goes back inside a
 page.
 """
 
@@ -29,6 +29,7 @@ from clipdump.gui.pages.folders import FoldersPage
 from clipdump.gui.pages.overview import OverviewPage
 from clipdump.gui.pages.quarantine import QuarantinePage
 from clipdump.gui.pages.savings import SavingsPage
+from clipdump.gui.pages.settings import SettingsPage
 from clipdump.gui.session import Session
 from clipdump.gui.theme import XL, XS, L
 
@@ -70,6 +71,7 @@ class MainWindow(QMainWindow):
             QuarantinePage(self.session),
             SavingsPage(self.session),
             self.folders,
+            SettingsPage(self.session),
         ]
         self.stack = QStackedWidget()
         self.nav: list[QPushButton] = []
@@ -87,8 +89,8 @@ class MainWindow(QMainWindow):
             lambda: self.current_page.go_back()
         )
 
-        items: list[Item] = [text("clipdump", "section"), L, *self.nav[:-1], None, rule(), XS]
-        items += [self.nav[-1], text(f"Version {__version__}", "small")]
+        items: list[Item] = [text("clipdump", "section"), L, *self.nav[:-2], None, rule(), XS]
+        items += [*self.nav[-2:], text(f"Version {__version__}", "small")]
         self.sidebar = box("sidebar", *items, gap=XS, margin=(L, XL, L, L))
         self.sidebar.setFixedWidth(SIDEBAR)
         central = QWidget()

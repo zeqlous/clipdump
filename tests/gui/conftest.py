@@ -67,8 +67,9 @@ def shown(monkeypatch: pytest.MonkeyPatch) -> Shown:
 
 
 @pytest.fixture(autouse=True)
-def styled(qapp: QApplication) -> None:
+def styled(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every test runs with the app's own look, as `app.main` does."""
+    monkeypatch.setattr(theme, "_mode", "system")
     theme.apply(qapp, dark=False)
 
 

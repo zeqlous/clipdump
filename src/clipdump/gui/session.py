@@ -63,18 +63,6 @@ class Session(QObject):
             self.set_overview(None)  # a scan of other folders no longer applies
         self.reload()
 
-    # For the pages that are not rebuilt yet (removed with the last of them).
-    @property
-    def library(self) -> Path | None:
-        value = self.settings.value("folders/library", "")
-        return Path(str(value)) if value else None
-
-    def set_folders(self, library: Path | None, out_dir: Path | None) -> None:
-        if (library, out_dir) != (self.library, self.out_dir):
-            self.settings.setValue("folders/library", str(library) if library else "")
-            self.set_overview(None)
-            self.set_out_dir(out_dir)
-
     def reload(self) -> None:
         """Read the source folders again (they changed, or may have: the CLI shares them)."""
         self.layout_error = None

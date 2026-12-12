@@ -71,14 +71,10 @@ def test_follows_the_light_dark_setting_while_running(qtbot: QtBot) -> None:
 def test_no_page_sets_colors_or_sizes_of_its_own() -> None:
     """Colors live in theme.py only, so light and dark cannot drift apart."""
     folder = Path(theme.__file__).parent
-    allowed = {"theme.py", *OLD}
+    allowed = {"theme.py"}
     for path in folder.rglob("*.py"):
         if path.name in allowed:
             continue
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"#[0-9A-Fa-f]{6}\b", text), path
         assert "setStyleSheet" not in text, path
-
-
-# Pages not moved to the design system yet (phase 3 empties this).
-OLD = ("widgets.py",)

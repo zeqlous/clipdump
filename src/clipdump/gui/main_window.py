@@ -27,7 +27,7 @@ from clipdump.gui.pages.edit import EditPage
 from clipdump.gui.pages.folders import FoldersPage
 from clipdump.gui.pages.overview import OverviewPage
 from clipdump.gui.pages.quarantine import QuarantinePage
-from clipdump.gui.pages.stats import StatsPage
+from clipdump.gui.pages.savings import SavingsPage
 from clipdump.gui.session import Session
 from clipdump.gui.theme import XL, XS, L
 
@@ -50,7 +50,7 @@ class MainWindow(QMainWindow):
             self.compress,
             EditPage(self.session),
             QuarantinePage(self.session),
-            StatsPage(self.session),
+            SavingsPage(self.session),
             self.folders,
         ]
         self.stack = QStackedWidget()

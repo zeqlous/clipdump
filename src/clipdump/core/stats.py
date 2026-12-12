@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from clipdump.core.overview import FileState, FileStatus
+from clipdump.core.overview import FileState, FileStatus, GameOverview
 from clipdump.core.quarantine import Entry, State
 from clipdump.core.sources import Layout
 from clipdump.core.vault import GameSnapshot, RunRecord, Snapshot, Vault
@@ -214,6 +214,7 @@ class Savings:
     copy_bytes: int  # of their copies
     freed: int  # the part whose originals are replaced and deleted
     can_save: int = 0  # estimate, for the clips not compressed yet
+    to_do: int = 0  # how many clips that is
 
     @property
     def saved(self) -> int:
@@ -243,6 +244,20 @@ def savings_of(files: Iterable[FileStatus]) -> Savings:
         + sum(f.video.size_bytes for f in swapped),
         freed=sum(f.saved_bytes for f in swapped if f.original_deleted),
         can_save=sum(f.estimated_saving for f in items),
+        to_do=sum(f.state is FileState.TO_DO for f in items),
+    )
+
+
+def total_savings(parts: Iterable[Savings]) -> Savings:
+    rows = list(parts)
+    return Savings(
+        clips=sum(s.clips for s in rows),
+        compressed=sum(s.compressed for s in rows),
+        original_bytes=sum(s.original_bytes for s in rows),
+        copy_bytes=sum(s.copy_bytes for s in rows),
+        freed=sum(s.freed for s in rows),
+        can_save=sum(s.can_save for s in rows),
+        to_do=sum(s.to_do for s in rows),
     )
 
 
@@ -281,3 +296,44 @@ STATUS_GROUPS: Mapping[str, tuple[FileState, ...]] = {
 def count_by_status(files: Iterable[FileStatus]) -> dict[str, int]:
     states = [f.state for f in files]
     return {label: sum(1 for s in states if s in group) for label, group in STATUS_GROUPS.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class GameSavings:
+    """One game on the Savings page."""
+
+    folder: str
+    game: str
+    savings: Savings
+    larger: int
+    failed: int
+
+
+def savings_by_game(
+    games: Iterable[GameOverview], files: Iterable[FileStatus]
+) -> list[GameSavings]:
+    """Per game, from a scan."""
+    by_folder: dict[Path, list[FileStatus]] = {}
+    for status in files:
+        by_folder.setdefault(status.video.game_folder, []).append(status)
+    return [
+        GameSavings(
+            str(g.folder), g.game, savings_of(by_folder.get(g.folder, [])), g.larger, g.failed
+        )
+        for g in games
+    ]
+
+
+def savings_by_game_of_report(report: StatsReport, entries: Iterable[Entry]) -> list[GameSavings]:
+    """Per game, from the last snapshots, without scanning."""
+    held = list(entries)
+    return [
+        GameSavings(
+            g.folder,
+            g.game,
+            savings_of_report(replace(report, games=(g,), totals=total([g])), held),
+            g.larger,
+            g.failed,
+        )
+        for g in report.games
+    ]

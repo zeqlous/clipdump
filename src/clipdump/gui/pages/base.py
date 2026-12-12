@@ -8,7 +8,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QResizeEvent
-from PySide6.QtWidgets import QFrame, QLabel, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QScrollArea, QVBoxLayout, QWidget
 
 from clipdump.gui import dialogs
 from clipdump.gui.controls import Item, column, row, set_text, text
@@ -212,14 +212,3 @@ class Page(QWidget):
 
     def go_back(self) -> None:
         """Esc. Default: there is nothing to go back from."""
-
-
-# For the pages that are not rebuilt yet (removed with the last of them).
-
-
-def heading(content: str) -> QLabel:
-    return text(content, "title")
-
-
-def hint(content: str) -> QLabel:
-    return text(content, tone="text2", wrap=True)

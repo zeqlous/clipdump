@@ -84,3 +84,12 @@ def moment(when: datetime, now: datetime | None = None) -> str:
 
 def is_problem(result: FileResult) -> bool:
     return result.status in (Status.FAILED, Status.CONFLICT)
+
+
+def span(seconds: float) -> str:
+    """`4 h 05 min`, `12 min`, `less than a minute`."""
+    minutes = round(seconds / 60)
+    if minutes < 1:
+        return "less than 1 min" if seconds > 0 else "0 min"
+    hours, rest = divmod(minutes, 60)
+    return f"{hours:,} h {rest:02d} min" if hours else f"{rest} min"

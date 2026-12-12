@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from clipdump.core import job
 from clipdump.core import trim as trim_module
 from clipdump.core.encoder import EncodeOptions, partial_path
 from clipdump.core.job import JobError
@@ -19,6 +22,7 @@ from clipdump.core.trim import (
     snap_to_keyframe,
     trim,
 )
+from clipdump.core.verify import DecodeResult
 
 FAST = EncodeOptions(get_preset("archive"), Encoder.CPU)
 
@@ -174,3 +178,19 @@ def test_failed_verification_keeps_nothing(
         trim(clip_keyframes, final, 1.0, 2.0)
     assert not partial_path(final).exists()
     assert not final.exists()
+
+
+def test_a_cut_that_decodes_with_errors_is_not_kept(
+    clip_keyframes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the decode check of `verify_new_file` (shared with export and compile) objects."""
+    real = job.decode_video
+
+    def complaining(path: Path, **kwargs: Any) -> DecodeResult:
+        return dataclasses.replace(real(path, **kwargs), messages=("a decode error",))
+
+    monkeypatch.setattr(job, "decode_video", complaining)
+    final = tmp_path / "cut.mp4"
+    with pytest.raises(JobError, match="decode: 1 message"):
+        trim(clip_keyframes, final, 1.0, 2.0)
+    assert list(tmp_path.iterdir()) == []

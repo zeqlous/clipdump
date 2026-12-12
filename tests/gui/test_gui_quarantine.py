@@ -287,6 +287,27 @@ def test_nothing_moves_while_another_run_uses_the_folder(
     assert sorted((q.quarantine_root(root) / "Game").iterdir()) == quarantined
 
 
+def test_replace_is_refused_while_another_run_uses_the_folder(
+    qtbot: QtBot,
+    page: QuarantinePage,
+    answers: Answers,
+    library: tuple[Path, Path],
+    shown: Shown,
+    held_elsewhere: Held,
+) -> None:
+    root, out = library
+    page.look_for_candidates()
+    idle(qtbot, page)
+    answers.word = "replace"
+    with held_elsewhere(out, "compress"):
+        page.replace()
+        idle(qtbot, page)
+    assert [type(e) for e in shown.errors] == [LockError]
+    assert answers.requests == []  # refused before asking
+    assert q.load_manifest(root) == []
+    assert (out / "Game" / "a.mp4").is_file()
+
+
 def test_restoring_an_expired_original_does_not_purge_it(
     qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path]
 ) -> None:

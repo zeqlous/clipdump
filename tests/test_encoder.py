@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import subprocess
 import sys
 from fractions import Fraction
@@ -311,6 +312,21 @@ def test_commit_never_overwrites(clip_single_audio: Path, tmp_path: Path) -> Non
         commit_output(partial_path(final), final, clip_single_audio)
     assert final.read_bytes() == b"theirs"
     assert partial_path(final).read_bytes() == b"verified output"
+
+
+def test_commit_does_not_rely_on_looking_first(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that appears between an "exists?" check and the rename: the check saw nothing, so
+    the rename itself must refuse."""
+    final = tmp_path / "a.mp4"
+    partial_path(final).write_bytes(b"verified output")
+    final.write_bytes(b"theirs")
+    monkeypatch.setattr(Path, "exists", lambda _self, **_kwargs: False)
+    monkeypatch.setattr(os.path, "exists", lambda _path: False)
+    with pytest.raises(OutputExistsError):
+        commit_output(partial_path(final), final, clip_single_audio)
+    assert final.read_bytes() == b"theirs"
 
 
 def test_unicode_and_space_paths(library: Path, tmp_path: Path) -> None:

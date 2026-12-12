@@ -329,6 +329,23 @@ def test_commit_does_not_rely_on_looking_first(
     assert final.read_bytes() == b"theirs"
 
 
+def test_commit_never_uses_the_overwriting_rename(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`os.replace` overwrites, so it may not be used here at all, however carefully something
+    looked first (`exists`, `is_file`, `stat`...)."""
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("commit_output used an overwriting rename")
+
+    monkeypatch.setattr(os, "replace", forbidden)
+    monkeypatch.setattr(Path, "replace", forbidden)
+    final = tmp_path / "a.mp4"
+    partial_path(final).write_bytes(b"verified output")
+    commit_output(partial_path(final), final, clip_single_audio)
+    assert final.read_bytes() == b"verified output"
+
+
 def test_unicode_and_space_paths(library: Path, tmp_path: Path) -> None:
     source = library / "Ünïcode Game" / "клип 剪辑.mp4"
     final = tmp_path / "Out Dir" / "Ünïcode Game" / "клип 剪辑.mp4"

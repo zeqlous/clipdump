@@ -42,6 +42,7 @@ def state(path: Path) -> tuple[bytes, int]:
     return path.read_bytes(), path.stat().st_mtime_ns
 
 
+@pytest.mark.slow
 def test_exact_nanosecond_mtime_resumes_and_100ns_off_conflicts(
     tmp_path: Path, clip_single_audio: Path
 ) -> None:
@@ -59,6 +60,7 @@ def test_exact_nanosecond_mtime_resumes_and_100ns_off_conflicts(
     assert only.status is Status.CONFLICT
 
 
+@pytest.mark.slow
 def test_edited_source_leaves_the_stale_output_alone(
     tmp_path: Path, clip_single_audio: Path, clip_two_audio: Path
 ) -> None:
@@ -82,6 +84,7 @@ def test_edited_source_leaves_the_stale_output_alone(
     assert state(output) == before
 
 
+@pytest.mark.slow
 def test_same_mtime_but_different_length_conflicts(
     tmp_path: Path, clip_single_audio: Path, clip_two_audio: Path
 ) -> None:
@@ -115,6 +118,7 @@ def test_unreadable_existing_output_conflicts_and_survives(
     assert output.read_bytes() == b"someone else's file"
 
 
+@pytest.mark.slow
 def test_deleted_clipdump_folder_still_resumes_and_rewrites_the_marker(
     library: Path, tmp_path: Path
 ) -> None:
@@ -129,6 +133,7 @@ def test_deleted_clipdump_folder_still_resumes_and_rewrites_the_marker(
     assert (out / ".clipdump" / "library-root").is_file()
 
 
+@pytest.mark.slow
 def test_resume_probes_are_cached(
     tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -163,6 +168,7 @@ def interfering_encode(
     monkeypatch.setattr(batch, "encode", wrapped)
 
 
+@pytest.mark.slow
 def test_source_changed_during_encode_is_not_committed(
     tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -175,6 +181,7 @@ def test_source_changed_during_encode_is_not_committed(
     assert list((tmp_path / "out" / "Game").iterdir()) == []
 
 
+@pytest.mark.slow
 def test_output_that_appears_during_encode_is_not_overwritten(
     tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -188,6 +195,7 @@ def test_output_that_appears_during_encode_is_not_overwritten(
     assert (tmp_path / "out" / "Game" / "clip.mp4").read_bytes() == b"theirs"
 
 
+@pytest.mark.slow
 def test_output_that_appears_right_before_the_rename_is_not_overwritten(
     tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -223,6 +231,7 @@ def test_filesystem_name_of_a_real_folder(tmp_path: Path) -> None:
     assert name if os.name == "nt" else name is None
 
 
+@pytest.mark.slow
 def test_fat_output_volume_allows_two_seconds(
     tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

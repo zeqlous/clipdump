@@ -227,6 +227,7 @@ def test_no_audio_source_writes_no_audio() -> None:
 # --- Real exports -----------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(("suffix", "codec"), [(".mp4", Codec.H264), (".mkv", Codec.HEVC)])
 def test_export_fits_the_cap_and_is_tagged(
     clip_two_audio: Path, tmp_path: Path, suffix: str, codec: Codec
@@ -250,6 +251,7 @@ def test_export_fits_the_cap_and_is_tagged(
     assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
 
 
+@pytest.mark.slow
 def test_export_of_a_range(clip_keyframes: Path, tmp_path: Path) -> None:
     final = tmp_path / "range.mp4"
     result = export(clip_keyframes, final, 300_000, start=1.5, end=4.0, audio="first")
@@ -308,6 +310,7 @@ def test_retry_that_fits_goes_on_to_verify(
     assert not partial_path(final).exists()
 
 
+@pytest.mark.slow
 def test_the_size_is_checked_again_right_before_the_commit(
     clip_two_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -55,9 +55,10 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra --strict-markers"
 markers = [
     "hardware: needs a hardware encoder (NVENC/AMF/QSV); skipped when unavailable",
+    "slow: encodes or decodes real video with ffmpeg; left out before a commit (-m \"not slow\")",
 ]
 
 [tool.pyright]

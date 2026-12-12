@@ -70,6 +70,7 @@ def test_real_detection_always_finds_cpu_encoder() -> None:
     assert Encoder.CPU in detect_encoders().working
 
 
+@pytest.mark.slow
 @pytest.mark.hardware
 def test_detected_hardware_encoder_produces_hevc(clip_single_audio: Path, tmp_path: Path) -> None:
     working = detect_encoders().working

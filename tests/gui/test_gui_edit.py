@@ -141,6 +141,7 @@ def test_export_plan_explains_a_cap_that_cannot_fit(
     assert "size" in page.plan_note.text().lower()
 
 
+@pytest.mark.slow
 def test_trim_writes_a_new_file_and_reports_the_range_used(
     qtbot: QtBot,
     page: EditPage,
@@ -182,6 +183,7 @@ def test_an_existing_output_is_refused_and_left_alone(
     assert kind == "error" and "already exists" in message
 
 
+@pytest.mark.slow
 def test_export_and_cancel_an_export(
     qtbot: QtBot,
     page: EditPage,
@@ -225,6 +227,7 @@ def test_export_and_cancel_an_export(
     assert started and all(p.poll() is not None for p in started)
 
 
+@pytest.mark.slow
 def test_compile_lists_reorders_plans_and_joins(
     qtbot: QtBot,
     page: EditPage,

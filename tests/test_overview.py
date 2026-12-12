@@ -145,6 +145,7 @@ def tree(folder: Path) -> dict[str, int]:
     return {p.relative_to(folder).as_posix(): p.stat().st_mtime_ns for p in folder.rglob("*")}
 
 
+@pytest.mark.slow
 def test_overview_of_a_partly_compressed_library(library: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
     with Vault.open(default_vault_path(out)) as vault:
@@ -232,6 +233,7 @@ def test_missing_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     assert hwdetect.missing_tools() == []
 
 
+@pytest.mark.slow
 def test_stale_output_mtime_is_a_conflict(library: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
     run_batch(library, out, OPTIONS, only=[library / "Game One" / "clip a.mp4"])

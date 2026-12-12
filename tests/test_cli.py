@@ -222,6 +222,7 @@ def test_dry_run_writes_nothing(library: Path, tmp_path: Path) -> None:
     assert not out.exists()
 
 
+@pytest.mark.slow
 def test_compress_end_to_end(tmp_path: Path, clip_single_audio: Path, fixture_mtime: float) -> None:
     src = tree_with(tmp_path, clip_single_audio)
     out = tmp_path / "out"
@@ -236,6 +237,7 @@ def test_compress_end_to_end(tmp_path: Path, clip_single_audio: Path, fixture_mt
     assert not list(out.rglob("*.partial"))
 
 
+@pytest.mark.slow
 def test_failed_file_gives_exit_code_1_and_the_batch_continues(
     tmp_path: Path, clip_single_audio: Path
 ) -> None:
@@ -275,6 +277,7 @@ def test_invalid_encoder_name_is_rejected(library: Path, tmp_path: Path) -> None
     assert result.exit_code == 2
 
 
+@pytest.mark.slow
 def test_keep_first_audio_track(tmp_path: Path, clip_two_audio: Path) -> None:
     src = tree_with(tmp_path, clip_two_audio)
     out = tmp_path / "out"
@@ -413,6 +416,7 @@ def test_stats_without_a_vault_is_an_error_and_creates_nothing(tmp_path: Path) -
     assert not out.exists()
 
 
+@pytest.mark.slow
 def test_stats_after_two_runs(library: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
     for _ in range(2):
@@ -520,6 +524,7 @@ def test_a_single_file_names_the_folder_it_belongs_to(tmp_path: Path, clip_hevc_
     assert "Game One (game folder) (added)" in plain(result)
 
 
+@pytest.mark.slow
 def test_cli_and_core_agree_on_output_paths(tmp_path: Path, clip_single_audio: Path) -> None:
     """Whatever is typed, a clip's copy is at the address the app computes for it."""
     src = two_games(tmp_path, clip_single_audio)
@@ -566,6 +571,7 @@ def test_sources_list_add_name_and_remove(tmp_path: Path, clip_hevc_low: Path) -
     assert (twin / "clip.mp4").is_file()
 
 
+@pytest.mark.slow
 def test_renaming_a_game_moves_its_copies_after_a_yes(
     tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -594,6 +600,7 @@ def old_output(tmp_path: Path, clip: Path) -> tuple[Path, Path]:
     return source, out
 
 
+@pytest.mark.slow
 def test_migrate_asks_and_until_then_nothing_else_runs(
     tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -630,6 +637,7 @@ def test_migrate_asks_and_until_then_nothing_else_runs(
     assert invoke("migrate", "--out", out, "--undo").exit_code == 2
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("undo", [False, True])
 def test_migrate_finishes_or_undoes_an_interrupted_update(
     tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch, undo: bool
@@ -678,6 +686,7 @@ def test_conflict_is_reported_and_exits_1(tmp_path: Path, clip_single_audio: Pat
 # --- trim -----------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_trim_reports_the_snapped_range(clip_keyframes: Path, tmp_path: Path) -> None:
     out = tmp_path / "cut.mp4"
     result = invoke("trim", clip_keyframes, "--start", "0:02.5", "--end", "5", "--out", out)
@@ -725,6 +734,7 @@ def test_trim_ctrl_c_exits_130_and_cleans_up(
 # --- export ---------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_export_fits_the_cap(clip_two_audio: Path, tmp_path: Path) -> None:
     out = tmp_path / "share.mp4"
     result = invoke("export", clip_two_audio, "--max-size", "200KB", "--out", out)
@@ -771,6 +781,7 @@ def test_export_ctrl_c_exits_130_and_cleans_up(
 # --- compile --------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_compile_joins_matching_clips(clip_single_audio: Path, tmp_path: Path) -> None:
     out = tmp_path / "joined.mp4"
     result = invoke(
@@ -781,6 +792,7 @@ def test_compile_joins_matching_clips(clip_single_audio: Path, tmp_path: Path) -
     assert out.is_file()
 
 
+@pytest.mark.slow
 def test_compile_with_max_size(
     clip_single_audio: Path, clip_two_audio: Path, tmp_path: Path
 ) -> None:
@@ -814,6 +826,7 @@ def compressed_tree(tmp_path: Path, clip: Path) -> tuple[Path, Path]:
     return src / "Game" / "clip.mp4", out
 
 
+@pytest.mark.slow
 def test_replace_refuses_without_a_terminal(clip_single_audio: Path, tmp_path: Path) -> None:
     source, out = compressed_tree(tmp_path, clip_single_audio)
     original = source.read_bytes()
@@ -824,6 +837,7 @@ def test_replace_refuses_without_a_terminal(clip_single_audio: Path, tmp_path: P
     assert (out / "Game" / "clip.mp4").is_file()
 
 
+@pytest.mark.slow
 def test_replace_wrong_answer_changes_nothing(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -840,6 +854,7 @@ def test_replace_wrong_answer_changes_nothing(
     assert source.read_bytes() == original
 
 
+@pytest.mark.slow
 def test_replace_restore_cycle(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -876,6 +891,7 @@ def test_replace_restore_cycle(
     assert (out / "Game" / "clip.mp4").read_bytes() == output
 
 
+@pytest.mark.slow
 def test_library_commands_work_with_a_relative_out_from_any_folder(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -901,6 +917,7 @@ def test_library_commands_work_with_a_relative_out_from_any_folder(
     assert list(elsewhere.iterdir()) == []
 
 
+@pytest.mark.slow
 def test_retention_setting_and_purge_preview(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -931,6 +948,7 @@ def test_restore_needs_files_or_all(tmp_path: Path) -> None:
     assert result.exit_code == 2
 
 
+@pytest.mark.slow
 def test_any_library_command_purges_expired_originals_and_says_so(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -978,6 +996,7 @@ def _expired_replacement(
     return tmp_path / "src" / "Game" / ".clipdump-quarantine" / "clip.mp4", out
 
 
+@pytest.mark.slow
 def test_setting_retention_purges_only_after_typing_purge(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -992,6 +1011,7 @@ def test_setting_retention_purges_only_after_typing_purge(
     assert not quarantined.exists()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("answer", ["", "yes", "PURGE", "replace"])
 def test_setting_retention_wrong_answer_purges_nothing(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
@@ -1012,6 +1032,7 @@ def test_setting_retention_wrong_answer_purges_nothing(
     assert quarantined.is_file()
 
 
+@pytest.mark.slow
 def test_cancelling_a_new_retention_keeps_the_previous_one(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1029,6 +1050,7 @@ def test_cancelling_a_new_retention_keeps_the_previous_one(
     assert quarantined.is_file()
 
 
+@pytest.mark.slow
 def test_setting_retention_with_nothing_due_asks_nothing(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1043,6 +1065,7 @@ def test_setting_retention_with_nothing_due_asks_nothing(
     assert (tmp_path / "src" / "Game" / ".clipdump-quarantine" / "clip.mp4").is_file()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("previous", [None, 10_000])
 @pytest.mark.parametrize("new", ["7", "20000", "off"])
 def test_retention_cannot_be_changed_without_a_terminal(
@@ -1071,6 +1094,7 @@ def test_retention_cannot_be_changed_without_a_terminal(
     assert quarantined.is_file()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("targets", [["--all"], ["clip.mp4"]])
 def test_restore_never_purges_first(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, targets: list[str]
@@ -1087,6 +1111,7 @@ def test_restore_never_purges_first(
     assert (tmp_path / "src" / "Game" / "clip.mp4").read_bytes() == original
 
 
+@pytest.mark.slow
 def test_every_library_command_is_refused_while_another_run_uses_the_folder(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held_elsewhere: Held
 ) -> None:
@@ -1116,6 +1141,7 @@ def test_every_library_command_is_refused_while_another_run_uses_the_folder(
     assert not quarantined.exists()
 
 
+@pytest.mark.slow
 def test_replace_holds_the_lock_while_it_waits_for_the_answer(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -142,6 +142,7 @@ def test_without_a_vault_larger_is_retried_every_time(
 # --- The vault is a ledger, never the source of truth ---
 
 
+@pytest.mark.slow
 def test_compress_log_then_delete_vault_changes_nothing(library: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
     vault_path = default_vault_path(out)
@@ -177,6 +178,7 @@ def test_compress_log_then_delete_vault_changes_nothing(library: Path, tmp_path:
     assert rows(vault_path, "SELECT COUNT(*) FROM outcomes") == [(0,)]
 
 
+@pytest.mark.slow
 def test_vault_row_without_output_does_not_count_as_done(
     tmp_path: Path, clip_single_audio: Path
 ) -> None:
@@ -279,6 +281,7 @@ def test_dry_run_creates_no_vault_and_reads_an_existing_one(
     assert vault_path.read_bytes() == before
 
 
+@pytest.mark.slow
 def test_ctrl_c_logs_no_outcome_and_no_snapshot(library: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
     vault_path = default_vault_path(out)
@@ -341,6 +344,7 @@ def test_snapshot_rows_counts_each_status_per_game(tmp_path: Path) -> None:
 # counted as done.
 
 
+@pytest.mark.slow
 def test_another_clips_output_does_not_count_as_done(
     tmp_path: Path, clip_single_audio: Path, clip_two_audio: Path
 ) -> None:
@@ -363,6 +367,7 @@ def state(path: Path) -> tuple[bytes, int]:
     return path.read_bytes(), path.stat().st_mtime_ns
 
 
+@pytest.mark.slow
 def test_subfolder_run_recognises_the_library_runs_outputs(
     tmp_path: Path, clip_single_audio: Path
 ) -> None:
@@ -381,6 +386,7 @@ def two_game_tree(tmp_path: Path, clip: Path) -> Path:
     return src
 
 
+@pytest.mark.slow
 def test_same_name_in_two_game_folders(tmp_path: Path, clip_single_audio: Path) -> None:
     src = two_game_tree(tmp_path, clip_single_audio)
     out = tmp_path / "out"
@@ -396,6 +402,7 @@ def test_same_name_in_two_game_folders(tmp_path: Path, clip_single_audio: Path) 
     assert not (out / "clip.mp4").exists()
 
 
+@pytest.mark.slow
 def test_a_game_folder_first_then_the_collection_above_it(
     tmp_path: Path, clip_single_audio: Path
 ) -> None:

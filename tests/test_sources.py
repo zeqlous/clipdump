@@ -277,6 +277,7 @@ def test_twins_that_differ_only_in_extension_are_both_refused(
 # --- Compress and the same-name flag, end to end ----------------------------------------------
 
 
+@pytest.mark.slow
 def test_compress_writes_nothing_for_a_flagged_game(
     tmp_path: Path, clip_single_audio: Path
 ) -> None:

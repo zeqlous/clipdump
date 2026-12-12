@@ -157,6 +157,7 @@ def moved(before: dict[str, int]) -> dict[str, int]:
 # --- Planning ---------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_planning_changes_nothing_and_explains_itself(game: Old) -> None:
     before = game.copies()
     old = old_layout(game.out)
@@ -609,6 +610,7 @@ def test_a_crash_during_an_edit(new: Old, monkeypatch: pytest.MonkeyPatch, undo:
     assert run_batch(None, new.out, OPTIONS).count(Status.RESUMED) == 4
 
 
+@pytest.mark.slow
 def test_replace_works_after_a_move(new: Old) -> None:
     """The vault recorded where the copy was; the rule says where it is."""
     with Vault.open(default_vault_path(new.out)) as vault:

@@ -254,6 +254,7 @@ def test_same_name_games_are_pointed_out(
 # --- It stays up to date ----------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_the_page_updates_itself_after_a_run(
     qtbot: QtBot, ready: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -97,6 +97,7 @@ def test_reencode_command_normalises_to_the_first_clip() -> None:
 # --- Real joins -------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
 def test_matching_clips_are_joined_losslessly(
     clip_single_audio: Path, tmp_path: Path, suffix: str
@@ -114,6 +115,7 @@ def test_matching_clips_are_joined_losslessly(
     assert not list(tmp_path.glob(".clipdump-compile-*"))  # scratch folder removed
 
 
+@pytest.mark.slow
 def test_mismatched_clips_are_reencoded_to_the_first(
     clip_single_audio: Path,
     clip_two_audio: Path,
@@ -135,6 +137,7 @@ def test_mismatched_clips_are_reencoded_to_the_first(
     assert out.duration == pytest.approx(9.0, abs=1.5)
 
 
+@pytest.mark.slow
 def test_failed_copy_falls_back_to_reencoding(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -156,6 +159,7 @@ def test_failed_copy_falls_back_to_reencoding(
     assert probe(tmp_path / "joined.mp4").video.codec_name == "hevc"
 
 
+@pytest.mark.slow
 def test_compile_with_a_size_cap(clip_single_audio: Path, tmp_path: Path) -> None:
     final = tmp_path / "share.mp4"
     plan = plan_compile([clip_single_audio, clip_single_audio])

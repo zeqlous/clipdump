@@ -26,6 +26,7 @@ def test_tag_args_name_the_command() -> None:
     assert args[1].startswith(f"{OUTPUT_TAG}=trim ")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
 def test_compress_output_is_tagged_and_then_skipped(
     clip_single_audio: Path, tmp_path: Path, suffix: str

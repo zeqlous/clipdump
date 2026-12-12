@@ -143,6 +143,7 @@ def test_cancelling_the_dialog_returns_nothing(qtbot: QtBot) -> None:
     assert dialog.typed() is None
 
 
+@pytest.mark.slow
 def test_core_refuses_without_a_confirmation_callback(library: tuple[Path, Path]) -> None:
     root, out = library
     with Vault.open(default_vault_path(out)) as vault:
@@ -157,6 +158,7 @@ def test_core_refuses_without_a_confirmation_callback(library: tuple[Path, Path]
 # --- The page ---
 
 
+@pytest.mark.slow
 def test_cancelling_the_replace_changes_nothing(
     qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path], shown: Shown
 ) -> None:
@@ -174,6 +176,7 @@ def test_cancelling_the_replace_changes_nothing(
     assert shown.titles() == ["Nothing was changed"]
 
 
+@pytest.mark.slow
 def test_a_wrong_word_changes_nothing(
     qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path]
 ) -> None:
@@ -184,6 +187,7 @@ def test_a_wrong_word_changes_nothing(
     assert q.load_manifest(root / "Game") == []
 
 
+@pytest.mark.slow
 def test_replace_restore_cycle(
     qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path], shown: Shown
 ) -> None:
@@ -216,6 +220,7 @@ def age_manifest(root: Path, days: int) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+@pytest.mark.slow
 def test_setting_a_retention_asks_before_the_purge_it_causes(
     qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path]
 ) -> None:
@@ -247,6 +252,7 @@ def test_setting_a_retention_asks_before_the_purge_it_causes(
     assert q.load_retention(out) == 5
 
 
+@pytest.mark.slow
 def test_retention_that_frees_nothing_does_not_ask(
     qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path]
 ) -> None:
@@ -262,6 +268,7 @@ def test_retention_that_frees_nothing_does_not_ask(
     assert len(page.held.rows) == 2
 
 
+@pytest.mark.slow
 def test_nothing_moves_while_another_run_uses_the_folder(
     qtbot: QtBot,
     page: QuarantinePage,
@@ -294,6 +301,7 @@ def test_nothing_moves_while_another_run_uses_the_folder(
     assert sorted(q.quarantine_root(root / "Game").iterdir()) == quarantined
 
 
+@pytest.mark.slow
 def test_replace_is_refused_while_another_run_uses_the_folder(
     qtbot: QtBot,
     page: QuarantinePage,
@@ -313,6 +321,7 @@ def test_replace_is_refused_while_another_run_uses_the_folder(
     assert (out / "Game" / "a.mp4").is_file()
 
 
+@pytest.mark.slow
 def test_restoring_an_expired_original_does_not_purge_it(
     qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path]
 ) -> None:
@@ -363,6 +372,7 @@ def two_games(
     return root, out, page
 
 
+@pytest.mark.slow
 def test_every_game_is_offered_and_only_ticked_ones_are_replaced(
     qtbot: QtBot, two_games: tuple[Path, Path, QuarantinePage], answers: Answers
 ) -> None:
@@ -380,6 +390,7 @@ def test_every_game_is_offered_and_only_ticked_ones_are_replaced(
     assert [row.key for row in page.games.rows] == [root / "Apex"]
 
 
+@pytest.mark.slow
 def test_an_open_game_lists_its_clips_and_replaces_only_them(
     qtbot: QtBot, two_games: tuple[Path, Path, QuarantinePage], answers: Answers
 ) -> None:
@@ -395,6 +406,7 @@ def test_an_open_game_lists_its_clips_and_replaces_only_them(
     assert page.title_label.text() == "Quarantine"  # nothing is left in that game
 
 
+@pytest.mark.slow
 def test_clips_that_cannot_be_replaced_are_explained(
     qtbot: QtBot,
     two_games: tuple[Path, Path, QuarantinePage],
@@ -415,6 +427,7 @@ def test_clips_that_cannot_be_replaced_are_explained(
     ]
 
 
+@pytest.mark.slow
 def test_the_page_notices_what_other_pages_did(
     qtbot: QtBot, two_games: tuple[Path, Path, QuarantinePage], session: Session
 ) -> None:
@@ -427,6 +440,7 @@ def test_the_page_notices_what_other_pages_did(
     assert page.replace_button.text() == "Replace 2 originals..."
 
 
+@pytest.mark.slow
 def test_the_next_deletion_is_announced(
     qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path]
 ) -> None:
@@ -452,6 +466,7 @@ def test_the_next_deletion_is_announced(
     assert page.purge_button.isVisibleTo(page)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])
 def test_nothing_is_cut(
     qtbot: QtBot, qapp: QApplication, page: QuarantinePage, answers: Answers,

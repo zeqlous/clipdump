@@ -178,6 +178,7 @@ def test_preview_writes_nothing_and_shows_the_plan(
     assert len(page.games.checked()) == 2 and page.start_button.isEnabled()
 
 
+@pytest.mark.slow
 def test_a_real_run_compresses_the_selection(
     qtbot: QtBot, ready: Session, out: Path, shown: Shown
 ) -> None:
@@ -196,6 +197,7 @@ def test_a_real_run_compresses_the_selection(
     assert page._view is View.SETUP and page.games.checked() == []
 
 
+@pytest.mark.slow
 def test_several_games_in_one_run(qtbot: QtBot, ready: Session, out: Path) -> None:
     page = open_page(qtbot, ready)
     ready.select((game(ready, "Game One"), game(ready, "Ünïcode Game")))
@@ -204,6 +206,7 @@ def test_several_games_in_one_run(qtbot: QtBot, ready: Session, out: Path) -> No
     assert len(copies(out)) == 3
 
 
+@pytest.mark.slow
 def test_cancel_stops_ffmpeg_and_leaves_no_partial(
     qtbot: QtBot, ready: Session, out: Path, shown: Shown, monkeypatch: pytest.MonkeyPatch
 ) -> None:

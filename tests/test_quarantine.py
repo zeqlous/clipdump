@@ -33,7 +33,6 @@ from clipdump.core.quarantine import (
     ReplacePlan,
     ReplaceRefused,
     State,
-    confirm_and_purge,
     confirm_and_replace,
     load_manifest,
     load_retention,
@@ -53,6 +52,9 @@ OPTIONS = BatchOptions(
     verify=VerifyOptions(ssim_threshold=0.90, segment_seconds=1.0),
 )
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+# Nearly every test here compresses the fixture library first.
+pytestmark = pytest.mark.slow
 
 
 class FakeStdin:
@@ -676,8 +678,9 @@ def test_purge_confirmation_refuses_without_a_terminal(
     asked: list[str] = []
     monkeypatch.setattr(builtins, "input", lambda prompt="": asked.append(prompt) or "purge")
     with pytest.raises(PurgeRefused, match="interactive terminal"):
-        confirm_and_purge(
+        q.confirm_and_set_retention(
             lib.out,
+            1,
             preview,
             confirm=q.terminal_confirmation(input, interactive=q.is_interactive()),
             now=NOW,
@@ -690,8 +693,9 @@ def test_purge_confirmation_refuses_without_a_terminal(
 def test_purge_confirmation_wrong_answer_deletes_nothing(lib: Library, answer: str) -> None:
     preview = _due(lib)
     with pytest.raises(PurgeRefused, match="did not type"):
-        confirm_and_purge(
+        q.confirm_and_set_retention(
             lib.out,
+            1,
             preview,
             confirm=q.terminal_confirmation(lambda _p: answer, interactive=True),
             now=NOW,
@@ -703,8 +707,9 @@ def test_purge_confirmation_wrong_answer_deletes_nothing(lib: Library, answer: s
 def test_purge_confirmation_deletes_exactly_what_was_listed(lib: Library) -> None:
     preview = _due(lib)
     shown = q.PurgeReport(preview.retention_days, preview.results[:1], True)  # only one listed
-    report = confirm_and_purge(
+    report = q.confirm_and_set_retention(
         lib.out,
+        1,
         shown,
         confirm=q.terminal_confirmation(lambda _p: " purge\n", interactive=True),
         now=NOW,
@@ -791,7 +796,7 @@ def test_replace_refuses_without_a_confirmation_callback(lib: Library) -> None:
 def test_purge_refuses_without_a_confirmation_callback(lib: Library) -> None:
     preview = _due(lib)
     with pytest.raises(PurgeRefused, match="no way to ask"):
-        confirm_and_purge(lib.out, preview, confirm=None, now=NOW)
+        q.confirm_and_set_retention(lib.out, 1, preview, confirm=None, now=NOW)
     assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
 
 
@@ -834,7 +839,7 @@ def test_purge_request_counts_the_files_and_space(lib: Library) -> None:
         return None
 
     with pytest.raises(PurgeRefused):
-        confirm_and_purge(lib.out, preview, confirm=dialog, now=NOW)
+        q.confirm_and_set_retention(lib.out, 1, preview, confirm=dialog, now=NOW)
     (request,) = seen
     assert (request.action, request.word, request.files) == ("purge", "purge", 2)
     expected = sum(r.entry.original_bytes for r in preview.removed if r.entry is not None)

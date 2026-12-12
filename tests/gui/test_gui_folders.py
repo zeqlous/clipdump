@@ -361,6 +361,7 @@ def found(out: Path) -> list[str]:
     return sorted(p.relative_to(out).as_posix() for p in out.rglob("*.mp4"))
 
 
+@pytest.mark.slow
 def test_the_update_is_shown_and_waits_for_a_yes(
     qtbot: QtBot, old: Session, answers: list[Answer], shown: Shown
 ) -> None:
@@ -388,6 +389,7 @@ def test_the_update_is_shown_and_waits_for_a_yes(
     assert shown.messages == []
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("undo", [False, True], ids=["finish", "undo"])
 def test_an_interrupted_move_can_be_finished_or_undone(
     qtbot: QtBot,
@@ -435,6 +437,7 @@ def test_an_interrupted_move_can_be_finished_or_undone(
     assert old.layout.needs_update is undo and not old.layout.interrupted
 
 
+@pytest.mark.slow
 def test_renaming_a_game_moves_its_copies_after_a_yes(
     qtbot: QtBot, ready: Session, answers: list[Answer], copies: Callable[..., list[Path]]
 ) -> None:
@@ -460,6 +463,7 @@ def test_renaming_a_game_moves_its_copies_after_a_yes(
     assert changed  # the other pages read the moved copies again
 
 
+@pytest.mark.slow
 def test_choosing_another_output_folder_moves_its_copies_only_after_a_yes(
     qtbot: QtBot,
     ready: Session,
@@ -488,6 +492,7 @@ def test_choosing_another_output_folder_moves_its_copies_only_after_a_yes(
     assert found(other) == ["Apex Legends/a.mp4"] and ready.out_dir == other
 
 
+@pytest.mark.slow
 def test_changing_the_kind_is_undone_when_the_moves_are_refused(
     qtbot: QtBot, ready: Session, answers: list[Answer], copies: Callable[..., list[Path]],
     tmp_path: Path,
@@ -536,6 +541,7 @@ def test_nothing_is_cut_at_the_smallest_window(
     window.close()
 
 
+@pytest.mark.slow
 def test_the_kind_question_of_the_update(qtbot: QtBot, old: Session, tmp_path: Path) -> None:
     root = tmp_path / "Captures" / "Apex"
     question = KindDialog(migrate.OldLayout(root, detect_kind(root), True))

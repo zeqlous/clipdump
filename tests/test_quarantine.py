@@ -8,6 +8,7 @@ retention period the user set can ever delete them.
 from __future__ import annotations
 
 import builtins
+import dataclasses
 import json
 import os
 import shutil
@@ -136,6 +137,69 @@ def test_plan_skips_an_output_that_no_longer_matches(lib: Library) -> None:
     plan = lib.plan()
     assert [c.source.name for c in plan.candidates] == ["a.mp4"]
     assert "modified time" in plan.skipped[0].reason
+
+
+# --- Relative paths (review H3) ---------------------------------------------------------------
+
+
+def test_relative_out_survives_changing_folders(
+    tmp_path: Path, tiny_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compress, replace and restore, each from a different working folder."""
+    source = tmp_path / "lib" / "Game" / "a.mp4"
+    source.parent.mkdir(parents=True)
+    shutil.copy2(tiny_clip, source)
+    original = source.read_bytes()
+    out = tmp_path / "out"
+    folders = [tmp_path / name for name in ("second", "third")]
+    for folder in folders:
+        folder.mkdir()
+
+    monkeypatch.chdir(tmp_path)
+    with Vault.open(default_vault_path("out")) as vault:
+        (only,) = run_batch("lib", "out", OPTIONS, vault=vault).results
+    assert only.output == (out / "Game" / "a.mp4").resolve()
+
+    monkeypatch.chdir(folders[0])
+    with Vault.open(default_vault_path(out)) as vault:
+        plan = plan_replace(tmp_path / "lib", vault.compressed_outputs())
+    assert len(plan.candidates) == 1, plan.skipped
+    (replaced,) = confirm_and_replace(plan, confirm=lambda request: request.word)
+    assert replaced.ok and replaced.entry is not None
+    entry = replaced.entry
+    for stored in (entry.original, entry.quarantined, entry.replacement, entry.output):
+        assert Path(stored).is_absolute()
+
+    monkeypatch.chdir(folders[1])
+    (restored,) = restore(tmp_path / "lib", None)
+    assert restored.ok, restored.detail
+    assert source.read_bytes() == original
+    assert (out / "Game" / "a.mp4").is_file()
+    assert list(folders[0].iterdir()) == list(folders[1].iterdir()) == []
+
+
+def test_relative_paths_from_an_older_version_are_refused(
+    lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # even where the relative path happens to exist
+    relative = str(Path("out", "Game", "a.mp4"))
+    with Vault.open(default_vault_path(lib.out)) as vault:
+        records = [
+            dataclasses.replace(r, output_path=relative)
+            for r in vault.compressed_outputs()
+            if r.relative.endswith("a.mp4")
+        ]
+    plan = plan_replace(lib.root, records)
+    assert plan.candidates == () and "relative path" in plan.skipped[0].reason
+
+    lib.replace_all()
+    entries = [dataclasses.replace(e, output=relative) for e in load_manifest(lib.root)]
+    q.save_manifest(lib.root, entries)
+    before = snapshot(lib.root)
+    results = restore(lib.root, None)
+    assert [r.ok for r in results] == [False, False]
+    assert all("relative path" in r.detail for r in results)
+    assert snapshot(lib.root) == before
 
 
 # --- The confirmation gate --------------------------------------------------------------------

@@ -202,7 +202,7 @@ def build_overview(
     """
     library = check_paths(path, out_dir, library_root)
     root = library.path
-    out = Path(out_dir)
+    out = Path(out_dir).resolve()
     files = scan(path, exclude=out, root=root)
     replaced = replaced_paths(root)
     history, warning = _vault_history(vault)

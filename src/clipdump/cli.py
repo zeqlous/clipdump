@@ -541,6 +541,7 @@ def compress_cmd(
         typer.Option(
             "--out",
             "-o",
+            resolve_path=True,
             help="Output directory (mirrors the per-game folders). Sources are never modified.",
         ),
     ],
@@ -565,6 +566,7 @@ def compress_cmd(
         typer.Option(
             "--vault",
             dir_okay=False,
+            resolve_path=True,
             help="Vault file (cache and log). Default: <out>/.clipdump/vault.db.",
         ),
     ] = None,
@@ -584,6 +586,7 @@ def compress_cmd(
             "--library-root",
             exists=True,
             file_okay=False,
+            resolve_path=True,
             help="Folder that output paths are measured from. Recorded under --out and "
             "reused; default: the first folder compressed into it.",
         ),
@@ -781,11 +784,15 @@ def _stats_history_table(report: StatsReport) -> Table:
 def stats_cmd(
     out: Annotated[
         Path | None,
-        typer.Option("--out", "-o", help="Output folder of earlier compress runs."),
+        typer.Option(
+            "--out", "-o", resolve_path=True, help="Output folder of earlier compress runs."
+        ),
     ] = None,
     vault_file: Annotated[
         Path | None,
-        typer.Option("--vault", dir_okay=False, help="Vault file, instead of --out."),
+        typer.Option(
+            "--vault", dir_okay=False, resolve_path=True, help="Vault file, instead of --out."
+        ),
     ] = None,
     game: Annotated[
         str | None, typer.Option("--game", "-g", help="Only this game (case-insensitive).")
@@ -1241,11 +1248,16 @@ def _retention_text(days: int | None) -> str:
 
 @app.command("replace")
 def replace_cmd(
-    out: Annotated[Path, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)],
+    out: Annotated[
+        Path, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ],
     vault_file: Annotated[
         Path | None,
         typer.Option(
-            "--vault", dir_okay=False, help="Vault file. Default: <out>/.clipdump/vault.db."
+            "--vault",
+            dir_okay=False,
+            resolve_path=True,
+            help="Vault file. Default: <out>/.clipdump/vault.db.",
         ),
     ] = None,
 ) -> None:
@@ -1381,7 +1393,9 @@ def _parse_retention(text: str) -> int | None:
 
 @app.command("quarantine")
 def quarantine_cmd(
-    out: Annotated[Path, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)],
+    out: Annotated[
+        Path, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ],
     retention_days: Annotated[
         str | None,
         typer.Option(
@@ -1434,7 +1448,9 @@ def quarantine_cmd(
 
 @app.command("purge")
 def purge_cmd(
-    out: Annotated[Path, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)],
+    out: Annotated[
+        Path, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ],
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Show what would be deleted; delete nothing.")
     ] = False,
@@ -1470,7 +1486,9 @@ def restore_cmd(
             help="Replaced files (or their original paths) to put back.", show_default=False
         ),
     ] = None,
-    out: Annotated[Path | None, typer.Option("--out", "-o", file_okay=False, help=OUT_HELP)] = None,
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ] = None,
     restore_all: Annotated[
         bool, typer.Option("--all", help="Restore every quarantined original.")
     ] = False,

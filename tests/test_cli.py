@@ -714,6 +714,31 @@ def test_replace_restore_cycle(
     assert (out / "Game" / "clip.mp4").read_bytes() == output
 
 
+def test_library_commands_work_with_a_relative_out_from_any_folder(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump import cli
+
+    src = tree_with(tmp_path, clip_single_audio)
+    source = src / "Game" / "clip.mp4"
+    original = source.read_bytes()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+
+    monkeypatch.chdir(tmp_path)
+    assert invoke("compress", "src", "--out", "out", *FAST).exit_code == 0
+    monkeypatch.chdir(elsewhere)
+    replaced = runner.invoke(app, ["replace", "--out", str(Path("..", "out"))], input="replace\n")
+    assert replaced.exit_code == 0, plain(replaced)
+    monkeypatch.chdir(tmp_path)
+    restored = invoke("restore", "--out", "out", Path("src", "Game", "clip.mp4"))
+    assert restored.exit_code == 0, plain(restored)
+    assert source.read_bytes() == original
+    assert (tmp_path / "out" / "Game" / "clip.mp4").is_file()
+    assert list(elsewhere.iterdir()) == []
+
+
 def test_retention_setting_and_purge_preview(
     clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

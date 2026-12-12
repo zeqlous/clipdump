@@ -390,7 +390,14 @@ class Vault:
             cursor = conn.execute(
                 "INSERT INTO runs (started_at, source_root, out_dir, preset, encoder, audio)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
-                (self._now(), _root_text(source_root), _root_text(out_dir), preset, encoder, audio),
+                (
+                    self._now(),
+                    _absolute_text(source_root),
+                    _absolute_text(out_dir),
+                    preset,
+                    encoder,
+                    audio,
+                ),
             )
         return int(cursor.lastrowid or 0)
 
@@ -405,6 +412,7 @@ class Vault:
         """Append one file's result to the ledger (its own transaction)."""
         fp = outcome.fingerprint
         scores = outcome.ssim_scores
+        output = None if outcome.output_path is None else _absolute_text(outcome.output_path)
         with self._transaction() as conn:
             conn.execute(
                 "INSERT INTO outcomes (run_id, path_key, size_bytes, mtime_ns, game, relative,"
@@ -414,7 +422,7 @@ class Vault:
                 (
                     run_id, fp.path_key, fp.size_bytes, fp.mtime_ns, outcome.game,
                     outcome.relative, outcome.status, outcome.preset, outcome.encoder,
-                    outcome.settings_key, outcome.output_path, outcome.output_bytes,
+                    outcome.settings_key, output, outcome.output_bytes,
                     min(scores) if scores else None, json.dumps(list(scores)) if scores else None,
                     outcome.detail, outcome.elapsed, self._now(),
                 ),
@@ -484,7 +492,7 @@ class Vault:
     ) -> None:
         """Store one row per game, all with the same timestamp, in one transaction."""
         taken_at = self._now()
-        root = _root_text(source_root)
+        root = _absolute_text(source_root)
         with self._transaction() as conn:
             conn.executemany(
                 "INSERT INTO snapshots (run_id, taken_at, source_root, game, files,"
@@ -541,8 +549,9 @@ class Vault:
         return result
 
 
-def _root_text(path: Path | str) -> str:
-    """Library roots are stored resolved but not case-folded, so they display nicely."""
+def _absolute_text(path: Path | str) -> str:
+    """Every path is stored absolute (it is read back from other working folders), but not
+    case-folded, so it displays nicely."""
     return str(Path(path).resolve())
 
 

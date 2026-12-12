@@ -48,8 +48,8 @@ def read_marker(out_dir: Path | str) -> Path | None:
         raise LibraryError(f"{path}: could not read the library root marker ({exc})") from exc
     try:
         root = json.loads(text)["library_root"]
-        if not isinstance(root, str) or not root:
-            raise ValueError("library_root is not a path")
+        if not isinstance(root, str) or not Path(root).is_absolute():
+            raise ValueError("library_root is not a full path")
     except (ValueError, KeyError, TypeError) as exc:
         raise LibraryError(
             f"{path}: damaged library root marker. Delete it, or pass --library-root."
@@ -62,7 +62,8 @@ def write_marker(out_dir: Path | str, root: Path) -> None:
     path = marker_path(out_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps({"version": 1, "library_root": str(root)}), encoding="utf-8")
+    stored = {"version": 1, "library_root": str(Path(root).resolve())}
+    temp.write_text(json.dumps(stored), encoding="utf-8")
     os.replace(temp, path)
 
 

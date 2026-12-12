@@ -238,6 +238,13 @@ def _check_record(record: CompressedOutput, root: Path, q_root: Path) -> Candida
     """A Candidate if this vault record can be replaced right now, else the reason not."""
     source = Path(record.source_root) / record.relative
     output = Path(record.output_path)
+    if not output.is_absolute():
+        # Recorded before 0.4.0 made every stored path absolute. Reading it from the current
+        # folder could pick a different file, or store a path that restore cannot follow.
+        return (
+            f"its output was recorded as a relative path ({output}); to replace it, delete "
+            "that output and compress the file again"
+        )
     try:
         relative = source.resolve().relative_to(root)
     except ValueError:
@@ -593,6 +600,14 @@ def _restore_one(entry: Entry, now: datetime) -> MoveResult:
     # Move the replacement out of the way, back to where the output came from.
     moved_aside = False
     if _is_replacement(entry, replacement):
+        if not output.is_absolute():  # recorded before 0.4.0: relative to an unknown folder
+            return MoveResult(
+                original,
+                False,
+                f"not restored: the manifest records the output as a relative path ({output}). "
+                f"Change it to the full path in {MANIFEST_NAME} and try again; the original is "
+                f"safe at {quarantined}",
+            )
         try:
             output.parent.mkdir(parents=True, exist_ok=True)
             move_new(replacement, output)

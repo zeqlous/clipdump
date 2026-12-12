@@ -263,7 +263,7 @@ def existing_output(
     """The resume check on its own, for UIs: None if `video` has no output yet, else RESUMED
     (a verified output exists), CONFLICT (another file is in the way) or FAILED (the source
     can't be read). Exactly the check `process_file` makes; reads only, changes nothing."""
-    final = output_path(video, out_dir)
+    final = output_path(video, Path(out_dir).resolve())
     if not final.exists():
         return None
     session = VaultSession(None, dry_run=True)
@@ -501,7 +501,9 @@ def run_batch(
     """
     hooks = hooks or BatchHooks()
     source = Path(path)
-    out = Path(out_dir)
+    # Absolute from here on: output paths end up in the vault and the quarantine manifest,
+    # which are read later from whatever folder the user happens to be in.
+    out = Path(out_dir).resolve()
     library = check_paths(source, out, library_root)
     root = library.path
 

@@ -41,6 +41,13 @@ def last(status: str, *, size: int = 1000, mtime: int = 5) -> LastOutcome:
     return LastOutcome(fp, status, "ffmpeg broke", "archive", "qsv", WHEN)
 
 
+def test_a_relative_output_folder_is_made_absolute(
+    library: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert build_overview(library, "out", BALANCED).out_dir == (tmp_path / "out").resolve()
+
+
 # --- decide (pure) ------------------------------------------------------------------------------
 
 

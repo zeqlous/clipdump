@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,7 @@ from clipdump.gui.session import Session
 
 from .conftest import Shown
 
+Held = Callable[..., AbstractContextManager[None]]  # the `held_elsewhere` fixture
 CPU_ONLY = HardwareReport(listed=frozenset({Encoder.CPU}), working=frozenset({Encoder.CPU}))
 
 
@@ -150,6 +153,25 @@ def test_an_explicit_encoder_that_does_not_work_is_an_error_not_a_downgrade(
     (kind, _title, message) = shown.messages[0]
     assert kind == "error" and "not available" in message
     assert not out.exists()
+
+
+def test_a_folder_in_use_is_a_plain_error_and_nothing_is_written(
+    qtbot: QtBot,
+    session: Session,
+    library: Path,
+    tmp_path: Path,
+    shown: Shown,
+    held_elsewhere: Held,
+) -> None:
+    out = tmp_path / "out"
+    page = ready_page(qtbot, session, library, out)
+    with held_elsewhere(out, "replace"):
+        run(qtbot, page, dry_run=False)
+        assert shown.titles() == ["That folder is in use"]
+        assert "already working on" in shown.messages[0][2]
+        assert not list(out.rglob("*.mp4")) and not (out / ".clipdump" / "vault.db").exists()
+        run(qtbot, page, dry_run=True)  # a preview only reads
+    assert len(shown.messages) == 1
 
 
 def test_no_folders_or_selection_is_a_warning(

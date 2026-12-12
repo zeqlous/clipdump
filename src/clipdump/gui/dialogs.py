@@ -14,6 +14,7 @@ from clipdump.core.batch import BatchError
 from clipdump.core.hwdetect import EncoderUnavailableError
 from clipdump.core.job import JobError, JobFailed
 from clipdump.core.library import LibraryError
+from clipdump.core.lock import LockError
 from clipdump.core.probe import ProbeError
 from clipdump.core.quarantine import PurgeRefused, QuarantineError, ReplaceRefused
 from clipdump.core.scan import ScanError
@@ -45,6 +46,8 @@ def describe(exc: BaseException) -> tuple[str, str, str | None]:
     """(title, message, technical details or None) for an exception."""
     if isinstance(exc, ReplaceRefused | PurgeRefused):
         return "Nothing was changed", _sentence(str(exc)), None
+    if isinstance(exc, LockError):
+        return "That folder is in use", _sentence(str(exc)), None
     if isinstance(exc, JobFailed):
         return "The output failed and was not kept", _sentence(str(exc)), None
     if isinstance(exc, VaultError):

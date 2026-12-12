@@ -17,6 +17,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from collections.abc import Callable, Collection
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -38,6 +39,7 @@ from clipdump.core.library import (
     resolve_library_root,
     write_marker,
 )
+from clipdump.core.lock import output_lock
 from clipdump.core.outputs import OutputExistsError
 from clipdump.core.presets import estimate_output_size, skip_reason
 from clipdump.core.probe import MediaInfo, ProbeError, parse_probe_output, run_ffprobe
@@ -498,6 +500,9 @@ def run_batch(
     time (same file, same settings) are not retried unless `options.retry_larger`, and a
     complete run over a folder stores a per-game storage snapshot. The caller owns the vault
     (opens and closes it); a dry run only reads from it.
+
+    A real run holds the output folder's lock (see `lock.py`): raises LockError, with nothing
+    written, if another run is using that folder.
     """
     hooks = hooks or BatchHooks()
     source = Path(path)
@@ -510,59 +515,61 @@ def run_batch(
     files = scan(source, exclude=out, root=root)  # never rescan our own results
     if only is not None:
         files = select_files(files, only)
-    try:
-        replaced = replaced_paths(root)
-    except QuarantineError as exc:
-        raise BatchError(str(exc)) from exc
-    if library.needs_write and files and not options.dry_run:
+    # A dry run only reads, so it may run next to anything.
+    with nullcontext() if options.dry_run else output_lock(out, "compress"):
         try:
-            write_marker(out, root)
-        except OSError as exc:
-            raise BatchError(f"could not record the library root under {out}: {exc}") from exc
-    result = BatchResult(dry_run=options.dry_run)
-    session = VaultSession(vault, dry_run=options.dry_run)
-    if session.writable:
-        enc = options.encode
-        session.run_id = session.call(
-            lambda v: v.start_run(
-                source_root=root,
-                out_dir=out,
-                preset=enc.preset.name,
-                encoder=enc.encoder.value,
-                audio=enc.audio,
-            )
-        )
-
-    try:
-        for index, video in enumerate(files, start=1):
-            check(hooks.cancel)
-            if hooks.on_file is not None:
-                hooks.on_file(index, len(files), video)
+            replaced = replaced_paths(root)
+        except QuarantineError as exc:
+            raise BatchError(str(exc)) from exc
+        if library.needs_write and files and not options.dry_run:
             try:
-                file_result = process_file(
-                    video,
-                    out,
-                    options,
-                    hooks,
-                    session=session,
-                    replaced=replaced,
-                    ffmpeg=ffmpeg,
-                    ffprobe=ffprobe,
+                write_marker(out, root)
+            except OSError as exc:
+                raise BatchError(f"could not record the library root under {out}: {exc}") from exc
+        result = BatchResult(dry_run=options.dry_run)
+        session = VaultSession(vault, dry_run=options.dry_run)
+        if session.writable:
+            enc = options.encode
+            session.run_id = session.call(
+                lambda v: v.start_run(
+                    source_root=root,
+                    out_dir=out,
+                    preset=enc.preset.name,
+                    encoder=enc.encoder.value,
+                    audio=enc.audio,
                 )
-            except Exception as exc:  # a bug or odd I/O error in one file must not end the run
-                file_result = FileResult(video, Status.FAILED, f"{type(exc).__name__}: {exc}")
-            result.results.append(file_result)
-            # Logged only once the file is finished (for COMPRESSED: after the commit).
-            _record(session, file_result, options)
-            if hooks.on_result is not None:
-                hooks.on_result(file_result)
-    except (KeyboardInterrupt, Cancelled):
-        result.interrupted = True
+            )
 
-    whole_library = source.is_dir() and source.resolve() == root and only is None
-    _finish_run(session, result, root, whole_library=whole_library)
-    result.vault_warning = session.warning
-    return result
+        try:
+            for index, video in enumerate(files, start=1):
+                check(hooks.cancel)
+                if hooks.on_file is not None:
+                    hooks.on_file(index, len(files), video)
+                try:
+                    file_result = process_file(
+                        video,
+                        out,
+                        options,
+                        hooks,
+                        session=session,
+                        replaced=replaced,
+                        ffmpeg=ffmpeg,
+                        ffprobe=ffprobe,
+                    )
+                except Exception as exc:  # a bug or odd I/O error in one file must not end the run
+                    file_result = FileResult(video, Status.FAILED, f"{type(exc).__name__}: {exc}")
+                result.results.append(file_result)
+                # Logged only once the file is finished (for COMPRESSED: after the commit).
+                _record(session, file_result, options)
+                if hooks.on_result is not None:
+                    hooks.on_result(file_result)
+        except (KeyboardInterrupt, Cancelled):
+            result.interrupted = True
+
+        whole_library = source.is_dir() and source.resolve() == root and only is None
+        _finish_run(session, result, root, whole_library=whole_library)
+        result.vault_warning = session.warning
+        return result
 
 
 def select_files(files: list[VideoFile], only: Collection[Path]) -> list[VideoFile]:

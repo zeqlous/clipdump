@@ -4,6 +4,7 @@ whether an output is kept) is made by the core's `run_batch`, exactly as for the
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,8 +40,9 @@ from clipdump.core.batch import (
 from clipdump.core.cancel import CancelToken
 from clipdump.core.encoder import AudioMode, EncodeOptions, Progress
 from clipdump.core.hwdetect import HardwareReport, detect_encoders, resolve_encoder
+from clipdump.core.lock import output_lock
 from clipdump.core.overview import FileState
-from clipdump.core.presets import PRESETS, Encoder, get_preset
+from clipdump.core.presets import PRESETS, Encoder, Preset, get_preset
 from clipdump.core.quarantine import MoveResult, log_to_vault, purge
 from clipdump.core.scan import VideoFile
 from clipdump.core.units import format_duration, format_saving, format_size
@@ -96,12 +98,27 @@ def run_compress(request: Request, token: CancelToken, report: Report) -> BatchR
     preset = get_preset(request.preset)
     encoder = resolve_encoder(request.encoder, detect_encoders())
     report(("encoder", encoder))
+    # Held for the whole run, so nothing else can touch this output folder in between. A
+    # preview only reads, so it may run next to anything.
+    lock = nullcontext() if request.dry_run else output_lock(request.out_dir, "compress")
+    with lock:
+        return _run_locked(request, library.path, preset, encoder, token, report)
+
+
+def _run_locked(
+    request: Request,
+    root: Path,
+    preset: Preset,
+    encoder: Encoder,
+    token: CancelToken,
+    report: Report,
+) -> BatchResult:
     if not request.dry_run:
-        purged = purge(library.path)  # invariant 8: purge runs when a command runs
+        purged = purge(root)  # invariant 8: purge runs when a command runs
         removed = [r for r in purged.results if r.ok]
         if purged.results:
             report(("purged", purged))
-        _log_purge(request.out_dir, library.path, removed)
+        _log_purge(request.out_dir, root, removed)
 
     options = BatchOptions(
         encode=EncodeOptions(preset, encoder, request.audio),

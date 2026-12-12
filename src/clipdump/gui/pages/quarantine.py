@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from clipdump.core.cancel import CancelToken
 from clipdump.core.library import read_marker
+from clipdump.core.lock import output_lock
 from clipdump.core.quarantine import (
     Confirm,
     ConfirmRequest,
@@ -47,7 +48,6 @@ from clipdump.core.quarantine import (
     quarantine_root,
     restore,
     retention_preview,
-    save_retention,
 )
 from clipdump.core.units import format_size
 from clipdump.core.vault import Vault, default_vault_path
@@ -138,10 +138,11 @@ def run_replace(
     """Like `clipdump replace`: the retention purge first (invariant 8), then the confirmed
     replace. `ask` is the confirmation callback; the core refuses without the typed word."""
     root = plan.library_root
-    purged = purge(root)
-    _log(out_dir, root, "purge", [r for r in purged.results if r.ok])
-    results = confirm_and_replace(plan, confirm=ask, on_result=lambda r: report(("moved", r)))
-    warning = _log(out_dir, root, "replace", results)
+    with output_lock(out_dir, "replace"):
+        purged = purge(root)
+        _log(out_dir, root, "purge", [r for r in purged.results if r.ok])
+        results = confirm_and_replace(plan, confirm=ask, on_result=lambda r: report(("moved", r)))
+        warning = _log(out_dir, root, "replace", results)
     return ReplaceOutcome(purged, tuple(results), warning)
 
 
@@ -149,28 +150,32 @@ def run_restore(
     out_dir: Path, targets: list[Path] | None, _token: CancelToken, _report: Report
 ) -> list[MoveResult]:
     root = library_root_of(out_dir)
-    results = restore(root, targets)
-    _log(out_dir, root, "restore", [r for r in results if r.entry is not None])
+    with output_lock(out_dir, "restore"):
+        results = restore(root, targets)
+        _log(out_dir, root, "restore", [r for r in results if r.entry is not None])
     return results
 
 
 def run_purge(out_dir: Path, _t: CancelToken, _r: Report) -> PurgeReport:
     """The ordinary purge of everything due (`clipdump purge`)."""
     root = library_root_of(out_dir)
-    result = purge(root)
-    _log(out_dir, root, "purge", [r for r in result.results if r.ok])
+    with output_lock(out_dir, "purge"):
+        result = purge(root)
+        _log(out_dir, root, "purge", [r for r in result.results if r.ok])
     return result
 
 
 def run_set_retention(
-    out_dir: Path, days: int | None, preview: PurgeReport, ask: Confirm, _t: CancelToken, _r: Report
+    out_dir: Path, days: int | None, ask: Confirm, _t: CancelToken, _r: Report
 ) -> PurgeReport:
-    """Like `clipdump quarantine --retention-days`: the new period is saved, and the files it
-    makes due are purged, only once the user typed `purge`. Cancelled: PurgeRefused, and the
-    previous period stays."""
+    """Like `clipdump quarantine --retention-days`: if the new period makes originals due at
+    once, it is saved (and they are purged) only once the user typed `purge`. Cancelled:
+    PurgeRefused, and the previous period stays. Nothing due: saved without asking."""
     root = library_root_of(out_dir)
-    result = confirm_and_set_retention(root, days, preview, confirm=ask)
-    _log(out_dir, root, "purge", [r for r in result.results if r.ok])
+    with output_lock(out_dir, "quarantine settings"):
+        preview = retention_preview(root, days)
+        result = confirm_and_set_retention(root, days, preview, confirm=ask)
+        _log(out_dir, root, "purge", [r for r in result.results if r.ok])
     return result
 
 
@@ -524,29 +529,26 @@ class QuarantinePage(Page):
         if self.state is None or self.session.out_dir is None:
             return
         days = self.retention_days.value() if self.retention_on.isChecked() else None
-        root = self.state.library_root
-        try:
-            preview = retention_preview(root, days)
-            if not preview.removed:
-                save_retention(root, days)
-        except Exception as exc:
-            self.show_error(exc)
-            return
+        out = self.session.out_dir
         setting = "off" if days is None else f"{days} day(s)"
-        if not preview.removed:
-            self.status.setText(f"Retention set to {setting}.")
-            self.refresh()  # not busy here: refresh at once
-            return
         # A new period can make originals due at once: deleting those needs its own
         # confirmation (the typed word `purge`), never the silent automatic purge. The period
-        # itself is only saved once the user confirmed.
-        out = self.session.out_dir
-        self.status.setText(f"Retention {setting} would purge originals now. Waiting for you...")
+        # itself is only saved once the user confirmed. In the background, because finding out
+        # what is due probes each of those files and its replacement.
+        self.status.setText(f"Checking what a retention of {setting} would delete now...")
         self.start(
-            lambda t, r: run_set_retention(out, days, preview, self.bridge.ask, t, r),
-            self._purged,
+            lambda t, r: run_set_retention(out, days, self.bridge.ask, t, r),
+            lambda report: self._retention_set(setting, report),
             on_failed=self._purge_refused,
         )
+
+    def _retention_set(self, setting: str, report: object) -> None:
+        assert isinstance(report, PurgeReport)
+        if report.results:
+            self._purged(report)
+            return
+        self.status.setText(f"Retention set to {setting}.")
+        self._after_change()
 
     def _purge_refused(self, exc: object) -> None:
         if isinstance(exc, PurgeRefused):

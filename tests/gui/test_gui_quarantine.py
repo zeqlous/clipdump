@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from pytestqt.qtbot import QtBot
 from clipdump.core import quarantine as q
 from clipdump.core.batch import BatchOptions, Status, run_batch
 from clipdump.core.encoder import EncodeOptions
+from clipdump.core.lock import LockError
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.core.verify import VerifyOptions
@@ -24,6 +26,7 @@ from clipdump.gui.session import Session
 
 from .conftest import Shown
 
+Held = Callable[..., AbstractContextManager[None]]  # the `held_elsewhere` fixture
 OPTIONS = BatchOptions(
     encode=EncodeOptions(get_preset("archive"), Encoder.CPU),
     verify=VerifyOptions(ssim_threshold=0.90, segment_seconds=1.0),
@@ -250,6 +253,54 @@ def test_retention_that_frees_nothing_does_not_ask(
     assert len(answers.requests) == asked
     assert q.load_retention(root) == 30
     assert page.held.rowCount() == 2
+
+
+def test_nothing_moves_while_another_run_uses_the_folder(
+    qtbot: QtBot,
+    page: QuarantinePage,
+    answers: Answers,
+    library: tuple[Path, Path],
+    shown: Shown,
+    held_elsewhere: Held,
+) -> None:
+    """Such as this app's own Compress page, which runs on another thread."""
+    root, out = library
+    replace_both(qtbot, page, answers)
+    age_manifest(root, 10)
+    q.save_retention(root, 5)
+    page.refresh()
+    idle(qtbot, page)
+    asked = len(answers.requests)
+    quarantined = sorted((q.quarantine_root(root) / "Game").iterdir())
+    shown.yes_no_answer = True
+    with held_elsewhere(out, "compress"):
+        page.restore_all()
+        idle(qtbot, page)
+        page.retention_days.setValue(1)
+        page.apply_retention()
+        idle(qtbot, page)
+        page.purge_now()
+        idle(qtbot, page)
+    assert [type(e) for e in shown.errors] == [LockError] * 3
+    assert len(answers.requests) == asked
+    assert q.load_retention(root) == 5
+    assert sorted((q.quarantine_root(root) / "Game").iterdir()) == quarantined
+
+
+def test_restoring_an_expired_original_does_not_purge_it(
+    qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path]
+) -> None:
+    root, _out = library
+    original = (root / "Game" / "a.mp4").read_bytes()
+    replace_both(qtbot, page, answers)
+    age_manifest(root, 10)
+    q.save_retention(root, 1)
+    page.refresh()
+    idle(qtbot, page)
+    page.restore_all()
+    idle(qtbot, page)
+    assert (root / "Game" / "a.mp4").read_bytes() == original
+    assert {e.state for e in q.load_manifest(root)} == {q.State.RESTORED}
 
 
 def test_without_a_compressed_library_the_page_explains(

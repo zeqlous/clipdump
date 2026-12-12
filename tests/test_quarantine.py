@@ -12,6 +12,7 @@ import dataclasses
 import json
 import os
 import shutil
+import subprocess
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -22,7 +23,9 @@ import pytest
 from clipdump.core import quarantine as q
 from clipdump.core.batch import BatchOptions, Status, run_batch
 from clipdump.core.encoder import EncodeOptions
+from clipdump.core.outputs import OUTPUT_TAG
 from clipdump.core.presets import Encoder, get_preset
+from clipdump.core.probe import probe
 from clipdump.core.quarantine import (
     MANIFEST_NAME,
     PurgeRefused,
@@ -137,6 +140,22 @@ def test_plan_skips_an_output_that_no_longer_matches(lib: Library) -> None:
     plan = lib.plan()
     assert [c.source.name for c in plan.candidates] == ["a.mp4"]
     assert "modified time" in plan.skipped[0].reason
+
+
+def test_plan_skips_an_output_of_another_length(
+    lib: Library, tmp_path: Path, make_clip: Callable[..., Path]
+) -> None:
+    """A cut-off output with the right modified time must never replace an original."""
+    shorter = make_clip(tmp_path / "short.mp4", duration=0.3, size="64x36", audio_tracks=0)
+    mtime = lib.output("b.mp4").stat().st_mtime_ns
+    shutil.copyfile(shorter, lib.output("b.mp4"))
+    os.utime(lib.output("b.mp4"), ns=(mtime, mtime))
+    assert lib.output("b.mp4").stat().st_size < lib.source("b.mp4").stat().st_size
+
+    plan = lib.plan()
+    assert [c.source.name for c in plan.candidates] == ["a.mp4"]
+    (skipped,) = plan.skipped
+    assert skipped.path.name == "b.mp4" and "lengths differ" in skipped.reason
 
 
 # --- Relative paths (review H3) ---------------------------------------------------------------
@@ -409,6 +428,110 @@ def test_purge_keeps_an_original_whose_replacement_is_gone(lib: Library) -> None
     assert results["b.mp4"].ok
 
 
+def _expired(lib: Library) -> None:
+    lib.replace_all(now=NOW - timedelta(days=10))
+    save_retention(lib.root, 1)
+
+
+def _kept(lib: Library, name: str = "a.mp4") -> str:
+    """Purge, check that only `name` was kept, and return why."""
+    preview = purge(lib.root, now=NOW, dry_run=True)
+    results = {r.path.name: r for r in purge(lib.root, now=NOW).results}
+    assert {r.path.name for r in preview.removed} == {"a.mp4", "b.mp4"} - {name}
+    assert not results[name].ok
+    assert lib.quarantined(name).read_bytes() == lib.originals[name]
+    states = {Path(e.original).name: e.state for e in load_manifest(lib.root)}
+    assert states[name] == State.REPLACED
+    assert all(r.ok for other, r in results.items() if other != name)
+    return results[name].detail
+
+
+def test_purge_keeps_an_original_whose_replacement_changed_size(lib: Library) -> None:
+    _expired(lib)
+    mtime = lib.source().stat().st_mtime_ns
+    with lib.source().open("ab") as handle:
+        handle.write(b"x")
+    os.utime(lib.source(), ns=(mtime, mtime))
+    assert "changed since it was put in place" in _kept(lib)
+
+
+def test_purge_keeps_an_original_whose_replacement_has_another_mtime(lib: Library) -> None:
+    _expired(lib)
+    mtime = lib.source().stat().st_mtime_ns
+    os.utime(lib.source(), ns=(mtime, mtime + 100))
+    assert "modified time" in _kept(lib)
+
+
+def test_purge_keeps_an_original_whose_replacement_is_unreadable(lib: Library) -> None:
+    """The same size and mtime, but no longer a video (a disk error, for example)."""
+    _expired(lib)
+    stat = lib.source().stat()
+    lib.source().write_bytes(b"\0" * stat.st_size)
+    os.utime(lib.source(), ns=(stat.st_mtime_ns, stat.st_mtime_ns))
+    assert "could not be compared" in _kept(lib)
+
+
+def _stand_in(lib: Library, clip: Path) -> None:
+    """Put `clip` where a.mp4's replacement is, with everything the cheap checks look at
+    (size in the manifest, modified time) matching, so only the content gives it away."""
+    mtime = lib.source().stat().st_mtime_ns
+    shutil.copyfile(clip, lib.source())
+    os.utime(lib.source(), ns=(mtime, mtime))
+    size = lib.source().stat().st_size
+    entries = [
+        dataclasses.replace(e, replacement_bytes=size) if e.original.endswith("a.mp4") else e
+        for e in load_manifest(lib.root)
+    ]
+    q.save_manifest(lib.root, entries)
+
+
+def test_purge_keeps_an_original_whose_replacement_has_no_tag(
+    lib: Library, tiny_clip: Path
+) -> None:
+    _expired(lib)
+    _stand_in(lib, tiny_clip)  # the same clip, but not made by clipdump
+    assert "clipdump's tag" in _kept(lib)
+
+
+def test_purge_keeps_an_original_whose_replacement_has_another_length(
+    lib: Library, tmp_path: Path, make_clip: Callable[..., Path]
+) -> None:
+    tagged = ["-movflags", "use_metadata_tags", "-metadata", "clipdump=compress 0"]
+    longer = make_clip(tmp_path / "l.mp4", duration=2.0, size="160x90", output_args=tagged)
+    _expired(lib)
+    _stand_in(lib, longer)
+    assert "length differs" in _kept(lib)
+
+
+@pytest.mark.parametrize("sneaky", [False, True])
+def test_purge_never_deletes_outside_the_quarantine(
+    lib: Library, tmp_path: Path, sneaky: bool
+) -> None:
+    """A manifest edited by hand (or damaged) must not turn purge into "delete any file"."""
+    _expired(lib)
+    outside = tmp_path / "elsewhere" / "a.mp4"
+    outside.parent.mkdir()
+    shutil.copy2(lib.quarantined(), outside)  # valid in every other way
+    through = quarantine_root(lib.root) / ".." / ".." / "elsewhere" / "a.mp4"
+    path = through if sneaky else outside
+    entries = [
+        dataclasses.replace(e, quarantined=str(path)) if e.original.endswith("a.mp4") else e
+        for e in load_manifest(lib.root)
+    ]
+    q.save_manifest(lib.root, entries)
+    assert "not inside the quarantine folder" in _kept(lib)
+    assert outside.read_bytes() == lib.originals["a.mp4"]
+
+
+def test_restore_never_purges(lib: Library) -> None:
+    """Long past the retention period: asking for an original back must not delete it."""
+    _expired(lib)
+    (result,) = restore(lib.root, [lib.source("a.mp4")], now=NOW)
+    assert result.ok, result.detail
+    assert lib.source("a.mp4").read_bytes() == lib.originals["a.mp4"]
+    assert lib.quarantined("b.mp4").read_bytes() == lib.originals["b.mp4"]  # not asked for: kept
+
+
 def test_retention_off_turns_purging_off_again(lib: Library) -> None:
     lib.replace_all(now=NOW - timedelta(days=10))
     save_retention(lib.root, 1)
@@ -441,9 +564,23 @@ def test_replaced_files_are_never_reencoded_by_compress(lib: Library) -> None:
     with Vault.open(default_vault_path(lib.out)) as vault:
         result = run_batch(lib.root, lib.out, OPTIONS, vault=vault)
     assert {r.status for r in result.results} == {Status.SKIPPED}
-    details = {r.detail for r in result.results}
-    assert details <= {"replaced by clipdump (original in quarantine)", "already a clipdump output"}
+    # The manifest check, not the tag check behind it, which would give another reason.
+    assert {r.detail for r in result.results} == {"replaced by clipdump (original in quarantine)"}
     assert not lib.output("a.mp4").exists()  # nothing new was written
+
+
+def test_a_replaced_file_that_lost_its_tag_is_still_not_reencoded(lib: Library) -> None:
+    """Remuxed by another tool without metadata: only the manifest still knows the file."""
+    lib.replace_all()
+    for name in ("a.mp4", "b.mp4"):
+        stripped = lib.source(name).with_name("stripped.mp4")
+        cmd = ["ffmpeg", "-v", "error", "-i", str(lib.source(name)), "-map", "0", "-c", "copy"]
+        subprocess.run([*cmd, "-map_metadata", "-1", str(stripped)], check=True)
+        stripped.replace(lib.source(name))
+        assert OUTPUT_TAG not in probe(lib.source(name)).tags
+    result = run_batch(lib.root, lib.out, OPTIONS)
+    assert {r.detail for r in result.results} == {"replaced by clipdump (original in quarantine)"}
+    assert not lib.output("a.mp4").exists()
 
 
 def test_damaged_manifest_stops_compress_and_replace(lib: Library) -> None:

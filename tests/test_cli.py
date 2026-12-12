@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 import shutil
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Protocol
 
@@ -25,6 +27,7 @@ from clipdump.core.hwdetect import detect_encoders
 from clipdump.core.presets import Encoder
 from clipdump.core.probe import probe
 
+Held = Callable[..., AbstractContextManager[None]]  # the `held_elsewhere` fixture
 runner = CliRunner()
 FAST = ["--preset", "archive", "--encoder", "cpu", "--ssim-threshold", "0.9"]
 
@@ -751,11 +754,11 @@ def test_retention_setting_and_purge_preview(
 
     assert invoke("quarantine", "--out", out, "--retention-days", "0").exit_code == 2
     assert invoke("quarantine", "--out", out, "--retention-days", "soon").exit_code == 2
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
     set_result = invoke("quarantine", "--out", out, "--retention-days", "30")
     assert set_result.exit_code == 0
     assert "Retention set: 30 day(s)" in plain(set_result)
 
-    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
     runner.invoke(app, ["replace", "--out", str(out)], input="replace\n")
     preview = invoke("purge", "--out", out, "--dry-run")
     assert "Nothing is older than 30 day(s)" in plain(preview)
@@ -775,6 +778,7 @@ def test_any_library_command_purges_expired_originals_and_says_so(
     import json
 
     from clipdump import cli
+    from clipdump.core.quarantine import save_retention
 
     source, out = compressed_tree(tmp_path, clip_single_audio)
     monkeypatch.setattr(cli, "_is_interactive", lambda: True)
@@ -789,15 +793,7 @@ def test_any_library_command_purges_expired_originals_and_says_so(
     assert (q_root / "Game" / "clip.mp4").is_file()
     assert "purged" not in plain(still_off).replace("0 purged", "")
 
-    # Setting the period lists what is due but, with no terminal to confirm, deletes nothing.
-    # The setting itself is saved (nobody can be asked), so a later command purges.
-    monkeypatch.setattr(cli, "_is_interactive", lambda: False)
-    setting = invoke("quarantine", "--out", out, "--retention-days", "7")
-    assert setting.exit_code == 0
-    assert "due now" in plain(setting) and "nothing was purged" in plain(setting)
-    assert "interactive terminal" in plain(setting) and "Retention: 7 day(s)" in plain(setting)
-    assert (q_root / "Game" / "clip.mp4").is_file()
-
+    save_retention(tmp_path / "src", 7)
     result = invoke("quarantine", "--out", out)  # a later command: automatic purge, as designed
     assert result.exit_code == 0
     assert "purged" in plain(result) and "clip.mp4" in plain(result)
@@ -887,3 +883,108 @@ def test_setting_retention_with_nothing_due_asks_nothing(
     assert result.exit_code == 0
     assert "Type 'purge'" not in plain(result)
     assert (tmp_path / "src" / ".clipdump-quarantine" / "Game" / "clip.mp4").is_file()
+
+
+@pytest.mark.parametrize("previous", [None, 10_000])
+@pytest.mark.parametrize("new", ["7", "20000", "off"])
+def test_retention_cannot_be_changed_without_a_terminal(
+    clip_single_audio: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    previous: int | None,
+    new: str,
+) -> None:
+    """Invariants 7 and 8: a script can never make an original due for deletion."""
+    from clipdump import cli
+    from clipdump.core.quarantine import load_retention, save_retention
+
+    quarantined, out = _expired_replacement(tmp_path, clip_single_audio, monkeypatch)
+    save_retention(tmp_path / "src", previous)
+    monkeypatch.setattr(cli, "_is_interactive", lambda: False)
+    result = runner.invoke(
+        app, ["quarantine", "--out", str(out), "--retention-days", new], input="purge\n",
+        env={"COLUMNS": "200"},
+    )  # fmt: skip
+    assert result.exit_code == 1
+    assert "interactive terminal" in plain(result) and "nothing was changed" in plain(result)
+    assert load_retention(tmp_path / "src") == previous
+
+    assert invoke("quarantine", "--out", out).exit_code == 0  # nor does a later command purge
+    assert quarantined.is_file()
+
+
+@pytest.mark.parametrize("targets", [["--all"], ["clip.mp4"]])
+def test_restore_never_purges_first(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, targets: list[str]
+) -> None:
+    from clipdump.core.quarantine import save_retention
+
+    quarantined, out = _expired_replacement(tmp_path, clip_single_audio, monkeypatch)
+    original = quarantined.read_bytes()
+    save_retention(tmp_path / "src", 1)  # the original has been due for years
+    monkeypatch.chdir(tmp_path / "src" / "Game")
+    result = invoke("restore", "--out", out, *targets)
+    assert result.exit_code == 0, plain(result)
+    assert "purged" not in plain(result)
+    assert (tmp_path / "src" / "Game" / "clip.mp4").read_bytes() == original
+
+
+def test_every_library_command_is_refused_while_another_run_uses_the_folder(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held_elsewhere: Held
+) -> None:
+    from clipdump.core.quarantine import save_retention
+
+    quarantined, out = _expired_replacement(tmp_path, clip_single_audio, monkeypatch)
+    save_retention(tmp_path / "src", 1)
+    src = tmp_path / "src"
+    with held_elsewhere(out, "compress"):
+        for command in (
+            ["compress", src, *FAST],
+            ["replace"],
+            ["restore", "--all"],
+            ["purge"],
+            ["quarantine"],
+            ["quarantine", "--retention-days", "off"],
+        ):
+            result = invoke(*command, "--out", out)
+            assert result.exit_code == 2, (command, plain(result))
+            assert "already working on" in plain(result), command
+        assert quarantined.is_file()  # nothing purged, nothing restored
+        # Commands that only read still work.
+        assert invoke("purge", "--out", out, "--dry-run").exit_code == 0
+        assert invoke("compress", src, "--out", out, "--dry-run", *FAST).exit_code == 0
+        assert invoke("stats", "--out", out).exit_code == 0
+    assert invoke("purge", "--out", out).exit_code == 0
+    assert not quarantined.exists()
+
+
+def test_replace_holds_the_lock_while_it_waits_for_the_answer(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan on screen must still be true when the user answers."""
+    import builtins
+    import threading
+
+    from clipdump import cli
+    from clipdump.core.lock import LockError, output_lock
+
+    _source, out = compressed_tree(tmp_path, clip_single_audio)
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    others: list[str] = []
+
+    def other_run() -> None:
+        try:
+            with output_lock(out, "compress"):
+                others.append("got in")
+        except LockError:
+            others.append("refused")
+
+    def answer(_prompt: str = "") -> str:
+        thread = threading.Thread(target=other_run)
+        thread.start()
+        thread.join()
+        return "no"
+
+    monkeypatch.setattr(builtins, "input", answer)
+    assert invoke("replace", "--out", out).exit_code == 1
+    assert others == ["refused"]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+import re
 import subprocess
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -11,6 +13,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
+from clipdump.core import verify
 from clipdump.core.batch import FileResult, Status
 from clipdump.core.hwdetect import HardwareReport
 from clipdump.core.overview import FileState, build_overview
@@ -21,6 +24,7 @@ from clipdump.gui import theme
 from clipdump.gui.pages import compress
 from clipdump.gui.pages.compress import CompressPage, View
 from clipdump.gui.session import Session
+from clipdump.gui.words import FAILED_CHECKS
 
 from .conftest import Shown
 from .support import cut_texts, press, settle, texts
@@ -267,7 +271,7 @@ def test_problems_can_be_read_in_full(qtbot: QtBot, ready: Session, shown: Shown
     page = open_page(qtbot, ready)
     assert ready.overview is not None
     videos = [f.video for f in ready.overview.files]
-    long = "verification failed: the copy has 100 frames, the original 120 (and so on and on)"
+    long = "verification failed: frames: output 100, source 120 (and so on and on)"
     page._view = View.DONE
     page._results = [
         FileResult(videos[0], Status.COMPRESSED, output_bytes=10),
@@ -278,8 +282,15 @@ def test_problems_can_be_read_in_full(qtbot: QtBot, ready: Session, shown: Shown
     assert [r.key for r in page.results.rows] == [v.path for v in reversed(videos[:3])]
     page.result_filter.choose("problems")
     assert len(page.results.rows) == 2 and page.failed.value.text() == "2"
+    assert page.results.shown(videos[1].path)[1] == "Failed: missing or extra frames"  # not cut
     page.results.opened.emit(videos[1].path)
     assert long in shown.messages[-1][2]
+
+
+def test_every_check_has_short_words() -> None:
+    source = inspect.getsource(verify)
+    names = set(re.findall(r'\bCheck\("(\w+)"', source))
+    assert names == set(FAILED_CHECKS)
 
 
 @pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])

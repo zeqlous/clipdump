@@ -60,7 +60,7 @@ from clipdump.gui.session import Session
 from clipdump.gui.table import Cell, Column, Row, Table, table_card
 from clipdump.gui.tasks import Report
 from clipdump.gui.theme import XL, XS, XXL, M, S
-from clipdump.gui.words import ENCODERS, RESULTS, is_problem, listing, plural, shorten, size
+from clipdump.gui.words import ENCODERS, RESULTS, is_problem, listing, outcome, plural, size
 
 PURPOSE = "Makes smaller copies in your output folder. Your originals are never changed here."
 AUDIO_CHOICES: list[tuple[str, object]] = [("All tracks", "all"), ("First track only", "first")]
@@ -708,9 +708,7 @@ def _capital(words: str) -> str:
 
 
 def _result_row(result: FileResult) -> Row:
-    words, tone = RESULTS[result.status]
-    if is_problem(result) and result.detail:
-        words = shorten(f"{words}: {result.detail}")
+    words, tone = outcome(result)
     worth = result.status in (Status.COMPRESSED, Status.PLANNED)
     saved = result.saved_bytes if worth else 0
     share = saved / result.video.size_bytes if result.video.size_bytes else 0

@@ -33,6 +33,17 @@ RESULTS: dict[Status, tuple[str, str]] = {
     Status.FAILED: ("Failed", "error"),
 }
 
+# The checks of `core.verify`, by name.
+FAILED_CHECKS = {
+    "duration": "wrong length",
+    "audio_tracks": "missing sound",
+    "frames": "missing or extra frames",
+    "ssim": "not similar enough",
+    "decode": "damaged copy",
+    "probe": "unreadable copy",
+    "verify": "could not be checked",
+}
+
 ENCODERS = {
     Encoder.NVENC: "NVIDIA graphics",
     Encoder.AMF: "AMD graphics",
@@ -61,8 +72,14 @@ def picture(width: int, height: int, fps: float) -> str:
     return f"{width} \u00d7 {height}, {fps:.4g} fps"
 
 
-def shorten(words: str, most: int = 46) -> str:
-    return words if len(words) <= most else words[: most - 1].rstrip() + "\u2026"
+def outcome(result: FileResult) -> tuple[str, str]:
+    """A result in a few words that always fit in a table, and its color. The full reason
+    (`result.detail`) is shown when the row is opened."""
+    words, tone = RESULTS[result.status]
+    if result.status is Status.FAILED:
+        check = result.detail.removeprefix("verification failed: ").split(":")[0]
+        words = f"Failed: {FAILED_CHECKS[check]}" if check in FAILED_CHECKS else "Failed, see why"
+    return words, tone
 
 
 def size(count: int) -> str:

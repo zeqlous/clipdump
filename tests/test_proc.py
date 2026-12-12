@@ -24,30 +24,45 @@ _OS_STARTERS = {"system", "popen", "startfile", "execv", "execvp", "spawnl", "sp
                 "spawnlp", "spawnvp", "posix_spawn"}  # fmt: skip
 
 
+def _module_names(tree: ast.AST) -> dict[str, str]:
+    """What each watched module is called in this file: `import subprocess as sp` -> sp."""
+    return {
+        alias.asname or alias.name: alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.name in ("subprocess", "os", "asyncio")
+    }
+
+
+def _starts_a_process(module: str, name: str) -> bool:
+    return (
+        (module == "subprocess" and name in _SUBPROCESS_STARTERS)
+        or (module == "os" and name in _OS_STARTERS)
+        or (module == "asyncio" and name.startswith("create_subprocess"))
+    )
+
+
 def _process_starts(path: Path) -> list[str]:
     """`module.function` for each process-starting call or import in a source file."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    modules = _module_names(tree)
     found: list[str] = []
     for node in ast.walk(tree):
         # Calls only: `subprocess.Popen[str]` in a type annotation starts nothing.
         if isinstance(node, ast.Call):
             func = node.func
             if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-                module, name = func.value.id, func.attr
-                if (
-                    (module == "subprocess" and name in _SUBPROCESS_STARTERS)
-                    or (module == "os" and name in _OS_STARTERS)
-                    or (module == "asyncio" and name.startswith("create_subprocess"))
-                ):
+                module, name = modules.get(func.value.id, func.value.id), func.attr
+                if _starts_a_process(module, name):
                     found.append(f"{module}.{name} (line {node.lineno})")
             if isinstance(func, ast.Name) and func.id == "QProcess":
                 found.append(f"QProcess (line {node.lineno})")
-        elif isinstance(node, ast.ImportFrom) and node.module in ("subprocess", "os"):
-            starters = _SUBPROCESS_STARTERS if node.module == "subprocess" else _OS_STARTERS
+        elif isinstance(node, ast.ImportFrom) and node.module in ("subprocess", "os", "asyncio"):
             found += [
                 f"from {node.module} import {a.name} (line {node.lineno})"
                 for a in node.names
-                if a.name in starters or a.name == "*"
+                if a.name == "*" or _starts_a_process(node.module, a.name)
             ]
     return found
 
@@ -71,6 +86,32 @@ def test_the_scanner_finds_direct_calls(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert len(_process_starts(sample)) == 4
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import subprocess as sp\nsp.run(['x'])",
+        "def f():\n    import subprocess as _s\n    return _s.Popen(['x'])",
+        "import os as system_calls\nsystem_calls.startfile('x')",
+        "import asyncio as aio\naio.create_subprocess_exec('x')",
+        "from subprocess import run as go\ngo(['x'])",
+        "from asyncio import create_subprocess_shell as sh\nsh('x')",
+    ],
+)
+def test_the_scanner_sees_through_aliases(tmp_path: Path, code: str) -> None:
+    sample = tmp_path / "sample.py"
+    sample.write_text(code, encoding="utf-8")
+    assert len(_process_starts(sample)) == 1
+
+
+def test_the_scanner_ignores_harmless_uses(tmp_path: Path) -> None:
+    sample = tmp_path / "sample.py"
+    sample.write_text(
+        "import subprocess as sp\nimport os as o\nprint(sp.DEVNULL, o.getpid())\nrun = 1\n",
+        encoding="utf-8",
+    )
+    assert _process_starts(sample) == []
 
 
 def _capture(monkeypatch: pytest.MonkeyPatch, name: str) -> dict[str, Any]:

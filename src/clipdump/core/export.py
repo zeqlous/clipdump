@@ -443,6 +443,8 @@ def export(
             ffprobe=ffprobe,
             cancel=hooks.cancel,
         )
+        # Measured again: this is the last look at the exact file that gets committed.
+        size = partial.stat().st_size
         size_check = Check("size", size <= cap_bytes, f"{size:,} of {cap_bytes:,} bytes")
         report = VerifyReport((*report.checks, size_check))
         if not report.passed:

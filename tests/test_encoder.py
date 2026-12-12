@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
+import subprocess
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from clipdump.core import encoder
 from clipdump.core.encoder import (
     EncodeError,
     EncodeOptions,
@@ -19,6 +22,7 @@ from clipdump.core.encoder import (
     commit_output,
     encode,
     partial_path,
+    run_ffmpeg,
 )
 from clipdump.core.hwdetect import HARDWARE_PRIORITY, detect_encoders
 from clipdump.core.outputs import OutputExistsError
@@ -317,14 +321,40 @@ def test_unicode_and_space_paths(library: Path, tmp_path: Path) -> None:
     assert info.video.nb_frames == 90
 
 
-def test_failed_encode_leaves_no_partial(tmp_path: Path) -> None:
+def test_failed_encode_leaves_no_partial(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ffmpeg must fail *after* creating its output, or there is nothing to clean up and this
+    test passes whatever `encode` does. MP4 cannot hold WMA audio, which ffmpeg only finds out
+    once the output file is open."""
+    source = tmp_path / "wma.mkv"
+    cmd = ["ffmpeg", "-v", "error", "-i", str(clip_single_audio), "-c:v", "copy"]
+    subprocess.run([*cmd, "-c:a", "wmav2", str(source)], check=True)
+    before = source.read_bytes()
+    final = tmp_path / "out" / "clip.mp4"
+    left_by_ffmpeg: list[bool] = []
+
+    def watched(*args: Any, **kwargs: Any) -> None:
+        try:
+            run_ffmpeg(*args, **kwargs)
+        finally:
+            left_by_ffmpeg.append(partial_path(final).exists())
+
+    monkeypatch.setattr(encoder, "run_ffmpeg", watched)
+    with pytest.raises(EncodeError, match="ffmpeg exited"):
+        encode(source, final, CPU)
+    assert left_by_ffmpeg == [True]
+    assert list(final.parent.iterdir()) == []
+    assert source.read_bytes() == before
+
+
+def test_unreadable_source_fails_and_leaves_nothing(tmp_path: Path) -> None:
     bad = tmp_path / "bad.mp4"
     bad.write_bytes(b"this is not a video file" * 100)
     final = tmp_path / "out" / "bad.mp4"
     with pytest.raises(EncodeError, match="ffmpeg exited"):
         encode(bad, final, CPU)
-    assert not final.exists()
-    assert not partial_path(final).exists()
+    assert list(final.parent.iterdir()) == []
     assert bad.read_bytes() == b"this is not a video file" * 100
 
 

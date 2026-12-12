@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -23,6 +24,7 @@ from clipdump.core.job import JobError, JobFailed
 from clipdump.core.outputs import OUTPUT_TAG
 from clipdump.core.presets import Encoder
 from clipdump.core.probe import AudioStream, MediaInfo, VideoStream, probe
+from clipdump.core.verify import VerifyReport
 
 MB = 1_000_000
 
@@ -302,6 +304,28 @@ def test_retry_that_fits_goes_on_to_verify(
     with pytest.raises(JobFailed, match="verification failed"):  # the fake file is not video
         export(clip_two_audio, final, 200_000)
     assert len(asked) == 2
+    assert not final.exists()
+    assert not partial_path(final).exists()
+
+
+def test_the_size_is_checked_again_right_before_the_commit(
+    clip_two_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retry loop let a fitting file through; it must still fit when it is committed."""
+    cap = 200_000
+    real = export_module.verify_new_file
+
+    def grows(output: Path, **kwargs: Any) -> VerifyReport:
+        report = real(output, **kwargs)
+        assert report.passed and output.stat().st_size <= cap
+        with output.open("ab") as handle:
+            handle.write(b"\0" * cap)
+        return report
+
+    monkeypatch.setattr(export_module, "verify_new_file", grows)
+    final = tmp_path / "share.mp4"
+    with pytest.raises(JobFailed, match="verification failed: size"):
+        export(clip_two_audio, final, cap)
     assert not final.exists()
     assert not partial_path(final).exists()
 

@@ -228,6 +228,7 @@ def combo(
     width: int | None = None,
 ) -> QComboBox:
     widget = QComboBox()
+    widget.setMaxVisibleItems(10)  # longer lists scroll
     widget.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
     for label, value in items:
         widget.addItem(label, value)

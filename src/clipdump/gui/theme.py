@@ -228,6 +228,8 @@ def stylesheet(t: Mapping[str, str], name: str) -> str:
         padding: 0 9px; }}
     QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled {{
         border-color: {t["border"]}; color: {t["disabled"]}; }}
+    /* A plain list, not Fusion's menu-like popup: that one ignores the item height below. */
+    QComboBox {{ combobox-popup: 0; }}
     QComboBox::drop-down {{ border: 0; width: 28px; }}
     QComboBox::down-arrow {{ image: {icon("down")}; width: 16px; height: 16px; }}
     QComboBox QAbstractItemView {{ background: {t["surface"]}; border: 1px solid {t["control"]};

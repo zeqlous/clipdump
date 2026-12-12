@@ -1,7 +1,7 @@
 # Design system for v0.5
 
-One set of rules for every page. The mockups in [`after/`](after/) are drawn with exactly these
-values, so what you see there is what the rules produce.
+One set of rules for every page. The pages follow exactly these values; `tests/gui/test_theme.py`
+and the layout tests hold them to it.
 
 ## One Qt style
 
@@ -36,6 +36,7 @@ Colors exist only in `theme.py`. No page sets a color, margin or font size of it
 | Control | Size |
 |---------|------|
 | Button, text field, drop-down | 32 px high, 16 px text inset for buttons, 10 px for fields, 6 px corners |
+| Drop-down list | 32 px per item; up to 10 items show without scrolling |
 | Checkbox, radio button | 18 px box; the click area is the whole row or label, at least 32 px high |
 | Segmented switch (tabs inside a page) | 36 px |
 | Table header / row | 36 px / 40 px (32 px in dialogs) |
@@ -111,7 +112,7 @@ that need you.
 4. **Cutting text:** only the name column may shorten text, in the middle, and only when the window
    is too narrow. The full name is in the tooltip.
 5. **Narrow windows:** columns disappear in a fixed order instead of being squeezed (Overview:
-   Saved, then Clips). See [`after/09`](after/09-overview-small-window-light.png).
+   Saved, then Clips).
 6. **Zero is `0`.** A dash is never used. Something unknown is written as a word ("not measured").
 7. Numbers are right-aligned, and so is their heading; text is left-aligned, and so is its heading.
 8. Lines between rows only. No vertical lines, no striped rows.

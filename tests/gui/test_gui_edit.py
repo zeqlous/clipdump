@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
@@ -321,6 +321,72 @@ def test_dragging_on_the_timeline_moves_the_position(
     qtbot.mouseMove(timeline, QPoint(608, 14))
     qtbot.mouseRelease(timeline, left, pos=QPoint(608, 14))
     assert moved[-1] == 6000 and not timeline.isSliderDown()
+
+
+class LayoutRequests(QObject):
+    def __init__(self) -> None:
+        super().__init__()
+        self.count = 0
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        self.count += event.type() == QEvent.Type.LayoutRequest
+        return False
+
+
+def test_a_new_time_does_not_lay_the_page_out_again(
+    qtbot: QtBot, qapp: QApplication, page: EditPage
+) -> None:
+    player = page.player
+    page.resize(880, 720)
+    page.show()
+    player._duration_changed(3_600_000)  # an hour: the longest text the label gets
+    qtbot.wait(50)
+    size = player.time_label.size()
+    spy = LayoutRequests()
+    qapp.installEventFilter(spy)
+    for ms in (1, 9_999, 61_000, 3_599_999):
+        player._show_position(ms)
+        QApplication.processEvents()
+    qapp.removeEventFilter(spy)
+    assert spy.count == 0
+    assert player.time_label.size() == size
+    needed = player.time_label.fontMetrics().horizontalAdvance(player.time_label.text())
+    assert needed <= size.width()
+
+
+def test_position_updates_are_throttled_and_the_last_one_is_shown(
+    qtbot: QtBot, page: EditPage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    player = page.player
+    at = [0]
+    monkeypatch.setattr(player.player, "position", lambda: at[0])
+    shown_at: list[int] = []
+    monkeypatch.setattr(player, "_show_position", shown_at.append)
+    for ms in range(0, 100, 5):  # 20 positions at once
+        at[0] = ms
+        player._position_changed(ms)
+    assert shown_at == [0]
+    qtbot.waitUntil(lambda: shown_at == [0, 95], timeout=2000)
+
+
+def test_dragging_seeks_about_ten_times_a_second_and_exactly_on_release(
+    qtbot: QtBot, page: EditPage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    player, timeline = page.player, page.player.timeline
+    seeks: list[int] = []
+    monkeypatch.setattr(player.player, "setPosition", seeks.append)
+    timeline.setRange(0, 6000)
+    timeline.resize(616, 28)
+    left = Qt.MouseButton.LeftButton
+    qtbot.mousePress(timeline, left, pos=QPoint(8, 14))
+    for x in range(20, 320, 10):  # 30 moves at once
+        qtbot.mouseMove(timeline, QPoint(x, 14))
+    assert seeks == [0]  # one now, the rest wait for their turn
+    qtbot.waitUntil(lambda: len(seeks) == 2, timeout=2000)
+    assert seeks[1] == timeline.value()  # only the newest place
+    qtbot.mouseMove(timeline, QPoint(450, 14))
+    qtbot.mouseRelease(timeline, left, pos=QPoint(608, 14))
+    assert seeks[-1] == 6000 and not player._seek_timer.isActive()
 
 
 @pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])

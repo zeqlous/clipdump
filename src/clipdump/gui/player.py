@@ -10,18 +10,68 @@ Keys while the player has focus: Space play/pause, I mark in, O mark out, Left/R
 
 from __future__ import annotations
 
+import re
 from fractions import Fraction
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
-from PySide6.QtGui import QKeyEvent, QMouseEvent, QPainter, QPaintEvent, QPen, QResizeEvent
+from PySide6.QtCore import QPointF, QRectF, QSize, QSizeF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QResizeEvent,
+    QWheelEvent,
+)
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import QSizePolicy, QSlider, QWidget
+from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
+from PySide6.QtWidgets import (
+    QFrame,
+    QGraphicsScene,
+    QGraphicsView,
+    QSizePolicy,
+    QSlider,
+    QWidget,
+)
 
 from clipdump.core.units import format_time
 from clipdump.gui import theme
 from clipdump.gui.controls import box, button, column, row, text
+
+TICK_MS = 33  # the time and timeline are updated at most about 30 times a second
+SEEK_MS = 100  # while dragging, the player is asked to seek at most 10 times a second
+SEEK_PATIENCE = 4  # slots to wait for a seek's picture before giving up on it
+
+
+class VideoView(QGraphicsView):
+    """The picture. A QGraphicsVideoItem rather than a QVideoWidget: measured on screen,
+    QVideoWidget showed only about 100 of a 120 fps clip's frames a second and held others too
+    long, which looked like stutter (docs/v0.5.1-decisions.md)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.item = QGraphicsVideoItem()
+        scene = QGraphicsScene(self)
+        scene.addItem(self.item)
+        self.setScene(scene)
+        self.setProperty("look", "screen")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # keys go to the player
+
+    def sizeHint(self) -> QSize:
+        return QSize(640, 360)  # not the scene's size, which follows the widget's
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        size = QSizeF(self.viewport().size())
+        self.item.setSize(size)
+        self.scene().setSceneRect(QRectF(QPointF(), size))
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        event.ignore()  # the page scrolls, not the picture
 
 
 class Timeline(QSlider):
@@ -56,7 +106,9 @@ class Timeline(QSlider):
             self.setSliderPosition(self._ms_at(event.position().x()))
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        self.setSliderDown(False)
+        if self.isSliderDown():
+            self.setSliderPosition(self._ms_at(event.position().x()))
+            self.setSliderDown(False)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
@@ -91,22 +143,30 @@ class ClipPlayer(QWidget):
         self.mark_in: float | None = None
         self.mark_out: float | None = None
 
-        self.video = QVideoWidget()
+        self.video = VideoView()
         self.video.setMinimumHeight(200)
         self.video.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.audio = QAudioOutput()
         self.player = QMediaPlayer()
         self.player.setAudioOutput(self.audio)
-        self.player.setVideoOutput(self.video)
+        self.player.setVideoOutput(self.video.item)
+        self.video.item.videoSink().videoFrameChanged.connect(self._picture_arrived)
         self.player.durationChanged.connect(self._duration_changed)
         self.player.positionChanged.connect(self._position_changed)
         self.player.playbackStateChanged.connect(self._state_changed)
         self.player.errorOccurred.connect(self._error)
 
         self.timeline = Timeline()
-        self.timeline.sliderMoved.connect(self.player.setPosition)
-        self.timeline.sliderPressed.connect(lambda: self.player.setPosition(self.timeline.value()))
-        self.time_label = text("0:00.000 of 0:00.000")
+        self.timeline.sliderPressed.connect(lambda: self._scrub(self.timeline.value()))
+        self.timeline.sliderMoved.connect(self._scrub)
+        self.timeline.sliderReleased.connect(self._scrub_done)
+        self._scrub_to: int | None = None  # where to seek next, while dragging
+        self._slots_waited: int | None = None  # None: no seek is waiting for its picture
+        self._seek_timer = self._pause_timer(SEEK_MS, self._send_seek)
+        self._position_waiting = False  # a position arrived too soon after the last one shown
+        self._tick_timer = self._pause_timer(TICK_MS, self._tick_over)
+        self.time_label = text("")
+        self.time_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.play_button = button("Play", self.toggle_play, tip="Space")
         self.play_button.setMinimumWidth(80)
         back = button("\u2039 Frame", lambda: self.step_frames(-1), tip="One frame back (Left)")
@@ -133,6 +193,16 @@ class ClipPlayer(QWidget):
         layout.addStretch(0)  # below the buttons, once the screen has its full height
         self.setLayout(layout)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._fit_time_label(0)
+        self._show_position(0)
+
+    def _pause_timer(self, milliseconds: int, then: object) -> QTimer:
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
+        timer.setInterval(milliseconds)
+        timer.timeout.connect(then)
+        return timer
 
     # --- Loading and playback ---
 
@@ -225,17 +295,72 @@ class ClipPlayer(QWidget):
         else:
             super().keyPressEvent(event)
 
+    # --- Scrubbing and the position ---
+
+    def _scrub(self, ms: int) -> None:
+        """Dragging: seek now, or with the next slot. A seek for every mouse move never lets
+        the player finish one, so no picture appears until the mouse stops."""
+        self._scrub_to = ms
+        if not self._seek_timer.isActive():
+            self._send_seek()
+
+    def _send_seek(self) -> None:
+        if self._scrub_to is None:
+            return
+        # A new seek drops the one in progress, so wait for its picture (but not for ever).
+        if self._slots_waited is not None and self._slots_waited < SEEK_PATIENCE:
+            self._slots_waited += 1
+        else:
+            self._slots_waited = 0
+            target, self._scrub_to = self._scrub_to, None
+            self.player.setPosition(target)
+        self._seek_timer.start()
+
+    def _scrub_done(self) -> None:
+        """Released: go exactly where the handle was let go."""
+        self._seek_timer.stop()
+        self._scrub_to = self._slots_waited = None
+        self.player.setPosition(self.timeline.value())
+
+    def _picture_arrived(self) -> None:
+        self._slots_waited = None
+
     def _duration_changed(self, ms: int) -> None:
         self.timeline.setRange(0, ms)
-        self._position_changed(self.player.position())
+        self._fit_time_label(ms)
+        self._show_position(self.player.position())
         if ms > 0:
             self.loaded.emit(ms / 1000)
 
     def _position_changed(self, ms: int) -> None:
+        if self._tick_timer.isActive():
+            self._position_waiting = True  # shown when the timer ends, so the last one is kept
+            return
+        self._show_position(ms)
+        self._tick_timer.start()
+
+    def _tick_over(self) -> None:
+        if self._position_waiting:
+            self._position_waiting = False
+            self._show_position(self.player.position())
+            self._tick_timer.start()
+
+    def _show_position(self, ms: int) -> None:
         if not self.timeline.isSliderDown():
             self.timeline.setValue(ms)
         total = self.player.duration() / 1000
         self.time_label.setText(f"{format_time(ms / 1000)} of {format_time(total)}")
+
+    def _fit_time_label(self, duration_ms: int) -> None:
+        """Give the label the size of the longest text it can show for this clip. With a fixed
+        size, a new time only repaints the label; otherwise every tick relayouts the page."""
+        metrics = self.time_label.fontMetrics()
+        widest = max("0123456789", key=metrics.horizontalAdvance)
+        total = format_time(duration_ms / 1000)
+        longest = re.sub(r"\d", widest, f"{total} of {total}")
+        self.time_label.setFixedSize(
+            metrics.horizontalAdvance(longest) + 2, self.time_label.sizeHint().height()
+        )
 
     def _state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
         playing = state == QMediaPlayer.PlaybackState.PlayingState

@@ -209,6 +209,8 @@ def stylesheet(t: Mapping[str, str], name: str) -> str:
     QPushButton[kind="link"]:hover {{ text-decoration: underline; }}
     QPushButton[kind="link"]:focus {{ border: 2px solid {t["accent"]}; padding: 0 2px; }}
     QPushButton[kind="link"]:disabled {{ color: {t["disabled"]}; }}
+    QPushButton[kind="compact"] {{ padding: 1px 8px; }}
+    QPushButton[kind="compact"]:focus {{ padding: 0 7px; }}
     QPushButton[kind="segment"] {{ border: 1px solid transparent; border-radius: 5px;
         background: transparent; padding: 1px 13px; min-height: 24px; }}
     QPushButton[kind="segment"]:hover {{ background: {t["hover"]}; }}

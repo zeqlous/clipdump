@@ -16,10 +16,11 @@ from clipdump.core.presets import Encoder
 from clipdump.gui import dialogs, theme
 from clipdump.gui.pages import edit
 from clipdump.gui.pages.edit import EditPage, suggest_output
+from clipdump.gui.player import MIN_ZOOM_MS, zoom_window
 from clipdump.gui.session import Session
 
 from .conftest import Shown
-from .support import cut_texts
+from .support import cut_texts, press
 
 CPU_ONLY = HardwareReport(listed=frozenset({Encoder.CPU}), working=frozenset({Encoder.CPU}))
 
@@ -402,6 +403,88 @@ def test_sharing_says_how_good_it_will_look(
     page.make.choose("same")  # no size limit, so nothing to say about it
     settle(qtbot, page)
     assert page.quality_box.isHidden()
+
+
+def test_play_selection_stops_at_the_end_mark(
+    qtbot: QtBot, page: EditPage, clip_keyframes: Path
+) -> None:
+    open_clip(qtbot, page, clip_keyframes)
+    player = page.player
+    qtbot.waitUntil(lambda: player.duration > 0, timeout=10_000)
+    assert not player.selection_button.isEnabled()  # nothing marked
+    player.set_marks(1.0, 1.6)
+    press(player, "Play selection")
+    playing = player.player.PlaybackState.PlayingState
+    qtbot.waitUntil(lambda: player.player.playbackState() != playing, timeout=20_000)
+    assert abs(player.position - 1.6) < 0.01
+    assert player._stop_at is None
+
+
+def test_skipping_and_jumping_to_the_start(
+    qtbot: QtBot, page: EditPage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    player = page.player
+    at = [10_000]
+    monkeypatch.setattr(player.player, "position", lambda: at[0])
+    monkeypatch.setattr(player.player, "duration", lambda: 12_000)
+    monkeypatch.setattr(player.player, "setPosition", lambda ms: at.__setitem__(0, ms))
+    player._stop_at = 11_000
+    qtbot.keyClick(player, Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier)
+    assert at[0] == 12_000 and player._stop_at is None  # not past the end
+    qtbot.keyClick(player, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+    assert at[0] == 11_000
+    player.skip(-5)
+    assert at[0] == 6_000
+    qtbot.keyClick(player, Qt.Key.Key_Home)
+    assert at[0] == 0
+
+
+def test_zoom_windows_stay_inside_the_clip() -> None:
+    assert zoom_window(30_000, 10_000, 60_000) == (25_000, 35_000)
+    assert zoom_window(1_000, 10_000, 60_000) == (0, 10_000)
+    assert zoom_window(59_000, 10_000, 60_000) == (50_000, 60_000)
+    assert zoom_window(30_000, 10, 60_000) == (29_000, 31_000)  # not closer than the minimum
+    assert zoom_window(500, 10, 1_000) == (0, 1_000)  # a clip shorter than that
+
+
+def test_the_timeline_zooms_and_follows_the_playhead(qtbot: QtBot, page: EditPage) -> None:
+    timeline = page.player.timeline
+    timeline.resize(616, 28)
+    timeline.setRange(0, 60_000)
+    timeline.setValue(30_000)
+    timeline.zoom_in()
+    assert timeline.view == (15_000, 45_000)
+    assert timeline.x_of(30_000) == pytest.approx(308)
+    assert timeline._ms_at(8) == 15_000 and timeline._ms_at(608) == 45_000
+    timeline.zoom_to(10_000, 20_000)
+    assert timeline.view == (9_000, 21_000)
+    timeline.follow(40_000)  # played on, out of view
+    assert timeline.view is not None and timeline.view[0] < 40_000 < timeline.view[1]
+    for _ in range(10):
+        timeline.zoom_in()
+    assert timeline.view is not None
+    assert timeline.view[1] - timeline.view[0] == MIN_ZOOM_MS
+    timeline.set_view(None)
+    assert timeline.shown == (0, 60_000)
+
+
+def test_long_clips_get_a_note_and_are_not_refused(
+    qtbot: QtBot, page: EditPage, clip_keyframes: Path
+) -> None:
+    open_clip(qtbot, page, clip_keyframes)
+    player = page.player
+    page.resize(880, 720)
+    page.show()
+    assert player.long_note.isHidden()
+    player._duration_changed(21 * 60 * 1000)
+    assert not player.long_note.isHidden()
+    player.set_marks(60.0, 90.0)
+    player.zoom_to_selection()
+    assert player.range_label.text() == "Showing 0:57.000 to 1:33.000"
+    assert player.zoom_out_button.isEnabled()
+    QApplication.processEvents()
+    qtbot.wait(20)
+    assert cut_texts(page) == []
 
 
 @pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])

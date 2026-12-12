@@ -584,7 +584,7 @@ class CompressPage(Page):
         elif not session.ready:
             why = "Choose your folders on the Folders page first."
         elif session.overview is None:
-            why = "Your clips have not been scanned yet. Open the Overview page."
+            why = "Your clips have not been scanned yet. Scan them on the Overview page."
         if why:
             self.notices.addWidget(notice("Not ready to compress", text(why, wrap=True)))
         self.notice_box.setVisible(bool(why))

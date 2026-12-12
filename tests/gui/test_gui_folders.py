@@ -139,24 +139,27 @@ def test_first_start(
     assert shown.messages == []
 
 
-def test_the_window_opens_on_folders_until_the_setup_is_done(
+def test_a_new_setup_from_the_start_screen_ends_with_a_scan(
     qtbot: QtBot, session: Session, tmp_path: Path
 ) -> None:
     window = MainWindow(session)
     qtbot.addWidget(window)
+    assert window.current_page is window.start
+    press(window.start, "Add folders for a new setup...")
     assert window.current_page is window.folders
-    assert [b.text() for b in window.nav][-2:] == ["Folders", "Settings"]
     setup = window.folders.setup
     assert setup is not None
     setup.layout = no_output_yet().with_source(make_names(tmp_path / "Apex", "a.mp4"), Kind.GAME)
     window.folders._use_output(tmp_path / "out")
     window.folders.finish_setup()
-    assert window.current_page is window.pages[0] and window.nav[0].isChecked()
+    assert window.current_page is window.overview and window.nav[0].isChecked()
+    settle(qtbot, window.overview)  # "Scan my clips" asked for it
+    assert session.overview is not None and len(session.recent()) == 1
     window.close()
 
     again = MainWindow(session)
     qtbot.addWidget(again)
-    assert again.current_page is again.pages[0]
+    assert again.current_page is again.start and not again.overview.busy
     again.close()
 
 

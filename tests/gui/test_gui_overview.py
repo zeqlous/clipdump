@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -49,7 +50,7 @@ def open_page(qtbot: QtBot, session: Session) -> OverviewPage:
     qtbot.addWidget(page)
     page.resize(1080, 800)
     page.show()
-    page.refresh()
+    page.scan()
     settle(qtbot, page)
     return page
 
@@ -67,10 +68,11 @@ def folder_of(page: OverviewPage, game: str) -> Path:
 # --- Scanning ---------------------------------------------------------------------------------
 
 
-def test_the_page_scans_by_itself_and_lists_every_game(
+def test_a_scan_lists_every_game(
     qtbot: QtBot, ready: Session, tmp_path: Path, shown: Shown
 ) -> None:
-    before = files_in(tmp_path)
+    library, out = ready.layout.sources[0].path, ready.layout.out_dir
+    before = files_in(library), files_in(out)
     page = open_page(qtbot, ready)
     assert shown.messages == []
     assert ready.overview is not None
@@ -82,7 +84,7 @@ def test_the_page_scans_by_itself_and_lists_every_game(
     assert page.tiles[0].value.text() == "4" and page.tiles[0].note.text() == "in 3 games"
     assert page.scanned.text().startswith("Scanned today at")
     assert not page.clips_box.isVisible()
-    assert files_in(tmp_path) == before  # scanning wrote nothing
+    assert (files_in(library), files_in(out)) == before  # scanning wrote nothing there
 
 
 def test_opening_a_game_lists_its_clips(qtbot: QtBot, ready: Session) -> None:
@@ -170,6 +172,76 @@ def test_cancelling_a_scan_keeps_the_old_list(
     settle(qtbot, page)
     assert shown.errors == [] and "cancelled" in page.scanned.text()
     assert ready.overview is old and len(page.games.rows) == 3
+
+
+# --- Nothing is scanned unasked ----------------------------------------------------------------
+
+
+def no_probing(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("a clip was read without being asked")
+
+    monkeypatch.setattr(core_overview, "analyze_file", refuse)
+
+
+def test_the_app_starts_and_opens_a_folder_without_scanning(
+    qtbot: QtBot, ready: Session, shown: Shown, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_probing(monkeypatch)
+    window = MainWindow(ready)
+    qtbot.addWidget(window)
+    window.show()
+    assert window.current_page is window.start
+    assert "Clips from " in texts(window.start)
+    press(window.start, "Open")
+    assert window.current_page is window.overview and not window.overview.busy
+    assert "Not scanned yet" in texts(window.overview)
+    assert window.overview.scan_button.text() == "Scan now"
+    window.show_page(OverviewPage)
+    ready.library_changed.emit()  # nothing to bring up to date
+    assert not window.overview.busy and shown.messages == []
+    window.close()
+
+
+def test_the_last_scan_is_shown_again_without_scanning(
+    qtbot: QtBot, ready: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    open_page(qtbot, ready)
+    first = ready.overview
+    no_probing(monkeypatch)
+    again = Session(ready.settings)
+    assert again.overview == first
+    page = OverviewPage(again)
+    qtbot.addWidget(page)
+    page.refresh()
+    assert not page.busy and len(page.games.rows) == 3
+    assert page.scan_button.text() == "Scan again"
+    assert page.scanned.text().startswith("Scanned today at")
+
+
+def test_recent_folders_can_be_removed_from_the_list(
+    qtbot: QtBot, ready: Session, tmp_path: Path
+) -> None:
+    out = ready.layout.out_dir
+    other = (tmp_path / "other").resolve()
+    save_layout(load_layout(other).with_source(ready.layout.sources[0].path, Kind.COLLECTION))
+    ready.set_out_dir(other)
+    assert [e.out for e in ready.recent()] == [other, out]
+    window = MainWindow(ready)
+    qtbot.addWidget(window)
+    window.show()
+    assert "Last opened today at" in texts(window.start)
+    files = files_in(other)
+    press(window.start, "Remove from list")  # the first one, which is open
+    assert [e.out for e in ready.recent()] == [out] and ready.out_dir is None
+    assert files_in(other) == files  # only the list changed
+    shutil.rmtree(out)
+    window.start.refresh()
+    QApplication.processEvents()  # the new cards are shown
+    assert "The folder is not there now" in texts(window.start)
+    press(window.start, "Add folders for a new setup...")
+    assert window.current_page is window.folders and window.folders.setup is not None
+    window.close()
 
 
 # --- Choosing what to compress ----------------------------------------------------------------
@@ -290,7 +362,9 @@ def test_the_window_hands_the_selection_over(qtbot: QtBot, ready: Session) -> No
     window = MainWindow(ready)
     qtbot.addWidget(window)
     page = window.overview
+    window.open_library(ready.layout.out_dir)
     assert window.current_page is page
+    page.scan()
     settle(qtbot, page)
     page.games.set_checked([folder_of(page, "Game One")])
     page._compress()
@@ -303,6 +377,7 @@ def test_the_window_hands_the_selection_over(qtbot: QtBot, ready: Session) -> No
 def test_the_window_closes_cleanly_while_scanning(qtbot: QtBot, ready: Session) -> None:
     window = MainWindow(ready)
     qtbot.addWidget(window)
+    window.overview.scan()
     assert window.overview.busy
     window.close()
     assert not window.overview.task or not window.overview.task.isRunning()
@@ -317,8 +392,7 @@ def test_nothing_is_cut_at_the_smallest_window(
     make_overview(ready)
     window = MainWindow(ready)
     qtbot.addWidget(window)
-    window.overview.shutdown()
-    settle(qtbot, window.overview)
+    window.show_page(OverviewPage)
     window.resize(window.minimumSize())
     window.show()
     make_overview(ready)

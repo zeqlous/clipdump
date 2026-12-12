@@ -15,6 +15,7 @@ from clipdump.core.overview import LibraryOverview
 from clipdump.core.sources import Kind, Layout, save_layout
 from clipdump.gui import theme
 from clipdump.gui.main_window import MainWindow
+from clipdump.gui.pages.overview import OverviewPage
 from clipdump.gui.pages.settings import SettingsPage
 from clipdump.gui.session import Session
 
@@ -41,7 +42,8 @@ def test_no_page_cuts_text_or_scrolls_sideways_at_the_smallest_size(
     qtbot.addWidget(window)
     window.resize(window.minimumSize())
     window.show()
-    settle(qtbot, window.overview)
+    window.show_page(OverviewPage)
+    assert cut_texts(window) == [], "not scanned yet"
     make_overview(session)
     for index, page in enumerate(window.pages):
         window._show(index)

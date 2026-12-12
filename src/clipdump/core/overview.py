@@ -133,7 +133,7 @@ class LibraryOverview:
     def for_preset(self, preset: Preset) -> LibraryOverview:
         """The same scan judged by another preset: what it would skip, and the estimates."""
         files = tuple(for_preset(self.files, preset))
-        return replace(self, files=files, games=_games(files, self.layout))
+        return replace(self, files=files, games=games_of(files, self.layout))
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,7 +253,7 @@ def summarize(files: Iterable[FileStatus]) -> list[GameOverview]:
     return rows
 
 
-def _games(files: Iterable[FileStatus], layout: Layout) -> tuple[GameOverview, ...]:
+def games_of(files: Iterable[FileStatus], layout: Layout) -> tuple[GameOverview, ...]:
     return tuple(
         replace(game, name_problem=layout.name_of(game.folder).problem) for game in summarize(files)
     )
@@ -329,7 +329,7 @@ def build_overview(
         layout=layout,
         out_dir=out,
         files=tuple(statuses),
-        games=_games(statuses, layout),
+        games=games_of(statuses, layout),
         vault_warning=warning,
         scanned_at=datetime.now().astimezone(),
     )

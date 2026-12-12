@@ -27,7 +27,8 @@ from clipdump.gui.main_window import MainWindow
 from clipdump.gui.pages import compress, edit
 from clipdump.gui.pages.compress import View
 from clipdump.gui.pages.quarantine import QuarantineState
-from clipdump.gui.session import Session
+from clipdump.gui.pages.settings import SettingsPage
+from clipdump.gui.session import Recent, Session
 
 from .conftest import GAMES, Shown
 from .support import cut_texts, make_names, settle
@@ -126,7 +127,6 @@ def test_no_page_cuts_text_at_the_default_size(
     qtbot.addWidget(window)
     window.show()
     assert (window.width(), window.height()) == (1280, 800)
-    settle(qtbot, window.overview)
 
     def check(state: str) -> None:
         QApplication.processEvents()
@@ -137,10 +137,22 @@ def test_no_page_cuts_text_at_the_default_size(
         window._show(window.pages.index(page))  # type: ignore[arg-type]
         settle(qtbot, page)  # type: ignore[arg-type]
 
+    # Recent folders with many sources and long names, and one that is gone.
+    long = tmp_path / ("Compressed recordings from the old computer " * 2).strip()
+    save_layout(Layout(long).with_source(other, Kind.COLLECTION))
+    session.set_out_dir(long)
+    session.set_out_dir(tmp_path / "gone")
+    session._write_recent([*session.recent(), Recent(tmp_path / "missing drive", None)])
+    session.set_out_dir(out)
+    window.start.refresh()
+    check("start")
     open_page(window.folders)
     check("folders")
+    open_page(window.page(SettingsPage))
+    check("settings")
 
     open_page(window.overview)
+    check("overview, not scanned yet")
     overview = make_overview(session)
     games = window.overview.games
     games.set_checked([row.key for row in games.rows[:3]])

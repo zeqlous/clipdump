@@ -1,11 +1,13 @@
 """The main window: the sidebar with the pages, and the page that is open.
 
-Opens on Folders until there is a source folder and an output folder, then on the Overview.
-Ctrl+1 to Ctrl+7 open the pages, Ctrl+F goes to a page's search field, Esc goes back inside a
+Opens on the start screen, which scans nothing. Ctrl+0 opens it again, Ctrl+1 to Ctrl+7 the
+other pages, Ctrl+F goes to a page's search field, Esc goes back inside a
 page.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent, QFocusEvent, QKeySequence, QShortcut
@@ -30,6 +32,7 @@ from clipdump.gui.pages.overview import OverviewPage
 from clipdump.gui.pages.quarantine import QuarantinePage
 from clipdump.gui.pages.savings import SavingsPage
 from clipdump.gui.pages.settings import SettingsPage
+from clipdump.gui.pages.start import StartPage
 from clipdump.gui.session import Session
 from clipdump.gui.theme import XL, XS, L
 
@@ -64,6 +67,7 @@ class MainWindow(QMainWindow):
         self.folders = FoldersPage(self.session)
         self.overview = OverviewPage(self.session)
         self.compress = CompressPage(self.session)
+        self.start = StartPage(self.session)
         self.pages: list[Page] = [
             self.overview,
             self.compress,
@@ -72,6 +76,7 @@ class MainWindow(QMainWindow):
             SavingsPage(self.session),
             self.folders,
             SettingsPage(self.session),
+            self.start,  # last here, first in the sidebar
         ]
         self.stack = QStackedWidget()
         self.nav: list[QPushButton] = []
@@ -79,7 +84,9 @@ class MainWindow(QMainWindow):
         for index, page in enumerate(self.pages):
             self.stack.addWidget(page)
             self.nav.append(self._nav_button(page.title, index))
-            shortcut = QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self)
+            number = 0 if page is self.start else index + 1
+            self.nav[-1].setToolTip(f"Ctrl+{number}")
+            shortcut = QShortcut(QKeySequence(f"Ctrl+{number}"), self)
             shortcut.activated.connect(lambda i=index: self._show(i))
         self._group.idClicked.connect(self._show)
         QShortcut(QKeySequence.StandardKey.Find, self).activated.connect(
@@ -89,8 +96,9 @@ class MainWindow(QMainWindow):
             lambda: self.current_page.go_back()
         )
 
-        items: list[Item] = [text("clipdump", "section"), L, *self.nav[:-2], None, rule(), XS]
-        items += [*self.nav[-2:], text(f"Version {__version__}", "small")]
+        *main, folders, settings, start = self.nav
+        items: list[Item] = [text("clipdump", "section"), L, start, *main, None, rule(), XS]
+        items += [folders, settings, text(f"Version {__version__}", "small")]
         self.sidebar = box("sidebar", *items, gap=XS, margin=(L, XL, L, L))
         self.sidebar.setFixedWidth(SIDEBAR)
         central = QWidget()
@@ -101,24 +109,41 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(central)
 
-        self.folders.setup_done.connect(lambda: self._show(0))
+        self.folders.setup_done.connect(self._scan_new_setup)
+        self.start.open_wanted.connect(self.open_library)
+        self.start.new_wanted.connect(self.new_setup)
         self.overview.compress_wanted.connect(lambda: self.show_page(CompressPage))
         self.compress.overview_wanted.connect(lambda: self.show_page(OverviewPage))
         self.compress.replace_wanted.connect(lambda: self.show_page(QuarantinePage))
         self.overview.folders_wanted.connect(lambda: self.show_page(FoldersPage))
-        self._show(0 if self.session.ready else self.pages.index(self.folders))
+        self.show_page(StartPage)
 
     def _nav_button(self, title: str, index: int) -> QPushButton:
         widget = NavButton(title)
         widget.setProperty("kind", "nav")
         widget.setFont(theme.font())
         widget.setAutoDefault(False)
-        widget.setToolTip(f"Ctrl+{index + 1}")
         widget.setCheckable(True)
         widget.setFixedHeight(40)
         widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._group.addButton(widget, index)
         return widget
+
+    def open_library(self, out: Path) -> None:
+        """Open an output folder from the start screen: its last scan, nothing new."""
+        self.session.set_out_dir(out)
+        self.show_page(OverviewPage if self.session.ready else FoldersPage)
+        # An output folder made by an older version, or a move that was cut short.
+        self.folders.offer_update()
+
+    def new_setup(self) -> None:
+        self.session.set_out_dir(None)
+        self.show_page(FoldersPage)
+
+    def _scan_new_setup(self) -> None:
+        """The setup ends with "Scan my clips", so this scan was asked for."""
+        self.show_page(OverviewPage)
+        self.overview.scan()
 
     @property
     def current_page(self) -> Page:

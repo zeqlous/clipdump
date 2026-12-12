@@ -1,8 +1,8 @@
 """Overview page: where every game and clip stands, and choosing what to compress.
 
-Reads only: a scan never writes anything (see core/overview.py). The page scans by itself when
-it is first shown and after every run that wrote or moved files; "Scan again" is for changes
-made outside clipdump.
+Reads only: a scan never writes anything into your folders (see core/overview.py). The page
+never scans just because it is opened: it shows the last scan, and "Scan now" looks again. After
+a run that wrote or moved files, a list that is on screen is brought up to date.
 """
 
 from __future__ import annotations
@@ -129,7 +129,6 @@ class OverviewPage(Page):
     def __init__(self, session: Session) -> None:
         super().__init__(session)
         self.game: Path | None = None  # the game that is open; None: the list of games
-        self._stale = True  # scan when the page is shown
         self._states: dict[Path, FileState] = {}
 
         self.back = button(
@@ -211,9 +210,10 @@ class OverviewPage(Page):
         )
 
         self.busy_changed.connect(lambda _busy: self._show_busy())
+        self.busy_changed.connect(lambda _busy: self._show_notices())
         session.overview_changed.connect(self._show_overview)
-        session.library_changed.connect(lambda: self._rescan(now=True))
-        session.folders_changed.connect(lambda: self._rescan(now=self.isVisible()))
+        session.library_changed.connect(self._rescan)
+        session.folders_changed.connect(self._show_overview)
         self._show_overview()
 
     def _crumb_row(self) -> QHBoxLayout:
@@ -221,14 +221,10 @@ class OverviewPage(Page):
 
     # --- Scanning ---
 
-    def refresh(self) -> None:
-        if self._stale and not self.busy:
-            self.scan()
-
-    def _rescan(self, *, now: bool) -> None:
-        """Files or folders changed. The old list stays until the new one is there."""
-        self._stale = True
-        if not now or not self.session.ready:
+    def _rescan(self) -> None:
+        """A run changed files. Bring a list the user asked for up to date; the old one stays
+        until the new one is there."""
+        if self.session.overview is None or not self.session.ready:
             self._show_notices()
             return
         if self.busy:
@@ -245,7 +241,6 @@ class OverviewPage(Page):
             return
         layout, preset = session.layout, session.preset_name
         known = session.overview if quick else None
-        self._stale = False
         self.status.setText("Looking for clips...")
         self.progress.setRange(0, 0)
         self.start(
@@ -270,7 +265,7 @@ class OverviewPage(Page):
     def _scanned(self, overview: object) -> None:
         assert isinstance(overview, LibraryOverview)
         # The quality may have been changed on the Compress page in the meantime.
-        self.session.set_overview(overview.for_preset(get_preset(self.session.preset_name)))
+        self.session.scanned(overview.for_preset(get_preset(self.session.preset_name)))
 
     def _cancelled(self) -> None:
         self.scanned.setText(
@@ -279,7 +274,8 @@ class OverviewPage(Page):
 
     def _show_busy(self) -> None:
         self.progress_box.setVisible(self.busy)
-        self.scan_button.setText("Cancel scan" if self.busy else "Scan again")
+        idle = "Scan now" if self.session.overview is None else "Scan again"
+        self.scan_button.setText("Cancel scan" if self.busy else idle)
         self.scan_button.setEnabled(self.session.ready or self.session.layout_error is not None)
 
     # --- Showing the result ---
@@ -342,6 +338,12 @@ class OverviewPage(Page):
             )
             shown.append(notice("This output folder has to be updated first",
                                 text(why, wrap=True), row(folders, None)))  # fmt: skip
+        elif overview is None and not self.busy:
+            why = (
+                "Press Scan now to see where your clips stand. Scanning only reads your files, "
+                "and can take a few minutes for a large library."
+            )
+            shown.append(notice("Not scanned yet", text(why, wrap=True)))
         elif overview is not None:
             unnamed = [g for g in overview.games if g.name_problem]
             if unnamed:

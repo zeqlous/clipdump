@@ -474,3 +474,13 @@ def test_a_run_on_part_of_a_game_takes_no_snapshot(tmp_path: Path, clip_hevc_low
         run_batch(src, out, OPTIONS, vault=vault, only=[src / "Game" / "clip.mp4"])
     assert rows(default_vault_path(out), "SELECT COUNT(*) FROM snapshots") == [(0,)]
     assert rows(default_vault_path(out), "SELECT COUNT(*) FROM runs") == [(1,)]
+
+
+def test_a_run_over_a_chosen_game_updates_its_numbers(tmp_path: Path, clip_hevc_low: Path) -> None:
+    """The app compresses chosen games with `only`; a whole game chosen that way counts."""
+    src = two_game_tree(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    with Vault.open(default_vault_path(out)) as vault:
+        run_batch(src, out, OPTIONS, vault=vault)
+        run_batch(None, out, OPTIONS, vault=vault, only=[src / "Game One"])
+        assert len(vault.snapshots()) == 2

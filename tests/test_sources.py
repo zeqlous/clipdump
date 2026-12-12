@@ -453,3 +453,27 @@ def test_looking_writes_nothing(tmp_path: Path, captures: Path) -> None:
     load_layout(tmp_path / "out")
     resolve_scope(tmp_path / "out", captures)
     assert not (tmp_path / "out").exists()
+
+
+def test_an_unreadable_record_is_an_error_not_an_empty_list(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    save_layout(layout(tmp_path))
+    sources_path(out).write_bytes(b"\xff\xfe\xff")
+    with pytest.raises(SourcesError, match="could not read"):
+        load_layout(out)
+
+
+def test_a_save_that_fails_keeps_the_old_record(
+    tmp_path: Path, captures: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record is written beside the old one and swapped in, never written over it."""
+    save_layout(layout(tmp_path))
+    before = sources_path(tmp_path / "out").read_bytes()
+
+    def fail(*_args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("clipdump.core.paths.os.replace", fail)
+    with pytest.raises(SourcesError, match="could not save"):
+        save_layout(layout(tmp_path, (captures, Kind.COLLECTION)))
+    assert sources_path(tmp_path / "out").read_bytes() == before

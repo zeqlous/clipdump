@@ -620,3 +620,13 @@ def test_replace_works_after_a_move(new: Old) -> None:
     assert [c.output for c in plan.candidates] == [new.out / "Apex Legends" / "fresh.mp4"]
     (done,) = confirm_and_replace(plan, confirm=lambda r: r.word)
     assert done.ok
+
+
+def test_two_copies_are_never_planned_onto_one_target(tmp_path: Path) -> None:
+    wanted = {
+        Path(name): migrate.Move(Path(name), Path("Game/clip.mp4"), 1, 0)
+        for name in ("a.mp4", "b.mp4")
+    }
+    moves, left = migrate._in_order(wanted, tmp_path)  # pyright: ignore[reportPrivateUsage]
+    assert [m.old for m in moves] == [Path("a.mp4")]
+    assert [x.path for x in left] == [Path("b.mp4")]

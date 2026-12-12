@@ -441,6 +441,8 @@ def test_renaming_a_game_moves_its_copies_after_a_yes(
     out = ready.layout.out_dir
     copies(out, "Apex/a.mp4")
     page = open_page(qtbot, ready)
+    changed: list[None] = []
+    ready.library_changed.connect(lambda: changed.append(None))
 
     def rename(dialog: QDialog) -> bool:
         assert isinstance(dialog, NameDialog)
@@ -455,6 +457,7 @@ def test_renaming_a_game_moves_its_copies_after_a_yes(
     press(page, "Rename...")
     settle(qtbot, page)
     assert found(out) == ["Apex Legends/a.mp4"]
+    assert changed  # the other pages read the moved copies again
 
 
 def test_choosing_another_output_folder_moves_its_copies_only_after_a_yes(

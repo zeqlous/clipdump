@@ -380,7 +380,13 @@ def encode(
 
     cmd = build_command(source, final, options, ffmpeg=exe, cfr=cfr)
     final.parent.mkdir(parents=True, exist_ok=True)
-    discard_partial(partial)  # debris from an earlier crash
+    if not discard_partial(partial):  # debris from an earlier crash
+        # Most likely an ffmpeg that outlived a killed clipdump and is still writing. A second
+        # one on the same file would mix their output.
+        raise EncodeError(
+            f"{partial} is left from an earlier run and cannot be deleted; another program "
+            "(perhaps ffmpeg from that run) still has it open"
+        )
 
     started = time.monotonic()
     try:

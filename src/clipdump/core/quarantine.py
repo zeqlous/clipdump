@@ -31,7 +31,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from clipdump.core.lock import LOCK_FILENAME, folder_lock
 from clipdump.core.outputs import is_clipdump_output, move_new
@@ -351,7 +351,24 @@ class MoveResult:
 def is_interactive() -> bool:
     """Whether a person can be asked: stdin is a terminal (not a pipe, file or scheduler)."""
     stdin = sys.stdin
-    return stdin is not None and stdin.isatty()
+    return stdin is not None and stdin.isatty() and _is_console(stdin)
+
+
+def _is_console(stream: TextIO) -> bool:
+    """On Windows, `isatty` is also True for `NUL`, which is what a script or scheduled task
+    often has as its input. Only a real console has a console mode."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    import msvcrt
+
+    try:
+        handle = msvcrt.get_osfhandle(stream.fileno())
+    except (OSError, ValueError):  # closed, or not a real file
+        return False
+    mode = ctypes.c_uint32()
+    kernel32 = ctypes.windll.kernel32
+    return bool(kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(mode)))
 
 
 # --- Confirmation (invariant 7) ---------------------------------------------------------------

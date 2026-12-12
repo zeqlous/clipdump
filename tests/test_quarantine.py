@@ -65,6 +65,13 @@ class FakeStdin:
         return self._tty
 
 
+def fake_terminal(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    """A person at a real terminal who types `answer`."""
+    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=True))
+    monkeypatch.setattr(q, "_is_console", lambda _stream: True)
+    monkeypatch.setattr(builtins, "input", lambda prompt="": answer)
+
+
 class Library:
     """A compressed library in tmp_path: lib/Game/a.mp4 + b.mp4, outputs in out/."""
 
@@ -247,8 +254,7 @@ def test_wrong_answer_changes_nothing(
     lib: Library, monkeypatch: pytest.MonkeyPatch, answer: str
 ) -> None:
     before_lib, before_out = snapshot(lib.root), snapshot(lib.out)
-    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=True))
-    monkeypatch.setattr(builtins, "input", lambda prompt="": answer)
+    fake_terminal(monkeypatch, answer)
 
     with pytest.raises(ReplaceRefused, match="did not type"):
         confirm_and_replace(
@@ -257,6 +263,38 @@ def test_wrong_answer_changes_nothing(
     assert snapshot(lib.root) == before_lib
     assert snapshot(lib.out) == before_out
     assert not quarantine_root(lib.root).exists()
+
+
+ASK_WHO = """
+import sys
+from pathlib import Path
+from clipdump.core.quarantine import is_interactive
+Path(sys.argv[1]).write_text(f"{sys.stdin.isatty()} {is_interactive()}")
+"""
+
+
+def test_nul_is_not_a_terminal(tmp_path: Path) -> None:
+    """Windows calls NUL a terminal, and scripts and scheduled tasks often have it as input."""
+    answer = tmp_path / "answer.txt"
+    cmd = [sys.executable, "-c", ASK_WHO, str(answer)]
+    subprocess.run(cmd, stdin=subprocess.DEVNULL, check=True)
+    isatty, interactive = answer.read_text().split()
+    assert interactive == "False"
+    if sys.platform == "win32":
+        assert isatty == "True"  # the trap this test is about
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows consoles")
+def test_a_real_console_is_a_terminal(tmp_path: Path) -> None:
+    answer = tmp_path / "answer.txt"
+    hidden = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=0)
+    subprocess.run(
+        [sys.executable, "-c", ASK_WHO, str(answer)],
+        creationflags=subprocess.CREATE_NEW_CONSOLE,
+        startupinfo=hidden,
+        check=True,
+    )
+    assert answer.read_text() == "True True"
 
 
 def test_end_of_input_counts_as_no(lib: Library) -> None:
@@ -276,8 +314,7 @@ def test_success_quarantines_originals_and_puts_outputs_in_place(
 ) -> None:
     outputs = {name: lib.output(name).read_bytes() for name in ("a.mp4", "b.mp4")}
     mtime = lib.source().stat().st_mtime_ns
-    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=True))
-    monkeypatch.setattr(builtins, "input", lambda prompt="": "  replace\n")
+    fake_terminal(monkeypatch, "  replace\n")
 
     results = confirm_and_replace(
         lib.plan(), confirm=q.terminal_confirmation(input, interactive=q.is_interactive()), now=NOW

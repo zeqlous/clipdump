@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import subprocess
+import sys
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -385,6 +386,24 @@ def test_stale_partial_is_replaced(clip_single_audio: Path, tmp_path: Path) -> N
     partial_path(final).write_bytes(b"junk from a crashed run")
     result = encode(clip_single_audio, final, CPU)
     assert probe(result.partial).video.codec_name == "hevc"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to delete an open file")
+def test_a_partial_that_is_still_being_written_is_left_alone(
+    clip_single_audio: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ffmpeg that outlived a killed clipdump may still be writing: never start a second one
+    on the same file."""
+    started: list[object] = []
+    monkeypatch.setattr(encoder, "run_ffmpeg", lambda *args, **kwargs: started.append(args))
+    final = tmp_path / "a.mp4"
+    with partial_path(final).open("wb") as other:
+        other.write(b"still being written")
+        other.flush()
+        with pytest.raises(EncodeError, match="still has it open"):
+            encode(clip_single_audio, final, CPU)
+    assert started == []
+    assert partial_path(final).read_bytes() == b"still being written"
 
 
 def test_cfr_encode_fills_gaps_at_both_edges(clip_vfr_gaps: Path, tmp_path: Path) -> None:

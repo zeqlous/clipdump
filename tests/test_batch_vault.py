@@ -16,7 +16,6 @@ import pytest
 
 from clipdump.core import batch
 from clipdump.core.batch import (
-    BatchError,
     BatchHooks,
     BatchOptions,
     BatchResult,
@@ -28,6 +27,7 @@ from clipdump.core.batch import (
 from clipdump.core.encoder import EncodeOptions, EncodeResult, Progress, partial_path
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.scan import VideoFile
+from clipdump.core.sources import sources_path
 from clipdump.core.stats import build_report
 from clipdump.core.vault import GameSnapshot, Vault, default_vault_path
 from clipdump.core.verify import VerifyOptions
@@ -162,13 +162,13 @@ def test_compress_log_then_delete_vault_changes_nothing(library: Path, tmp_path:
         assert isinstance(ssim_worst, float) and ssim_worst >= 0.90
         assert isinstance(output_bytes, int) and output_bytes > 0
     with Vault.open(vault_path) as vault:
-        (snap1,) = vault.snapshots(str(library.resolve()))
+        (snap1,) = vault.snapshots()
     assert snap1.games == tuple(snapshot_rows(first))
 
     shutil.rmtree(vault_path.parent)
     with Vault.open(vault_path) as vault:
         second = run_batch(library, out, OPTIONS, vault=vault)
-        (snap2,) = vault.snapshots(str(library.resolve()))
+        (snap2,) = vault.snapshots()
     no_vault = run_batch(library, out, OPTIONS)
 
     assert statuses(second) == statuses(no_vault)
@@ -296,6 +296,7 @@ def test_ctrl_c_logs_no_outcome_and_no_snapshot(library: Path, tmp_path: Path) -
 
 def test_single_file_run_takes_no_snapshot(tmp_path: Path, clip_hevc_low: Path) -> None:
     src = one_clip_tree(tmp_path, clip_hevc_low)
+    one_clip_tree(tmp_path, clip_hevc_low, "another.mp4")  # so the run sees half of the game
     out = tmp_path / "out"
     with Vault.open(default_vault_path(out)) as vault:
         run_batch(src / "Game" / "clip.mp4", out, OPTIONS, vault=vault)
@@ -308,7 +309,7 @@ def test_single_file_run_takes_no_snapshot(tmp_path: Path, clip_hevc_low: Path) 
 
 def test_snapshot_rows_counts_each_status_per_game(tmp_path: Path) -> None:
     def video(name: str, size: int) -> VideoFile:
-        return VideoFile(tmp_path / name, tmp_path, size, 0)
+        return VideoFile(tmp_path / name, tmp_path / name.split("/")[0], size, 0)
 
     result = BatchResult(
         dry_run=False,
@@ -319,12 +320,20 @@ def test_snapshot_rows_counts_each_status_per_game(tmp_path: Path) -> None:
             FileResult(video("A/big.mp4", 400), Status.LARGER, output_bytes=450),
             FileResult(video("A/known.mp4", 50), Status.LARGER_KNOWN),
             FileResult(video("A/bad.mp4", 10), Status.FAILED),
+            # Put in place of its original: not "skipped", but compressed and swapped.
+            FileResult(video("A/swap.mp4", 40), Status.SKIPPED, replaced_original_bytes=100),
         ],
     )
     assert snapshot_rows(result) == [
-        GameSnapshot("B", 3, 3100, 2, 3000, 800, skipped=1, larger=0, failed=0),
-        GameSnapshot("A", 3, 460, 0, 0, 0, skipped=0, larger=2, failed=1),
-    ]
+        GameSnapshot(
+            "B", 3, 3100, 2, 3000, 800, skipped=1, larger=0, failed=0, folder=str(tmp_path / "B")
+        ),
+        GameSnapshot(
+            "A", 4, 500, 0, 0, 0, skipped=0, larger=2, failed=1,
+            replaced_files=1, replaced_source_bytes=100, replaced_bytes=40,
+            folder=str(tmp_path / "A"),
+        ),
+    ]  # fmt: skip
 
 
 # --- Several source folders sharing one --out ---------------------------------------------
@@ -332,18 +341,26 @@ def test_snapshot_rows_counts_each_status_per_game(tmp_path: Path) -> None:
 # counted as done.
 
 
-def test_another_roots_output_does_not_count_as_done(
+def test_another_clips_output_does_not_count_as_done(
     tmp_path: Path, clip_single_audio: Path, clip_two_audio: Path
 ) -> None:
+    """Two game folders called Game: the second gets no path at all until it has a name. And
+    even when the record of names is lost, the first one's copy is not "done" for the second."""
     out = tmp_path / "out"
     run_batch(one_clip_tree(tmp_path / "a", clip_single_audio), out, OPTIONS)
+    before = state(out / "Game" / "clip.mp4")
     second = one_clip_tree(tmp_path / "b", clip_two_audio)
-    with pytest.raises(BatchError, match="outside"):
-        run_batch(second, out, OPTIONS)
-    # Even when forced into the same layout, the other clip's output is not "done".
-    (only,) = run_batch(second, out, OPTIONS, library_root=second).results
-    assert only.status is not Status.RESUMED
-    assert only.status is Status.CONFLICT
+    (flagged,) = run_batch(second, out, OPTIONS).results
+    assert flagged.status is Status.CONFLICT and "already called Game" in flagged.detail
+
+    sources_path(out).unlink()
+    (only,) = run_batch(second, out, OPTIONS).results
+    assert only.status is Status.CONFLICT and "length differs" in only.detail
+    assert state(out / "Game" / "clip.mp4") == before
+
+
+def state(path: Path) -> tuple[bytes, int]:
+    return path.read_bytes(), path.stat().st_mtime_ns
 
 
 def test_subfolder_run_recognises_the_library_runs_outputs(
@@ -379,40 +396,49 @@ def test_same_name_in_two_game_folders(tmp_path: Path, clip_single_audio: Path) 
     assert not (out / "clip.mp4").exists()
 
 
-def test_fresh_out_subfolder_then_full_scan(tmp_path: Path, clip_single_audio: Path) -> None:
+def test_a_game_folder_first_then_the_collection_above_it(
+    tmp_path: Path, clip_single_audio: Path
+) -> None:
+    """The author's case, an error in v0.4: the same clip goes to the same place either way."""
     src = two_game_tree(tmp_path, clip_single_audio)
     out = tmp_path / "out"
-    run_batch(src / "Game One", out, OPTIONS)  # records Game One as the root
-    with pytest.raises(BatchError, match="outside this output folder's library root"):
-        run_batch(src, out, OPTIONS)
-
-    fixed = run_batch(src, out, OPTIONS, library_root=src)
-    assert fixed.count(Status.COMPRESSED) == 2
-    assert run_batch(src, out, OPTIONS).count(Status.RESUMED) == 2  # the new root stuck
-
-
-def test_library_root_on_the_first_subfolder_run(tmp_path: Path, clip_single_audio: Path) -> None:
-    src = two_game_tree(tmp_path, clip_single_audio)
-    out = tmp_path / "out"
-    run_batch(src / "Game One", out, OPTIONS, library_root=src)
-    assert (out / "Game One" / "clip.mp4").is_file()
+    (first,) = run_batch(src / "Game One", out, OPTIONS).results
+    copy = (out / "Game One" / "clip.mp4").resolve()
+    assert first.output == copy
+    before = state(copy)
     result = run_batch(src, out, OPTIONS)
     assert [r.status for r in result.results] == [Status.RESUMED, Status.COMPRESSED]
+    assert state(copy) == before
+    assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*.mp4")) == [
+        "Game One/clip.mp4",
+        "Game Two/clip.mp4",
+    ]
+    assert run_batch(None, out, OPTIONS).count(Status.RESUMED) == 2  # both folders are listed
 
 
-def test_only_whole_library_runs_take_a_snapshot(tmp_path: Path, clip_hevc_low: Path) -> None:
+def test_a_run_snapshots_the_games_it_saw_completely(tmp_path: Path, clip_hevc_low: Path) -> None:
+    """A run on one game updates that game, and never looks like the size of everything."""
     src = two_game_tree(tmp_path, clip_hevc_low)
     out = tmp_path / "out"
     with Vault.open(default_vault_path(out)) as vault:
         run_batch(src, out, OPTIONS, vault=vault)
+        whole = build_report(vault)
+        shutil.copy2(clip_hevc_low, src / "Game One" / "new.mp4")
         run_batch(src / "Game One", out, OPTIONS, vault=vault)
+        run_batch(src / "Game One" / "new.mp4", out, OPTIONS, vault=vault)  # one clip of two
+        assert [[g.game for g in s.games] for s in vault.snapshots()] == [
+            ["Game One"],
+            ["Game One", "Game Two"],
+        ]
         report = build_report(vault)
-        assert len(vault.snapshots(str(src.resolve()))) == 1
-    assert report is not None
-    assert [g.game for g in report.games] == ["Game One", "Game Two"]
+    assert whole is not None and report is not None
+    assert [(g.game, g.files) for g in report.games] == [("Game One", 2), ("Game Two", 1)]
+    size = clip_hevc_low.stat().st_size
+    assert [p.totals.source_bytes for p in report.history] == [3 * size, 2 * size]
+    assert report.history[0].library_change == size  # not "minus Game Two"
 
 
-def test_dry_run_records_no_root(tmp_path: Path, clip_single_audio: Path) -> None:
+def test_dry_run_records_no_folders(tmp_path: Path, clip_single_audio: Path) -> None:
     src = two_game_tree(tmp_path, clip_single_audio)
     out = tmp_path / "out"
     run_batch(src, out, dataclasses.replace(OPTIONS, dry_run=True))
@@ -440,10 +466,11 @@ def test_only_limits_the_run_and_keeps_output_paths(library: Path, tmp_path: Pat
     assert run_batch(library, out, dry, only=[]).results == []
 
 
-def test_a_limited_run_takes_no_snapshot(tmp_path: Path, clip_hevc_low: Path) -> None:
+def test_a_run_on_part_of_a_game_takes_no_snapshot(tmp_path: Path, clip_hevc_low: Path) -> None:
     src = one_clip_tree(tmp_path, clip_hevc_low)
+    one_clip_tree(tmp_path, clip_hevc_low, "another.mp4")
     out = tmp_path / "out"
     with Vault.open(default_vault_path(out)) as vault:
-        run_batch(src, out, OPTIONS, vault=vault, only=[src / "Game"])
+        run_batch(src, out, OPTIONS, vault=vault, only=[src / "Game" / "clip.mp4"])
     assert rows(default_vault_path(out), "SELECT COUNT(*) FROM snapshots") == [(0,)]
     assert rows(default_vault_path(out), "SELECT COUNT(*) FROM runs") == [(1,)]

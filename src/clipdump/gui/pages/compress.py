@@ -34,7 +34,7 @@ from clipdump.core.batch import (
     BatchResult,
     FileResult,
     Status,
-    check_paths,
+    check_scope,
     run_batch,
 )
 from clipdump.core.cancel import CancelToken
@@ -83,18 +83,18 @@ def detect(_token: CancelToken, _report: Report) -> HardwareReport:
     return detect_encoders()  # cached for the whole session after the first call
 
 
-def _log_purge(out_dir: Path, root: Path, results: list[MoveResult]) -> None:
+def _log_purge(out_dir: Path, results: list[MoveResult]) -> None:
     vault_path = default_vault_path(out_dir)
     if results and vault_path.is_file():
         with Vault.open(vault_path) as vault:
-            log_to_vault(vault, root, "purge", results)
+            log_to_vault(vault, out_dir, "purge", results)
 
 
 def run_compress(request: Request, token: CancelToken, report: Report) -> BatchResult:
     """What the Start and Preview buttons run. Mirrors `clipdump compress`: check the folders
     before creating anything, run the user's retention purge (real runs only), open the vault,
     run the batch."""
-    library = check_paths(request.library, request.out_dir)
+    check_scope(request.out_dir, request.library)
     preset = get_preset(request.preset)
     encoder = resolve_encoder(request.encoder, detect_encoders())
     report(("encoder", encoder))
@@ -102,23 +102,22 @@ def run_compress(request: Request, token: CancelToken, report: Report) -> BatchR
     # preview only reads, so it may run next to anything.
     lock = nullcontext() if request.dry_run else output_lock(request.out_dir, "compress")
     with lock:
-        return _run_locked(request, library.path, preset, encoder, token, report)
+        return _run_locked(request, preset, encoder, token, report)
 
 
 def _run_locked(
     request: Request,
-    root: Path,
     preset: Preset,
     encoder: Encoder,
     token: CancelToken,
     report: Report,
 ) -> BatchResult:
     if not request.dry_run:
-        purged = purge(root)  # invariant 8: purge runs when a command runs
+        purged = purge(request.out_dir)  # invariant 8: purge runs when a command runs
         removed = [r for r in purged.results if r.ok]
         if purged.results:
             report(("purged", purged))
-        _log_purge(request.out_dir, root, removed)
+        _log_purge(request.out_dir, removed)
 
     options = BatchOptions(
         encode=EncodeOptions(preset, encoder, request.audio),
@@ -345,7 +344,7 @@ class CompressPage(Page):
             parent.setFlags(
                 parent.flags() | Qt.ItemFlag.ItemIsAutoTristate | Qt.ItemFlag.ItemIsUserCheckable
             )
-            for status in overview.files_of(game.game):
+            for status in overview.files_of(game.folder):
                 child = QTreeWidgetItem(
                     [status.video.path.name, format_size(status.video.size_bytes), status.state]
                 )

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pytestqt.qtbot import QtBot
 
-from clipdump.core.library import marker_path
+from clipdump.core.sources import marker_path
 from clipdump.gui.main_window import MainWindow
 from clipdump.gui.pages.library import LibraryPage
 from clipdump.gui.session import Session
@@ -81,7 +81,7 @@ def test_a_damaged_marker_is_a_clear_dialog(
     assert kind == "error" and "damaged" in message and "Traceback" not in message
 
 
-def test_a_folder_outside_the_recorded_root_explains_what_to_do(
+def test_an_output_folder_from_0_4_explains_what_to_do(
     qtbot: QtBot, session: Session, library: Path, tmp_path: Path, shown: Shown
 ) -> None:
     out = tmp_path / "out"
@@ -91,9 +91,8 @@ def test_a_folder_outside_the_recorded_root_explains_what_to_do(
     other.mkdir()
     marker.write_text(f'{{"version": 1, "library_root": "{other.as_posix()}"}}', "utf-8")
     scan(qtbot, session, library, out)
-    (_kind, title, message) = shown.messages[0]
-    assert title == "Library and output folder don't match"
-    assert "In the app" in message
+    (_kind, _title, message) = shown.messages[0]
+    assert "has to be updated first" in message
 
 
 def test_missing_ffprobe_is_reported_per_file_not_as_a_crash(

@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,6 +17,7 @@ from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.scan import VideoFile
 from clipdump.core.vault import (
     LARGER,
+    MIGRATIONS,
     SCHEMA_VERSION,
     Fingerprint,
     GameSnapshot,
@@ -49,7 +51,7 @@ def vault(vault_path: Path) -> Iterator[Vault]:
 def test_open_creates_folder_and_schema(vault_path: Path) -> None:
     assert vault_path == vault_path.parent.parent / ".clipdump" / "vault.db"
     with Vault.open(vault_path) as v:
-        assert v.schema_version == SCHEMA_VERSION == 1
+        assert v.schema_version == SCHEMA_VERSION == 2
         assert not v.readonly
     assert vault_path.is_file()
 
@@ -115,7 +117,7 @@ def test_readonly_handles_awkward_path_characters(tmp_path: Path) -> None:
 
 def test_fingerprint_from_video(tmp_path: Path) -> None:
     clip = tmp_path / "Game" / "a.mp4"
-    video = VideoFile(clip, tmp_path, size_bytes=10, mtime_ns=99)
+    video = VideoFile(clip, tmp_path / "Game", size_bytes=10, mtime_ns=99)
     assert fingerprint(video) == Fingerprint(path_key(clip), 10, 99)
 
 
@@ -221,21 +223,21 @@ def test_larger_status_matches_batch() -> None:
 def test_run_lifecycle_is_logged(vault_path: Path, tmp_path: Path) -> None:
     with Vault.open(vault_path, clock=FakeClock()) as v:
         run = v.start_run(
-            source_root=tmp_path / "src", out_dir=tmp_path / "out",
+            out_dir=tmp_path / "out",
             preset="balanced", encoder="qsv", audio="all",
         )  # fmt: skip
         v.finish_run(run, interrupted=True)
-    ((started, finished, root, interrupted),) = table(
-        vault_path, "SELECT started_at, finished_at, source_root, interrupted FROM runs"
+    ((started, finished, out_dir, interrupted),) = table(
+        vault_path, "SELECT started_at, finished_at, out_dir, interrupted FROM runs"
     )
     assert started == "2026-12-01T09:01:00+00:00"
     assert finished == "2026-12-01T09:02:00+00:00"
-    assert root == str((tmp_path / "src").resolve())
+    assert out_dir == str((tmp_path / "out").resolve())
     assert interrupted == 1
 
 
 def test_outcome_stores_ssim_and_output(vault: Vault, vault_path: Path) -> None:
-    run = vault.start_run(source_root="s", out_dir="o", preset="b", encoder="q", audio="all")
+    run = vault.start_run(out_dir="o", preset="b", encoder="q", audio="all")
     vault.record_outcome(
         run,
         outcome("compressed", output_path="o/a.mp4", output_bytes=400, ssim_scores=(0.99, 0.97)),
@@ -251,7 +253,7 @@ def test_outcome_stores_ssim_and_output(vault: Vault, vault_path: Path) -> None:
 
 def test_larger_is_remembered_per_fingerprint_and_settings(vault_path: Path) -> None:
     with Vault.open(vault_path, clock=FakeClock()) as v:
-        run = v.start_run(source_root="s", out_dir="o", preset="b", encoder="q", audio="all")
+        run = v.start_run(out_dir="o", preset="b", encoder="q", audio="all")
         v.record_outcome(run, outcome(LARGER, output_bytes=1200))
 
         record = v.larger_before(FP, "k1")
@@ -265,7 +267,7 @@ def test_larger_is_remembered_per_fingerprint_and_settings(vault_path: Path) -> 
 
 
 def test_latest_outcome_wins(vault: Vault) -> None:
-    run = vault.start_run(source_root="s", out_dir="o", preset="b", encoder="q", audio="all")
+    run = vault.start_run(out_dir="o", preset="b", encoder="q", audio="all")
     vault.record_outcome(run, outcome(LARGER))
     vault.record_outcome(run, outcome("failed"))  # e.g. a --retry-larger that failed verify
     assert vault.larger_before(FP, "k1") is None
@@ -275,21 +277,21 @@ def test_latest_outcome_wins(vault: Vault) -> None:
 
 def test_readonly_vault_can_answer_larger_lookups(vault_path: Path) -> None:
     with Vault.open(vault_path) as v:
-        run = v.start_run(source_root="s", out_dir="o", preset="b", encoder="q", audio="all")
+        run = v.start_run(out_dir="o", preset="b", encoder="q", audio="all")
         v.record_outcome(run, outcome(LARGER))
     ro = Vault.open_readonly(vault_path)
     assert ro is not None
     with ro:
         assert ro.larger_before(FP, "k1") is not None
         with pytest.raises(VaultError, match="read-only"):
-            ro.start_run(source_root="s", out_dir="o", preset="b", encoder="q", audio="all")
+            ro.start_run(out_dir="o", preset="b", encoder="q", audio="all")
 
 
 # --- Snapshots ---
 
 
 def game(name: str, files: int = 2, **counts: int) -> GameSnapshot:
-    values = {
+    values: dict[str, Any] = {
         "source_bytes": 1000 * files, "compressed_files": files,
         "compressed_source_bytes": 1000 * files, "output_bytes": 400 * files,
         "skipped": 0, "larger": 0, "failed": 0,
@@ -302,23 +304,77 @@ def test_game_snapshot_saving() -> None:
 
 
 def test_snapshots_round_trip_newest_first(vault_path: Path, tmp_path: Path) -> None:
-    src, other = tmp_path / "src", tmp_path / "other"
+    a = game("A", files=3, replaced_files=1, replaced_source_bytes=900, replaced_bytes=300)
+    a = dataclasses.replace(a, folder=str(tmp_path / "A"))
     with Vault.open(vault_path, clock=FakeClock()) as v:
-        assert v.latest_source_root() is None
-        for games in ([game("A"), game("B", files=1)], [game("A", files=3)]):
-            run = v.start_run(source_root=src, out_dir="o", preset="b", encoder="q", audio="all")
-            v.add_snapshot(run, src, games)
-        run = v.start_run(source_root=other, out_dir="o", preset="b", encoder="q", audio="all")
-        v.add_snapshot(run, other, [game("Z")])
+        assert v.snapshots() == []
+        for games in ([game("A"), game("B", files=1)], [a]):
+            run = v.start_run(out_dir="o", preset="b", encoder="q", audio="all")
+            v.add_snapshot(run, games)
 
-        assert v.latest_source_root() == str(other.resolve())
-        assert v.source_roots() == [str(other.resolve()), str(src.resolve())]
-
-        history = v.snapshots(str(src.resolve()))
+        history = v.snapshots()
         assert [[g.game for g in s.games] for s in history] == [["A"], ["A", "B"]]
-        assert history[0].games[0].files == 3
+        assert history[0].games == (a,)  # every column, the folder included
+        assert a.saved_bytes == 3 * 600 + 600
         assert history[0].taken_at > history[1].taken_at
         assert history[1].games[1] == game("B", files=1)
 
-        assert len(v.snapshots(str(src.resolve()), limit=1)) == 1
-        assert v.snapshots("nowhere") == []
+
+def test_compress_runs_are_summed_up_without_the_quarantine_log(
+    vault_path: Path, tmp_path: Path
+) -> None:
+    with Vault.open(vault_path, clock=FakeClock()) as v:
+        run = v.start_run(out_dir="o", preset="balanced", encoder="qsv", audio="all")
+        folder = tmp_path / "Game"
+        v.record_outcome(run, outcome("compressed", output_bytes=400, elapsed=60.0))
+        v.record_outcome(run, outcome("failed", elapsed=5.0, game_folder=folder))
+        v.finish_run(run, interrupted=False)
+        killed = v.start_run(out_dir="o", preset="archive", encoder="cpu", audio="all")
+        swap = v.start_run(out_dir="o", preset="replace", encoder="-", audio="-")
+        v.record_outcome(swap, outcome("replaced", output_bytes=400))
+        newest, oldest = v.compress_runs()
+    assert (newest.run_id, newest.finished, newest.games) == (killed, False, ())
+    assert (oldest.compressed, oldest.failed, oldest.finished) == (1, 1, True)
+    assert (oldest.saved_bytes, oldest.elapsed) == (FP.size_bytes - 400, 65.0)
+    assert oldest.games == (("Game", ""), ("Game", str(folder.resolve())))
+
+
+# --- Upgrading a vault made by clipdump 0.4 ---
+
+
+def test_a_vault_of_version_1_is_upgraded_and_still_understood(
+    vault_path: Path, tmp_path: Path
+) -> None:
+    root = tmp_path / "lib"
+    vault_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(vault_path)
+    conn.executescript(MIGRATIONS[0] + "PRAGMA user_version = 1;")
+    conn.execute(
+        "INSERT INTO runs VALUES (1, '2026-12-01T09:00:00+00:00', '2026-12-01T09:05:00+00:00',"
+        " ?, 'o', 'balanced', 'qsv', 'all', 0)",
+        (str(root),),
+    )
+    conn.execute(
+        "INSERT INTO outcomes VALUES (1, 1, ?, 1000, 123, 'Game', 'Game/a.mp4', 'compressed',"
+        " 'balanced', 'qsv', 'k1', ?, 400, 0.97, '[0.97]', '', 60.0, '2026-12-01T09:05:00+00:00')",
+        (path_key(root / "Game" / "a.mp4"), str(tmp_path / "out" / "Game" / "a.mp4")),
+    )
+    conn.execute(
+        "INSERT INTO snapshots VALUES (1, 1, '2026-12-01T09:05:00+00:00', ?, 'Game',"
+        " 1, 1000, 1, 1000, 400, 0, 0, 0)",
+        (str(root),),
+    )
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(VaultError, match="needs upgrading"):
+        Vault.open_readonly(vault_path)  # reading never changes the file
+    with Vault.open(vault_path) as v:
+        assert v.schema_version == SCHEMA_VERSION
+        (done,) = v.compressed_outputs()
+        (snapshot,) = v.snapshots()
+        (run,) = v.compress_runs()
+    assert done.source == root / "Game" / "a.mp4" and done.output_bytes == 400
+    assert snapshot.source_root == str(root)
+    assert snapshot.games[0].saved_bytes == 600 and snapshot.games[0].folder == ""
+    assert run.games == (("Game", ""),) and run.elapsed == 60.0

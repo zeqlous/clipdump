@@ -1,0 +1,545 @@
+"""core/migrate.py: moving finished copies to new addresses, and surviving a crash in between.
+
+The old output folders here are built the way clipdump 0.4 left them: `library-root` marker,
+copies at the clip's path relative to that root, version 1 vault, retention period in the
+quarantine folder. The copies themselves come from a real compress run.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from pathlib import Path
+
+import pytest
+
+from clipdump.core import migrate
+from clipdump.core.batch import BatchError, BatchOptions, Status, run_batch
+from clipdump.core.encoder import EncodeOptions
+from clipdump.core.lock import LockError
+from clipdump.core.migrate import (
+    MigrationError,
+    apply,
+    is_interrupted,
+    old_layout,
+    plan_edit,
+    plan_update,
+    resume,
+    rollback,
+)
+from clipdump.core.overview import FileState, build_overview
+from clipdump.core.presets import Encoder, get_preset
+from clipdump.core.quarantine import (
+    QuarantineError,
+    confirm_and_replace,
+    load_retention,
+    plan_replace,
+    purge,
+    quarantine_root,
+    restore,
+)
+from clipdump.core.sources import (
+    Kind,
+    Layout,
+    Source,
+    journal_path,
+    load_layout,
+    marker_path,
+    resolve_scope,
+    save_layout,
+    sources_path,
+)
+from clipdump.core.vault import MIGRATIONS, Vault, default_vault_path
+from clipdump.core.verify import VerifyOptions
+
+OPTIONS = BatchOptions(
+    encode=EncodeOptions(get_preset("archive"), Encoder.CPU),
+    verify=VerifyOptions(ssim_threshold=0.90, segment_seconds=1.0),
+)
+
+
+@pytest.fixture(scope="module")
+def compressed(
+    tmp_path_factory: pytest.TempPathFactory, make_clip: Callable[..., Path]
+) -> tuple[Path, Path]:
+    """(a tiny clip, its compressed copy), made once by a real run."""
+    root = tmp_path_factory.mktemp("compressed")
+    clip = make_clip(root / "G" / "clip.mp4", duration=1.0, size="160x90")
+    (result,) = run_batch(root / "G", root / "out", OPTIONS).results
+    assert result.status is Status.COMPRESSED and result.output is not None
+    return clip, result.output
+
+
+class Old:
+    """An output folder made by clipdump 0.4, whose library root was `root`."""
+
+    def __init__(self, tmp_path: Path, pair: tuple[Path, Path], root: str, *clips: str) -> None:
+        self.root = (tmp_path / root).resolve()
+        self.out = (tmp_path / "out").resolve()
+        for number, name in enumerate(clips):
+            stamp = 1_700_000_000_000_000_000 + number * 1_000_000_000
+            clip, copy = self.root / name, (self.out / name).with_suffix(".mp4")
+            for source, target in ((pair[0], clip), (pair[1], copy)):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+                os.utime(target, ns=(stamp, stamp))
+        marker = marker_path(self.out)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"version": 1, "library_root": str(self.root)}), "utf-8")
+        conn = sqlite3.connect(default_vault_path(self.out))
+        conn.executescript(MIGRATIONS[0] + "PRAGMA user_version = 1;")
+        conn.close()
+
+    def copies(self) -> dict[str, int]:
+        """Every copy with its modified time, which says which clip it was made from."""
+        return {
+            p.relative_to(self.out).as_posix(): p.stat().st_mtime_ns
+            for p in self.out.rglob("*.mp4")
+            if ".clipdump" not in p.parts
+        }
+
+    def sources(self) -> dict[str, tuple[bytes, int]]:
+        return {
+            p.relative_to(self.root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns)
+            for p in self.root.rglob("*")
+            if p.is_file()
+        }
+
+
+@pytest.fixture
+def game(tmp_path: Path, compressed: tuple[Path, Path]) -> Old:
+    """The author's case: the library root was one game. It even holds a folder of its own
+    name, so one copy's new path is another copy's old path."""
+    return Old(tmp_path, compressed, "Captures/Apex", *MOVED)
+
+
+MOVED = {
+    "a.mp4": "Apex/a.mp4",
+    "b.mp4": "Apex/b.mp4",
+    "2025/c.mp4": "Apex/2025/c.mp4",
+    "Apex/a.mp4": "Apex/Apex/a.mp4",
+}
+
+
+def moved(before: dict[str, int]) -> dict[str, int]:
+    return {MOVED[name]: mtime for name, mtime in before.items()}
+
+
+# --- Planning ---------------------------------------------------------------------------------
+
+
+def test_planning_changes_nothing_and_explains_itself(game: Old) -> None:
+    before = game.copies()
+    old = old_layout(game.out)
+    assert old is not None and (old.root, old.connected) == (game.root, True)
+    plan = plan_update(game.out, Kind.GAME)
+    assert {m.old.as_posix(): m.new.as_posix() for m in plan.moves} == MOVED
+    assert plan.left == ()
+    assert game.copies() == before and not sources_path(game.out).exists()
+    assert not journal_path(game.out).exists()
+
+
+def test_a_collection_only_moves_its_loose_clips(
+    tmp_path: Path, compressed: tuple[Path, Path]
+) -> None:
+    old = Old(tmp_path, compressed, "Captures", "Apex/a.mp4", "Halo/b.mp4", "loose.mp4")
+    plan = plan_update(old.out, Kind.COLLECTION)
+    assert [(m.old.as_posix(), m.new.as_posix()) for m in plan.moves] == [
+        ("loose.mp4", "Captures/loose.mp4")
+    ]
+    assert {g.output for g in plan.layout.games} == {"Apex", "Halo", "Captures"}
+
+
+def test_only_files_made_by_clipdump_move(game: Old, clip_hevc_low: Path) -> None:
+    """A copy whose original was deleted has the tag; the user's own video has neither."""
+    (game.root / "b.mp4").unlink()
+    shutil.copyfile(clip_hevc_low, game.out / "holiday.mp4")
+    (game.out / "notes.mp4").write_bytes(b"not a video")
+    plan = plan_update(game.out, Kind.GAME)
+    assert "b.mp4" in {m.old.as_posix() for m in plan.moves}
+    assert {x.path.as_posix(): x.reason for x in plan.left} == {
+        "holiday.mp4": "clipdump did not make it",
+        "notes.mp4": "clipdump did not make it",
+    }
+    apply(plan)
+    assert (game.out / "holiday.mp4").is_file() and (game.out / "notes.mp4").is_file()
+
+
+def test_an_occupied_target_is_never_overwritten(game: Old) -> None:
+    blocker = game.out / "Apex" / "Apex" / "a.mp4"
+    blocker.parent.mkdir(parents=True)
+    blocker.write_bytes(b"something else")
+    before = game.copies()
+    plan = plan_update(game.out, Kind.GAME)
+    # Apex/a.mp4 cannot move, so the file that wanted its place stays too.
+    assert {x.path.as_posix() for x in plan.left} >= {"Apex/a.mp4", "a.mp4"}
+    apply(plan)
+    after = game.copies()
+    assert blocker.read_bytes() == b"something else"
+    assert after["a.mp4"] == before["a.mp4"] and after["Apex/a.mp4"] == before["Apex/a.mp4"]
+    assert after["Apex/b.mp4"] == before["b.mp4"]
+
+
+def test_a_target_that_appears_after_the_plan_is_not_overwritten(game: Old) -> None:
+    plan = plan_update(game.out, Kind.GAME)
+    late = game.out / "Apex" / "b.mp4"
+    late.write_bytes(b"late")
+    report = apply(plan)
+    assert late.read_bytes() == b"late" and (game.out / "b.mp4").is_file()
+    assert [p.path.as_posix() for p in report.problems] == ["b.mp4"] and report.moved == 3
+
+
+# --- The update -------------------------------------------------------------------------------
+
+
+def test_the_update_of_a_real_old_output_folder(game: Old) -> None:
+    before, sources = game.copies(), game.sources()
+    report = apply(plan_update(game.out, Kind.GAME))
+    assert report.moved == 4 and report.problems == ()
+    assert game.copies() == moved(before)  # same files, modified times kept
+    assert game.sources() == sources
+    assert not (game.out / "2025").exists()  # emptied folders are tidied
+    assert not journal_path(game.out).exists()
+
+    layout = load_layout(game.out)
+    assert not layout.needs_update
+    assert layout.sources == (Source(game.root, Kind.GAME),)
+    result = run_batch(None, game.out, OPTIONS)  # nothing is compressed again
+    assert result.count(Status.RESUMED) == len(result.results) == 4
+    # ... and not through the collection above it either.
+    above = run_batch(game.root.parent, game.out, OPTIONS, kind=Kind.COLLECTION)
+    assert above.count(Status.RESUMED) == len(above.results) == 4
+    ro = Vault.open_readonly(default_vault_path(game.out))  # upgraded along the way
+    assert ro is not None
+    ro.close()
+
+
+def test_compress_replace_and_purge_are_off_until_the_update_is_done(game: Old) -> None:
+    before, sources = game.copies(), game.sources()
+    for target in (None, game.root, game.root.parent):
+        with pytest.raises(BatchError, match="has to be updated first"):
+            run_batch(target, game.out, OPTIONS)
+    with pytest.raises(QuarantineError, match="has to be updated first"):
+        plan_replace(game.out, [])
+    assert purge(game.out).results == ()
+    assert game.copies() == before and game.sources() == sources
+
+    # Looking around still works, with the old paths.
+    overview = build_overview(game.out, get_preset("balanced"))
+    assert {f.state for f in overview.files} == {FileState.COMPRESSED}
+
+
+def test_the_retention_period_is_carried_over(game: Old) -> None:
+    folder = quarantine_root(game.root)
+    folder.mkdir()
+    (folder / "settings.json").write_text('{"version": 1, "retention_days": 30}', "utf-8")
+    assert load_retention(game.out) == 30
+    apply(plan_update(game.out, Kind.GAME))
+    assert load_layout(game.out).retention_days == 30 == load_retention(game.out)
+
+
+def test_originals_replaced_before_the_update_can_be_restored_after_it(game: Old) -> None:
+    """The manifest here is what 0.4 wrote: the copy's old address in `output`."""
+    old_output = game.out / "b.mp4"
+    original = (game.root / "b.mp4").read_bytes()
+    folder = quarantine_root(game.root)
+    folder.mkdir()
+    (game.root / "b.mp4").rename(folder / "b.mp4")
+    size = old_output.stat().st_size
+    old_output.rename(game.root / "b.mp4")
+    entry = {
+        "id": "1", "original": str(game.root / "b.mp4"), "quarantined": str(folder / "b.mp4"),
+        "replacement": str(game.root / "b.mp4"), "output": str(old_output),
+        "original_bytes": len(original), "replacement_bytes": size,
+        "original_mtime_ns": 1, "replaced_at": "2026-12-01T00:00:00+00:00",
+        "state": "replaced", "restored_at": None, "purged_at": None,
+    }  # fmt: skip
+    (folder / "manifest.json").write_text(json.dumps({"version": 1, "entries": [entry]}), "utf-8")
+
+    apply(plan_update(game.out, Kind.GAME))
+    (restored,) = restore(game.out, None)
+    assert restored.ok, restored.detail
+    assert (game.root / "b.mp4").read_bytes() == original
+    assert (game.out / "Apex" / "b.mp4").stat().st_size == size  # not at its old path
+    assert not old_output.exists()
+
+
+def test_an_unplugged_library_root_is_guessed_from_the_copies(game: Old) -> None:
+    game.root.rename(game.root.with_name("elsewhere"))
+    old = old_layout(game.out)
+    assert old is not None and not old.connected
+    assert (old.found.kind, old.found.sure) == (Kind.GAME, False)
+    before = game.copies()
+    assert apply(plan_update(game.out, Kind.GAME)).moved == 4  # recognised by their tag
+    assert game.copies() == moved(before)
+
+
+def test_an_output_folder_without_a_marker_can_name_its_old_root(game: Old) -> None:
+    """v0.1 recorded none."""
+    marker_path(game.out).unlink()
+    assert old_layout(game.out) is None
+    with pytest.raises(MigrationError, match="does not need an update"):
+        plan_update(game.out, Kind.GAME)
+    before = game.copies()
+    apply(plan_update(game.out, Kind.GAME, root=game.root))
+    assert game.copies() == moved(before)
+
+
+def test_the_update_takes_the_output_lock(
+    game: Old, held_elsewhere: Callable[..., AbstractContextManager[None]]
+) -> None:
+    plan = plan_update(game.out, Kind.GAME)
+    before = game.copies()
+    with held_elsewhere(game.out, "compress"), pytest.raises(LockError):
+        apply(plan)
+    assert game.copies() == before and not journal_path(game.out).exists()
+
+
+# --- Crashes ----------------------------------------------------------------------------------
+
+
+class Crash(BaseException):
+    """The power goes out: nothing after this point runs, not even error handling."""
+
+
+def crash_after(monkeypatch: pytest.MonkeyPatch, moves: int) -> None:
+    """The next `apply` dies right before move number `moves` + 1. If there is none, right
+    before the new layout is recorded."""
+    real = migrate.move_new
+    count = 0
+
+    def dying(source: Path, target: Path) -> None:
+        nonlocal count
+        if count == moves:
+            raise Crash
+        count += 1
+        real(source, target)
+
+    def no_layout(*_: object) -> None:
+        raise Crash
+
+    monkeypatch.setattr(migrate, "move_new", dying)
+    monkeypatch.setattr(migrate, "_finish", no_layout)
+
+
+@pytest.mark.parametrize("undo", [False, True], ids=["resume", "rollback"])
+@pytest.mark.parametrize("done", range(5))
+def test_a_crash_at_any_point_can_be_finished_or_undone(
+    game: Old, monkeypatch: pytest.MonkeyPatch, done: int, undo: bool
+) -> None:
+    before, sources = game.copies(), game.sources()
+    plan = plan_update(game.out, Kind.GAME)
+    with monkeypatch.context() as patched:
+        crash_after(patched, done)
+        with pytest.raises(Crash):
+            apply(plan)
+
+    # Nothing is lost, and nothing else may run on the half-moved folder.
+    assert sorted(game.copies().values()) == sorted(before.values())
+    assert is_interrupted(game.out) and load_layout(game.out).needs_update
+    with pytest.raises(BatchError, match="interrupted"):
+        run_batch(None, game.out, OPTIONS)
+    with pytest.raises(QuarantineError, match="interrupted"):
+        plan_replace(game.out, [])
+    with pytest.raises(QuarantineError, match="interrupted"):
+        restore(game.out, None)
+    with pytest.raises(MigrationError, match="interrupted"):
+        apply(plan)
+
+    report = rollback(game.out) if undo else resume(game.out)
+    assert report.problems == () and report.moved == 4
+    assert not is_interrupted(game.out)
+    assert game.sources() == sources
+    if undo:
+        assert game.copies() == before
+        assert load_layout(game.out).legacy_root == game.root  # the update is still to do
+        assert apply(plan_update(game.out, Kind.GAME)).moved == 4
+    assert game.copies() == moved(before)
+    assert run_batch(None, game.out, OPTIONS).count(Status.RESUMED) == 4
+
+
+@pytest.mark.parametrize("undo", [False, True], ids=["resume", "rollback"])
+def test_a_crash_after_the_new_layout_was_recorded(
+    game: Old, monkeypatch: pytest.MonkeyPatch, undo: bool
+) -> None:
+    """The last moment: sources.json is there, the journal too."""
+    before = game.copies()
+    plan = plan_update(game.out, Kind.GAME)
+    real = migrate.save_layout
+
+    def then_die(layout: Layout) -> None:
+        real(layout)
+        raise Crash
+
+    with monkeypatch.context() as patched:
+        patched.setattr(migrate, "save_layout", then_die)
+        with pytest.raises(Crash):
+            apply(plan)
+    assert sources_path(game.out).exists() and load_layout(game.out).needs_update
+
+    if undo:
+        rollback(game.out)
+        assert game.copies() == before and not sources_path(game.out).exists()
+        assert load_layout(game.out).legacy_root == game.root
+    else:
+        resume(game.out)
+        assert game.copies() == moved(before) and not load_layout(game.out).needs_update
+
+
+def test_the_journal_is_on_disk_before_the_first_move(
+    game: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[bool] = []
+    real = migrate.move_new
+
+    def watching(source: Path, target: Path) -> None:
+        seen.append(journal_path(game.out).is_file())
+        real(source, target)
+
+    monkeypatch.setattr(migrate, "move_new", watching)
+    apply(plan_update(game.out, Kind.GAME))
+    assert seen == [True] * 4
+
+
+def test_without_a_journal_nothing_moves(game: Old, monkeypatch: pytest.MonkeyPatch) -> None:
+    def full(*_: object) -> None:
+        raise OSError("disk full")
+
+    before = game.copies()
+    plan = plan_update(game.out, Kind.GAME)
+    monkeypatch.setattr(migrate, "write_json_atomically", full)
+    with pytest.raises(MigrationError, match="Nothing was moved"):
+        apply(plan)
+    assert game.copies() == before
+
+
+def test_resume_does_not_mistake_one_file_for_another(
+    game: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Apex/a.mp4 moved away and a.mp4 took its place; then the first one was deleted. The file
+    now at Apex/a.mp4 is another clip's copy and must stay where it is."""
+    before = game.copies()
+    plan = plan_update(game.out, Kind.GAME)
+    with monkeypatch.context() as patched:
+        crash_after(patched, 4)
+        with pytest.raises(Crash):
+            apply(plan)
+    (game.out / "Apex" / "Apex" / "a.mp4").unlink()
+    report = resume(game.out)
+    assert [p.path.as_posix() for p in report.problems] == ["Apex/a.mp4"]
+    assert game.copies()["Apex/a.mp4"] == before["a.mp4"]
+
+
+@pytest.mark.parametrize("bad", ["", "{}", "[]", "up", "absolute"])
+def test_a_damaged_journal_moves_nothing(
+    game: Old, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad: str
+) -> None:
+    plan = plan_update(game.out, Kind.GAME)
+    with monkeypatch.context() as patched:
+        crash_after(patched, 1)
+        with pytest.raises(Crash):
+            apply(plan)
+    journal = journal_path(game.out)
+    if bad in ("up", "absolute"):
+        data = json.loads(journal.read_text(encoding="utf-8"))
+        data["moves"][0]["new"] = "../a.mp4" if bad == "up" else str(tmp_path / "a.mp4")
+        bad = json.dumps(data)
+    journal.write_text(bad, encoding="utf-8")
+    before = game.copies()
+    for action in (resume, rollback):
+        with pytest.raises(MigrationError, match="damaged"):
+            action(game.out)
+    assert game.copies() == before and journal.exists()
+
+
+def test_nothing_to_finish(tmp_path: Path) -> None:
+    with pytest.raises(MigrationError, match="no interrupted update"):
+        resume(tmp_path)
+
+
+# --- Edits of the source folders --------------------------------------------------------------
+
+
+@pytest.fixture
+def new(game: Old) -> Old:
+    """The same folder after the update."""
+    apply(plan_update(game.out, Kind.GAME))
+    return game
+
+
+def test_an_edit_that_changes_no_address_moves_nothing(new: Old) -> None:
+    before = new.copies()
+    scope = resolve_scope(new.out, new.root.parent, kind=Kind.COLLECTION)
+    plan = plan_edit(scope.layout)
+    assert plan.moves == ()
+    apply(plan)
+    assert new.copies() == before and len(load_layout(new.out).sources) == 2
+
+
+def test_splitting_a_game_off_and_joining_it_again(new: Old) -> None:
+    before = new.copies()
+    split = load_layout(new.out).with_source(new.root / "2025", Kind.GAME)
+    assert apply(plan_edit(split)).moved == 1
+    assert "2025/c.mp4" in new.copies() and "Apex/2025/c.mp4" not in new.copies()
+    assert run_batch(None, new.out, OPTIONS).count(Status.RESUMED) == 4
+    joined = load_layout(new.out).without_source(new.root / "2025")
+    assert apply(plan_edit(joined)).moved == 1
+    assert new.copies() == before
+
+
+def test_changing_the_kind_and_the_name(new: Old) -> None:
+    """As a collection, the folder Apex inside Apex is a game too: same name, so it is flagged
+    and its copy stays until it has a name."""
+    changed = load_layout(new.out).with_source(new.root, Kind.COLLECTION)
+    plan = plan_edit(changed)
+    assert {m.new.as_posix() for m in plan.moves} == {"2025/c.mp4"}
+    assert [x.path.as_posix() for x in plan.left] == ["Apex/Apex/a.mp4"]
+    assert "already called" in plan.left[0].reason
+    named = plan_edit(changed.with_name(new.root / "Apex", "Inner"))
+    assert apply(named).moved == 2
+    assert "Inner/a.mp4" in new.copies()
+    assert run_batch(None, new.out, OPTIONS).count(Status.RESUMED) == 4
+
+
+def test_a_plan_made_for_other_folders_is_refused(new: Old) -> None:
+    layout = load_layout(new.out)
+    plan = plan_edit(layout.with_source(new.root / "2025", Kind.GAME))
+    save_layout(layout.with_name(new.root, "Renamed meanwhile"))
+    before = new.copies()
+    with pytest.raises(MigrationError, match="changed since"):
+        apply(plan)
+    assert new.copies() == before
+
+
+@pytest.mark.parametrize("undo", [False, True], ids=["resume", "rollback"])
+def test_a_crash_during_an_edit(new: Old, monkeypatch: pytest.MonkeyPatch, undo: bool) -> None:
+    before, recorded = new.copies(), load_layout(new.out)
+    plan = plan_edit(recorded.with_name(new.root, "Apex Legends"))
+    with monkeypatch.context() as patched:
+        crash_after(patched, 2)
+        with pytest.raises(Crash):
+            apply(plan)
+    if undo:
+        rollback(new.out)
+        assert new.copies() == before and load_layout(new.out) == recorded
+    else:
+        resume(new.out)
+        assert {p.split("/")[0] for p in new.copies()} == {"Apex Legends"}
+    assert run_batch(None, new.out, OPTIONS).count(Status.RESUMED) == 4
+
+
+def test_replace_works_after_a_move(new: Old) -> None:
+    """The vault recorded where the copy was; the rule says where it is."""
+    with Vault.open(default_vault_path(new.out)) as vault:
+        shutil.copyfile(new.root / "a.mp4", new.root / "fresh.mp4")
+        run_batch(None, new.out, OPTIONS, vault=vault)
+        records = vault.compressed_outputs()
+    apply(plan_edit(load_layout(new.out).with_name(new.root, "Apex Legends")))
+    plan = plan_replace(new.out, records)
+    assert [c.output for c in plan.candidates] == [new.out / "Apex Legends" / "fresh.mp4"]
+    (done,) = confirm_and_replace(plan, confirm=lambda r: r.word)
+    assert done.ok

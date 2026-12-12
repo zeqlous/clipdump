@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from clipdump.core.cancel import CancelToken
 from clipdump.core.overview import FileState, FileStatus, LibraryOverview, build_overview
 from clipdump.core.presets import get_preset
+from clipdump.core.sources import resolve_scope
 from clipdump.core.units import format_bitrate, format_size
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.gui import dialogs
@@ -68,9 +69,9 @@ def scan_library(
         warning = f"could not open the vault ({exc}); past results are not shown"
     try:
         overview = build_overview(
-            library,
             out_dir,
             get_preset(preset_name),
+            layout=resolve_scope(out_dir, library).layout,
             vault=vault,
             on_file=lambda i, total, video: report((i, total, video.relative.as_posix())),
             cancel=token,
@@ -272,7 +273,7 @@ class LibraryPage(Page):
         text = (
             f"{files} clip(s) in {len(overview.games)} game(s), {format_size(size)}. "
             f"Compressed: {done}. Estimated saving from the rest: {format_size(saving)}. "
-            f"Library root: {overview.library_root}"
+            f"Source folders: {', '.join(str(s.path) for s in overview.layout.sources)}"
         )
         if overview.vault_warning:
             text += f"\nVault: {overview.vault_warning}"
@@ -291,14 +292,14 @@ class LibraryPage(Page):
         if overview is None:
             return
         self._selected_game = game
-        statuses = overview.files_of(game)
+        folders = [g.folder for g in overview.games if g.game == game]
+        statuses = [s for folder in folders for s in overview.files_of(folder)]
         self.files_title.setText(f"Files in {game} ({len(statuses)})")
         fill_table(self.files, [self._file_row(s) for s in statuses], data=statuses)
 
     def _file_row(self, status: FileStatus) -> list[Cell]:
         video = status.video
-        parts = video.relative.parts
-        name = "/".join(parts[1:]) if len(parts) > 1 else video.relative.name
+        name = video.inside.as_posix()
         color = None
         if status.state in (FileState.FAILED, FileState.CONFLICT, FileState.UNREADABLE):
             color = error_color(self)

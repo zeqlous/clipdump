@@ -136,12 +136,12 @@ def test_cancelling_the_dialog_returns_nothing(qtbot: QtBot) -> None:
 def test_core_refuses_without_a_confirmation_callback(library: tuple[Path, Path]) -> None:
     root, out = library
     with Vault.open(default_vault_path(out)) as vault:
-        plan = q.plan_replace(root, vault.compressed_outputs())
+        plan = q.plan_replace(out, vault.compressed_outputs())
     before = sorted(p.name for p in (root / "Game").iterdir())
     with pytest.raises(q.ReplaceRefused):
         q.confirm_and_replace(plan, confirm=None)
     assert sorted(p.name for p in (root / "Game").iterdir()) == before
-    assert not q.quarantine_root(root).exists() or q.load_manifest(root) == []
+    assert not q.quarantine_root(root / "Game").exists() or q.load_manifest(root / "Game") == []
 
 
 # --- The page ---
@@ -161,7 +161,7 @@ def test_cancelling_the_replace_changes_nothing(
     assert len(answers.requests) == 1
     assert answers.requests[0].files == 2 and answers.requests[0].word == "replace"
     assert (root / "Game" / "a.mp4").read_bytes() == original
-    assert q.load_manifest(root) == []
+    assert q.load_manifest(root / "Game") == []
     assert shown.titles() == ["Nothing was changed"]
 
 
@@ -174,7 +174,7 @@ def test_a_wrong_word_changes_nothing(
     answers.word = "yes"
     page.replace()
     idle(qtbot, page)
-    assert q.load_manifest(root) == []
+    assert q.load_manifest(root / "Game") == []
 
 
 def test_replace_restore_cycle(
@@ -187,7 +187,7 @@ def test_replace_restore_cycle(
     assert "2 of 2 replaced" in page.status.text()
     assert page.held.rowCount() == 2
     assert (root / "Game" / "a.mp4").read_bytes() != original
-    assert (q.quarantine_root(root) / "Game" / "a.mp4").read_bytes() == original
+    assert (q.quarantine_root(root / "Game") / "a.mp4").read_bytes() == original
 
     page.held.selectRow(0)
     page.restore_selected()
@@ -201,7 +201,7 @@ def test_replace_restore_cycle(
 
 def age_manifest(root: Path, days: int) -> None:
     """Pretend every replacement happened `days` ago."""
-    path = q.quarantine_root(root) / "manifest.json"
+    path = q.quarantine_root(root / "Game") / "manifest.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     when = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="seconds")
     for entry in data["entries"]:
@@ -212,7 +212,7 @@ def age_manifest(root: Path, days: int) -> None:
 def test_setting_a_retention_asks_before_the_purge_it_causes(
     qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path]
 ) -> None:
-    root, _out = library
+    root, out = library
     replace_both(qtbot, page, answers)
     age_manifest(root, 10)
     page.refresh()
@@ -224,9 +224,9 @@ def test_setting_a_retention_asks_before_the_purge_it_causes(
     page.apply_retention()
     idle(qtbot, page)
     assert answers.requests[-1].action == "purge" and answers.requests[-1].files == 2
-    assert q.load_retention(root) is None  # the previous setting (off) stays
+    assert q.load_retention(out) is None  # the previous setting (off) stays
     assert not page.retention_on.isChecked()  # and the controls show it again
-    assert len(list((q.quarantine_root(root) / "Game").iterdir())) == 2
+    assert len(list(q.quarantine_root(root / "Game").glob("*.mp4"))) == 2
     assert "Retention not changed" in page.status.text()
     assert "nothing was purged" in page.status.text()
 
@@ -235,15 +235,15 @@ def test_setting_a_retention_asks_before_the_purge_it_causes(
     page.retention_days.setValue(5)
     page.apply_retention()
     idle(qtbot, page)
-    assert not (q.quarantine_root(root) / "Game" / "a.mp4").exists()
+    assert not (q.quarantine_root(root / "Game") / "a.mp4").exists()
     assert page.held.rowCount() == 0
-    assert q.load_retention(root) == 5
+    assert q.load_retention(out) == 5
 
 
 def test_retention_that_frees_nothing_does_not_ask(
     qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path]
 ) -> None:
-    root, _out = library
+    _root, out = library
     replace_both(qtbot, page, answers)
     asked = len(answers.requests)
     page.retention_on.setChecked(True)
@@ -251,7 +251,7 @@ def test_retention_that_frees_nothing_does_not_ask(
     page.apply_retention()
     idle(qtbot, page)
     assert len(answers.requests) == asked
-    assert q.load_retention(root) == 30
+    assert q.load_retention(out) == 30
     assert page.held.rowCount() == 2
 
 
@@ -267,11 +267,11 @@ def test_nothing_moves_while_another_run_uses_the_folder(
     root, out = library
     replace_both(qtbot, page, answers)
     age_manifest(root, 10)
-    q.save_retention(root, 5)
+    q.save_retention(out, 5)
     page.refresh()
     idle(qtbot, page)
     asked = len(answers.requests)
-    quarantined = sorted((q.quarantine_root(root) / "Game").iterdir())
+    quarantined = sorted(q.quarantine_root(root / "Game").iterdir())
     shown.yes_no_answer = True
     with held_elsewhere(out, "compress"):
         page.restore_all()
@@ -283,8 +283,8 @@ def test_nothing_moves_while_another_run_uses_the_folder(
         idle(qtbot, page)
     assert [type(e) for e in shown.errors] == [LockError] * 3
     assert len(answers.requests) == asked
-    assert q.load_retention(root) == 5
-    assert sorted((q.quarantine_root(root) / "Game").iterdir()) == quarantined
+    assert q.load_retention(out) == 5
+    assert sorted(q.quarantine_root(root / "Game").iterdir()) == quarantined
 
 
 def test_replace_is_refused_while_another_run_uses_the_folder(
@@ -304,24 +304,24 @@ def test_replace_is_refused_while_another_run_uses_the_folder(
         idle(qtbot, page)
     assert [type(e) for e in shown.errors] == [LockError]
     assert answers.requests == []  # refused before asking
-    assert q.load_manifest(root) == []
+    assert q.load_manifest(root / "Game") == []
     assert (out / "Game" / "a.mp4").is_file()
 
 
 def test_restoring_an_expired_original_does_not_purge_it(
     qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path]
 ) -> None:
-    root, _out = library
+    root, out = library
     original = (root / "Game" / "a.mp4").read_bytes()
     replace_both(qtbot, page, answers)
     age_manifest(root, 10)
-    q.save_retention(root, 1)
+    q.save_retention(out, 1)
     page.refresh()
     idle(qtbot, page)
     page.restore_all()
     idle(qtbot, page)
     assert (root / "Game" / "a.mp4").read_bytes() == original
-    assert {e.state for e in q.load_manifest(root)} == {q.State.RESTORED}
+    assert {e.state for e in q.load_manifest(root / "Game")} == {q.State.RESTORED}
 
 
 def test_without_a_compressed_library_the_page_explains(
@@ -332,5 +332,5 @@ def test_without_a_compressed_library_the_page_explains(
     qtbot.addWidget(widget)
     widget.refresh()
     idle(qtbot, widget)
-    assert "no library is recorded" in widget.where.text().lower()
+    assert "no source folders are recorded" in widget.where.text().lower()
     assert not widget.restore_all_button.isEnabled()

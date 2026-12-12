@@ -1,5 +1,5 @@
-"""Where a library stands: every file's status, and totals per game. Backs the GUI's Library
-page. UI-free and read-only: it writes nothing, not even the library-root marker.
+"""Where your clips stand: every file's status, and totals per game, over all source folders.
+Backs the GUI's Overview page. UI-free and read-only: it writes nothing.
 
 Each file's status comes from, in order of authority:
 1. The quarantine manifest: the file is a clipdump replacement (its original is held).
@@ -17,17 +17,19 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 
 from clipdump.core.analyze import FileAnalysis, analyze_file
-from clipdump.core.batch import FileResult, Status, check_paths, existing_output
+from clipdump.core.batch import BatchError, FileResult, Status, existing_output
 from clipdump.core.cancel import CancelToken, check
+from clipdump.core.paths import path_key
 from clipdump.core.presets import Preset
-from clipdump.core.quarantine import replaced_paths
-from clipdump.core.scan import VideoFile, output_path, scan
-from clipdump.core.vault import LastOutcome, Vault, VaultError, fingerprint, path_key
+from clipdump.core.quarantine import Entry, State, replacements
+from clipdump.core.scan import VideoFile, output_path, scan_layout
+from clipdump.core.sources import Layout, SourcesError, load_layout
+from clipdump.core.vault import LastOutcome, Vault, VaultError, fingerprint
 
 
 class FileState(StrEnum):
@@ -48,6 +50,17 @@ class FileStatus:
     detail: str = ""
     output: Path | None = None  # the verified output, when COMPRESSED
     output_bytes: int | None = None
+    original_bytes: int | None = None  # when REPLACED: the size the original had
+    original_deleted: bool = False  # when REPLACED: it is no longer in quarantine either
+
+    @property
+    def saved_bytes(self) -> int:
+        """The original minus its compressed copy, whether or not it is replaced yet."""
+        if self.state is FileState.COMPRESSED and self.output_bytes is not None:
+            return self.video.size_bytes - self.output_bytes
+        if self.state is FileState.REPLACED and self.original_bytes is not None:
+            return self.original_bytes - self.video.size_bytes
+        return 0
 
     @property
     def video(self) -> VideoFile:
@@ -75,6 +88,7 @@ class FileStatus:
 @dataclass(frozen=True, slots=True)
 class GameOverview:
     game: str
+    folder: Path
     files: int
     size_bytes: int  # what the game's files take on disk now
     estimated_saving: int  # from files not compressed yet
@@ -84,6 +98,9 @@ class GameOverview:
     larger: int
     failed: int  # failed, conflict or unreadable
     skipped: int
+    saved_bytes: int = 0  # originals minus their copies, replaced or not
+    replaced: int = 0  # of `compressed`: the original was replaced
+    name_problem: str = ""  # the game needs an output name before it can be compressed
 
     @property
     def compressed_share(self) -> float:
@@ -93,14 +110,14 @@ class GameOverview:
 
 @dataclass(frozen=True, slots=True)
 class LibraryOverview:
-    library_root: Path
+    layout: Layout
     out_dir: Path
     files: tuple[FileStatus, ...]
     games: tuple[GameOverview, ...]
     vault_warning: str | None = None  # the vault could not be read; history is missing
 
-    def files_of(self, game: str) -> list[FileStatus]:
-        return [f for f in self.files if f.video.game == game]
+    def files_of(self, folder: Path) -> list[FileStatus]:
+        return [f for f in self.files if f.video.game_folder == folder]
 
 
 # --- Pure ---------------------------------------------------------------------------------------
@@ -109,14 +126,22 @@ class LibraryOverview:
 def decide(
     analysis: FileAnalysis,
     *,
-    replaced: bool,
+    replaced: Entry | None,
     existing: FileResult | None,
     last: LastOutcome | None,
 ) -> FileStatus:
     """A file's status from the facts about it. `existing` is the resume check's result (None:
     no output yet); `last` is the vault's newest outcome for this path, if any."""
-    if replaced:
-        return FileStatus(analysis, FileState.REPLACED, "original held in quarantine")
+    if replaced is not None:
+        gone = replaced.state == State.PURGED
+        detail = "original deleted from quarantine" if gone else "original held in quarantine"
+        return FileStatus(
+            analysis,
+            FileState.REPLACED,
+            detail,
+            original_bytes=replaced.original_bytes,
+            original_deleted=gone,
+        )
     if existing is not None:
         if existing.status is Status.RESUMED:
             return FileStatus(
@@ -146,17 +171,18 @@ def decide(
 
 def summarize(files: Iterable[FileStatus]) -> list[GameOverview]:
     """One row per game, in the order games first appear."""
-    grouped: dict[str, list[FileStatus]] = {}
+    grouped: dict[Path, list[FileStatus]] = {}
     for status in files:
-        grouped.setdefault(status.video.game, []).append(status)
+        grouped.setdefault(status.video.game_folder, []).append(status)
     done = (FileState.COMPRESSED, FileState.REPLACED)
     bad = (FileState.FAILED, FileState.CONFLICT, FileState.UNREADABLE)
     rows: list[GameOverview] = []
-    for game, items in grouped.items():
+    for folder, items in grouped.items():
         compressed = [f for f in items if f.state in done]
         rows.append(
             GameOverview(
-                game=game,
+                game=items[0].video.game,
+                folder=folder,
                 files=len(items),
                 size_bytes=sum(f.video.size_bytes for f in items),
                 estimated_saving=sum(f.estimated_saving for f in items),
@@ -166,6 +192,8 @@ def summarize(files: Iterable[FileStatus]) -> list[GameOverview]:
                 larger=sum(1 for f in items if f.state is FileState.LARGER),
                 failed=sum(1 for f in items if f.state in bad),
                 skipped=sum(1 for f in items if f.state is FileState.SKIPPED),
+                saved_bytes=sum(f.saved_bytes for f in items),
+                replaced=sum(1 for f in items if f.state is FileState.REPLACED),
             )
         )
     return rows
@@ -184,27 +212,31 @@ def _vault_history(vault: Vault | None) -> tuple[dict[str, LastOutcome], str | N
 
 
 def build_overview(
-    path: Path | str,
     out_dir: Path | str,
     preset: Preset,
     *,
-    library_root: Path | str | None = None,
+    layout: Layout | None = None,
     vault: Vault | None = None,
     on_file: Callable[[int, int, VideoFile], None] | None = None,
     cancel: CancelToken | None = None,
     ffprobe: str = "ffprobe",
 ) -> LibraryOverview:
-    """Probe every video under `path` and work out where it stands against `out_dir`.
+    """Probe every clip in the source folders of `out_dir` (or of `layout`, to look at folders
+    that are not recorded yet) and work out where each one stands.
 
-    Raises BatchError for a bad source/output/root combination, ScanError for a missing path,
-    QuarantineError for a damaged quarantine manifest, and Cancelled if `cancel` is
-    cancelled (checked before each file). Writes nothing.
+    An output folder that still needs the update is shown as it is, with its old paths.
+
+    Raises BatchError for a damaged list of folders, QuarantineError for a damaged quarantine
+    manifest, and Cancelled if `cancel` is cancelled (checked before each file). Writes nothing.
     """
-    library = check_paths(path, out_dir, library_root)
-    root = library.path
-    out = Path(out_dir).resolve()
-    files = scan(path, exclude=out, root=root)
-    replaced = replaced_paths(root)
+    if layout is None:
+        try:
+            layout = load_layout(out_dir)
+        except SourcesError as exc:
+            raise BatchError(str(exc)) from exc
+    out = layout.out_dir
+    files = scan_layout(layout)
+    replaced = replacements(layout.quarantine_homes())
     history, warning = _vault_history(vault)
 
     statuses: list[FileStatus] = []
@@ -215,15 +247,19 @@ def build_overview(
         analysis = analyze_file(video, preset, ffprobe=ffprobe)
         key = path_key(video.path)
         existing = None
-        if key not in replaced and output_path(video, out).exists():
+        if key not in replaced and (video.problem or output_path(video, out).exists()):
             existing = existing_output(video, out, ffprobe=ffprobe)
         statuses.append(
-            decide(analysis, replaced=key in replaced, existing=existing, last=history.get(key))
+            decide(analysis, replaced=replaced.get(key), existing=existing, last=history.get(key))
         )
+    games = tuple(
+        replace(game, name_problem=layout.name_of(game.folder).problem)
+        for game in summarize(statuses)
+    )
     return LibraryOverview(
-        library_root=root,
+        layout=layout,
         out_dir=out,
         files=tuple(statuses),
-        games=tuple(summarize(statuses)),
+        games=games,
         vault_warning=warning,
     )

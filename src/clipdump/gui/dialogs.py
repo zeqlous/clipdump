@@ -13,18 +13,20 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 from clipdump.core.batch import BatchError
 from clipdump.core.hwdetect import EncoderUnavailableError
 from clipdump.core.job import JobError, JobFailed
-from clipdump.core.library import LibraryError
 from clipdump.core.lock import LockError
+from clipdump.core.migrate import MigrationError
 from clipdump.core.probe import ProbeError
 from clipdump.core.quarantine import PurgeRefused, QuarantineError, ReplaceRefused
 from clipdump.core.scan import ScanError
+from clipdump.core.sources import SourcesError
 from clipdump.core.stats import StatsError
 from clipdump.core.vault import VaultError
 
 # Errors the core raises on purpose, with a message written for the user.
 _EXPECTED: tuple[type[BaseException], ...] = (
     BatchError,
-    LibraryError,
+    SourcesError,
+    MigrationError,
     ScanError,
     JobError,
     QuarantineError,
@@ -34,11 +36,6 @@ _EXPECTED: tuple[type[BaseException], ...] = (
     ProbeError,
     OSError,
     ValueError,
-)
-
-_ROOT_HINT = (
-    "\n\nIn the app: choose the library folder that this output folder was first used "
-    "with, or choose a different output folder."
 )
 
 
@@ -56,10 +53,6 @@ def describe(exc: BaseException) -> tuple[str, str, str | None]:
             "vault file is safe and does not change what counts as compressed."
         )
         return "The vault could not be opened", message, None
-    if isinstance(
-        exc, BatchError | LibraryError
-    ) and "outside this output folder's library root" in str(exc):
-        return "Library and output folder don't match", _sentence(str(exc)) + _ROOT_HINT, None
     if isinstance(exc, _EXPECTED):
         return "Could not do that", _sentence(str(exc)), None
     details = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))

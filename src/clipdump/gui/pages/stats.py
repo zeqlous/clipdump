@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from clipdump.core.cancel import CancelToken
+from clipdump.core.sources import load_layout
 from clipdump.core.stats import StatsReport, build_report
 from clipdump.core.units import format_size
 from clipdump.core.vault import Vault, default_vault_path
@@ -63,11 +64,12 @@ def read_stats(out_dir: Path, game: str | None, _token: CancelToken, _r: Report)
     if vault is None:
         raise ValueError(f"no vault at {path} yet: compress into this output folder first")
     with vault:
-        everything = build_report(vault, history_limit=HISTORY_LIMIT)
+        layout = load_layout(out_dir)
+        everything = build_report(vault, layout, history_limit=HISTORY_LIMIT)
         names = tuple(g.game for g in everything.games) if everything else ()
         report = everything
         if game is not None and game in names:
-            report = build_report(vault, game=game, history_limit=HISTORY_LIMIT)
+            report = build_report(vault, layout, game=game, history_limit=HISTORY_LIMIT)
     return StatsView(path, report, names)
 
 
@@ -191,13 +193,7 @@ class StatsPage(Page):
             )
             return
         taken = report.taken_at.astimezone().strftime("%Y-%m-%d %H:%M")
-        text = f"Library: {report.source_root}    Latest snapshot: {taken}"
-        if report.other_roots:
-            text += (
-                f"\nThis vault also has snapshots for {len(report.other_roots)} other "
-                "folder(s); showing the most recent one."
-            )
-        self.where.setText(text)
+        self.where.setText(f"Latest snapshot: {taken}")
 
         fill_table(
             self.games,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from collections.abc import Callable
@@ -26,10 +27,13 @@ from clipdump.core.encoder import EncodeOptions, EncodeResult, partial_path
 from clipdump.core.hwdetect import detect_encoders
 from clipdump.core.presets import Encoder
 from clipdump.core.probe import probe
+from clipdump.core.scan import output_path, scan_layout
+from clipdump.core.sources import load_layout, marker_path, sources_path
 
 Held = Callable[..., AbstractContextManager[None]]  # the `held_elsewhere` fixture
 runner = CliRunner()
 FAST = ["--preset", "archive", "--encoder", "cpu", "--ssim-threshold", "0.9"]
+FAST += ["--as", "collection"]  # these trees are too small for a sure detection
 
 # Typer forces colored output when GITHUB_ACTIONS is set, which splits option names like
 # "--out" into separately styled pieces. Strip the codes before looking for text.
@@ -121,7 +125,7 @@ def test_compress_help_lists_the_options() -> None:
     text = plain(result)
     for option in (
         "--out", "--preset", "--encoder", "--keep-audio-tracks", "--dry-run",
-        "--vault", "--no-vault", "--retry-larger", "--library-root",
+        "--vault", "--no-vault", "--retry-larger", "--library-root", "--as",
     ):  # fmt: skip
         assert option in text
 
@@ -420,7 +424,7 @@ def test_stats_after_two_runs(library: Path, tmp_path: Path) -> None:
     text = plain(result)
     for expected in (
         "By game", "Game One", "Ünïcode Game", "Already Small", "Total",
-        "Over time", "Potential saving", "Library change",
+        "Over time", "Saved so far", "Waiting for you", "Size change",
     ):  # fmt: skip
         assert expected in text, expected
 
@@ -440,8 +444,9 @@ def test_stats_after_two_runs(library: Path, tmp_path: Path) -> None:
 
 def test_stats_with_no_snapshots_yet(tmp_path: Path, clip_hevc_low: Path) -> None:
     src = tree_with(tmp_path, clip_hevc_low)
+    shutil.copy2(clip_hevc_low, src / "Game" / "another.mp4")
     out = tmp_path / "out"
-    # A single-file run creates the vault but takes no snapshot.
+    # A run over part of a game creates the vault but takes no snapshot.
     run = invoke("compress", src / "Game" / "clip.mp4", "--out", out, *FAST)
     assert run.exit_code == 0, run.output
     result = invoke("stats", "--out", out)
@@ -449,7 +454,7 @@ def test_stats_with_no_snapshots_yet(tmp_path: Path, clip_hevc_low: Path) -> Non
     assert "No snapshots yet" in plain(result)
 
 
-# --- compress + library root --------------------------------------------------------------
+# --- compress + source folders -----------------------------------------------------------
 
 
 def two_games(tmp_path: Path, clip: Path) -> Path:
@@ -460,37 +465,196 @@ def two_games(tmp_path: Path, clip: Path) -> Path:
     return src
 
 
-def test_library_root_is_shown_enforced_and_overridable(
-    tmp_path: Path, clip_hevc_low: Path
-) -> None:
+def test_adding_the_folder_above_a_game_is_no_error(tmp_path: Path, clip_hevc_low: Path) -> None:
+    """In v0.4 the second command failed: "outside this output folder's library root"."""
     src = two_games(tmp_path, clip_hevc_low)
     out = tmp_path / "out"
-
-    first = invoke("compress", src / "Game One", "--out", out, *FAST)
+    first = invoke("compress", src / "Game One", "--out", out, *FAST[:-2])  # the kind is clear
     assert first.exit_code == 0, first.output
-    assert "Library root:" in plain(first) and "(new)" in plain(first)
+    assert "Game One (game folder) (added)" in plain(first)
 
-    outside = invoke("compress", src, "--out", out, *FAST)
-    assert outside.exit_code == 2
-    assert "library root" in plain(outside) and "Game One" in plain(outside)
+    above = invoke("compress", src, "--out", out, *FAST[:-2])
+    assert above.exit_code == 0, above.output
+    assert "src (collection of game folders) (added)" in plain(above)
+    assert plain(above).count("(added)") == 1
 
-    moved = invoke("compress", src, "--out", out, "--library-root", src, *FAST)
-    assert moved.exit_code == 0, moved.output
-    assert "(was " in plain(moved)
-
-    again = invoke("compress", src / "Game Two", "--out", out, *FAST)
+    again = invoke("compress", "--out", out, *FAST[:-2])  # no path: everything on the list
     assert again.exit_code == 0, again.output
-    assert "(new)" not in plain(again) and "(was " not in plain(again)
+    assert "(added)" not in plain(again) and "2  skipped" in plain(again)
 
 
-def test_library_root_that_excludes_the_source_creates_nothing(
-    tmp_path: Path, clip_hevc_low: Path
-) -> None:
+def test_old_library_root_option_adds_a_collection(tmp_path: Path, clip_hevc_low: Path) -> None:
     src = two_games(tmp_path, clip_hevc_low)
     out = tmp_path / "out"
-    result = invoke("compress", src, "--out", out, "--library-root", src / "Game One", *FAST)
-    assert result.exit_code == 2
+    args = ["compress", src / "Game One", "--out", out, "--library-root", src, *FAST[:-2]]
+    result = invoke(*args)
+    assert result.exit_code == 0, result.output
+    assert "--library-root now means" in plain(result)
+    assert "src (collection of game folders) (added)" in plain(result)
+    assert "1  skipped" in plain(result)  # only the folder that was asked for
+
+
+def test_an_unclear_kind_is_asked_or_refused_but_never_guessed(
+    tmp_path: Path, clip_hevc_low: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump import cli
+
+    src = tree_with(tmp_path, clip_hevc_low)  # one folder: a game's part, or a small collection
+    out = tmp_path / "out"
+    refused = invoke("compress", src, "--out", out, *FAST[:-2])
+    assert refused.exit_code == 2 and "--as game" in plain(refused)
     assert not out.exists()
+
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    args = [str(a) for a in ("compress", src, "--out", out, *FAST[:-2])]
+    asked = runner.invoke(app, args, input="maybe\ngame\n", env={"COLUMNS": "200"})
+    assert asked.exit_code == 0, plain(asked)
+    assert "src (game folder) (added)" in plain(asked)
+
+
+def test_a_single_file_names_the_folder_it_belongs_to(tmp_path: Path, clip_hevc_low: Path) -> None:
+    src = two_games(tmp_path, clip_hevc_low)
+    out = tmp_path / "out"
+    result = invoke("compress", src / "Game One" / "clip.mp4", "--out", out, *FAST[:-2])
+    assert result.exit_code == 0, result.output
+    assert "Game One (game folder) (added)" in plain(result)
+
+
+def test_cli_and_core_agree_on_output_paths(tmp_path: Path, clip_single_audio: Path) -> None:
+    """Whatever is typed, a clip's copy is at the address the app computes for it."""
+    src = two_games(tmp_path, clip_single_audio)
+    typed = [src, src / "Game One", src / "Game One" / "clip.mp4"]
+    for number, path in enumerate(typed):
+        out = tmp_path / f"out{number}"
+        result = invoke("compress", path, "--out", out, *FAST[:-2])
+        assert result.exit_code == 0, result.output
+        videos = {v.path: output_path(v, out) for v in scan_layout(load_layout(out))}
+        assert all(target.is_file() for target in videos.values())
+        assert (out / "Game One" / "clip.mp4").resolve() in videos.values()
+
+
+# --- sources and migrate --------------------------------------------------------------------
+
+
+def test_sources_list_add_name_and_remove(tmp_path: Path, clip_hevc_low: Path) -> None:
+    src = two_games(tmp_path, clip_hevc_low)
+    twin = tmp_path / "old" / "Game One"
+    twin.mkdir(parents=True)
+    shutil.copy2(clip_hevc_low, twin / "clip.mp4")
+    out = tmp_path / "out"
+    assert invoke("sources", "--out", out).exit_code == 2  # nothing recorded yet
+
+    added = invoke("sources", "add", src, "--out", out)
+    assert added.exit_code == 0, plain(added)
+    assert "collection of game folders" in plain(added)
+    second = invoke("sources", "add", twin, "--out", out)
+    assert second.exit_code == 0 and "already called" in plain(second)
+    listed = plain(invoke("sources", "--out", out))
+    assert "needs a name" in listed and "Game One (old)" in listed
+
+    named = invoke("sources", "add", twin, "--out", out, "--name", "Old One")
+    assert named.exit_code == 0 and "called Old One" in plain(named)
+    assert "needs a name" not in plain(invoke("sources", "--out", out))
+    taken = invoke("sources", "add", twin, "--out", out, "--name", "game two")
+    assert taken.exit_code == 2
+
+    nothing = invoke("sources", "add", src / "Game Two", "--out", out)
+    assert nothing.exit_code == 0 and "included already" in plain(nothing)
+    removed = invoke("sources", "remove", twin, "--out", out)
+    assert removed.exit_code == 0 and "No file was deleted" in plain(removed)
+    assert invoke("sources", "remove", twin, "--out", out).exit_code == 2
+    assert (twin / "clip.mp4").is_file()
+
+
+def test_renaming_a_game_moves_its_copies_after_a_yes(
+    tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump import cli
+
+    source, out = compressed_tree(tmp_path, clip_single_audio)
+    args = ["sources", "add", str(source.parent), "--out", str(out), "--name", "New"]
+    refused = invoke(*args)
+    assert refused.exit_code == 2 and "in a terminal" in plain(refused)
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    assert runner.invoke(app, args, input="\n").exit_code == 1
+    assert (out / "Game" / "clip.mp4").is_file()
+    result = runner.invoke(app, args, input="y\n")
+    assert result.exit_code == 0, plain(result)
+    assert (out / "New" / "clip.mp4").is_file() and not (out / "Game").exists()
+
+
+def old_output(tmp_path: Path, clip: Path) -> tuple[Path, Path]:
+    """What v0.4 left when its library root was one game: copies at the top of the folder."""
+    source, out = compressed_tree(tmp_path, clip)
+    (out / "Game" / "clip.mp4").rename(out / "clip.mp4")
+    (out / "Game").rmdir()
+    sources_path(out).unlink()
+    marker = json.dumps({"version": 1, "library_root": str(source.parent)})
+    marker_path(out).write_text(marker, encoding="utf-8")
+    return source, out
+
+
+def test_migrate_asks_and_until_then_nothing_else_runs(
+    tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump import cli
+
+    source, out = old_output(tmp_path, clip_single_audio)
+    original = source.read_bytes()
+    for command in (
+        ["compress", source.parent, "--out", out, *FAST],
+        ["compress", "--out", out, *FAST],
+        ["replace", "--out", out],
+        ["purge", "--out", out],
+        ["sources", "add", source.parent, "--out", out],
+    ):
+        stopped = invoke(*command)
+        assert stopped.exit_code == 2, (command, plain(stopped))
+        assert "clipdump migrate" in plain(stopped)
+    assert invoke("sources", "--out", out).exit_code == 0
+
+    preview = invoke("migrate", "--out", out, "--dry-run")
+    assert preview.exit_code == 0 and "1 compressed copies" in plain(preview)
+    assert invoke("migrate", "--out", out).exit_code == 2  # no terminal, no yes
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    assert runner.invoke(app, ["migrate", "--out", str(out)], input="n\n").exit_code == 1
+    assert (out / "clip.mp4").is_file() and not sources_path(out).exists()
+
+    done = runner.invoke(app, ["migrate", "--out", str(out)], input="y\n")
+    assert done.exit_code == 0, plain(done)
+    assert (out / "Game" / "clip.mp4").is_file() and not (out / "clip.mp4").exists()
+    assert source.read_bytes() == original
+    again = invoke("compress", "--out", out, *FAST)
+    assert again.exit_code == 0 and "already done" in plain(again)
+    assert "up to date" in plain(invoke("migrate", "--out", out))
+    assert invoke("migrate", "--out", out, "--undo").exit_code == 2
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_migrate_finishes_or_undoes_an_interrupted_update(
+    tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch, undo: bool
+) -> None:
+    from clipdump import cli
+    from clipdump.core import migrate
+    from clipdump.core.sources import Kind
+
+    _source, out = old_output(tmp_path, clip_single_audio)
+    with monkeypatch.context() as patched:
+
+        def dies(*_: object) -> None:
+            raise KeyboardInterrupt
+
+        patched.setattr(migrate, "_finish", dies)
+        with pytest.raises(KeyboardInterrupt):
+            migrate.apply(migrate.plan_update(out, Kind.GAME))
+    stopped = invoke("compress", "--out", out, *FAST)
+    assert stopped.exit_code == 2 and "clipdump migrate" in plain(stopped)
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    args = ["migrate", "--out", str(out), *(["--undo"] if undo else [])]
+    result = runner.invoke(app, args, input="y\n")
+    assert result.exit_code == 0, plain(result)
+    assert (out / "clip.mp4").is_file() is undo
+    assert (out / "Game" / "clip.mp4").is_file() is not undo
 
 
 def test_conflict_is_reported_and_exits_1(tmp_path: Path, clip_single_audio: Path) -> None:
@@ -506,14 +670,6 @@ def test_conflict_is_reported_and_exits_1(tmp_path: Path, clip_single_audio: Pat
         assert "conflict" in plain(result).lower()
     assert "nothing was changed" in plain(result)
     assert output.read_bytes() == b"not ours"
-
-
-def test_single_file_run_records_no_library_root(tmp_path: Path, clip_hevc_low: Path) -> None:
-    src = two_games(tmp_path, clip_hevc_low)
-    out = tmp_path / "out"
-    result = invoke("compress", src / "Game One" / "clip.mp4", "--out", out, *FAST)
-    assert result.exit_code == 0, result.output
-    assert not (out / ".clipdump" / "library-root").exists()
 
 
 # --- trim -----------------------------------------------------------------------------------
@@ -699,7 +855,7 @@ def test_replace_restore_cycle(
     assert "1 original(s)" in text and "Space freed" in text
     assert "1 of 1 replaced" in text
     assert source.read_bytes() == output
-    quarantined = tmp_path / "src" / ".clipdump-quarantine" / "Game" / "clip.mp4"
+    quarantined = tmp_path / "src" / "Game" / ".clipdump-quarantine" / "clip.mp4"
     assert quarantined.read_bytes() == original
 
     status = invoke("quarantine", "--out", out)
@@ -783,21 +939,21 @@ def test_any_library_command_purges_expired_originals_and_says_so(
     source, out = compressed_tree(tmp_path, clip_single_audio)
     monkeypatch.setattr(cli, "_is_interactive", lambda: True)
     runner.invoke(app, ["replace", "--out", str(out)], input="replace\n")
-    q_root = tmp_path / "src" / ".clipdump-quarantine"
+    q_root = tmp_path / "src" / "Game" / ".clipdump-quarantine"
     manifest = q_root / "manifest.json"
     data = json.loads(manifest.read_text(encoding="utf-8"))
     data["entries"][0]["replaced_at"] = "2020-01-01T00:00:00+00:00"  # long ago
     manifest.write_text(json.dumps(data), encoding="utf-8")
 
     still_off = invoke("quarantine", "--out", out)  # retention off: nothing deleted
-    assert (q_root / "Game" / "clip.mp4").is_file()
+    assert (q_root / "clip.mp4").is_file()
     assert "purged" not in plain(still_off).replace("0 purged", "")
 
-    save_retention(tmp_path / "src", 7)
+    save_retention(out, 7)
     result = invoke("quarantine", "--out", out)  # a later command: automatic purge, as designed
     assert result.exit_code == 0
     assert "purged" in plain(result) and "clip.mp4" in plain(result)
-    assert not (q_root / "Game" / "clip.mp4").exists()
+    assert not (q_root / "clip.mp4").exists()
     assert source.is_file()  # the replacement stays
 
 
@@ -812,11 +968,11 @@ def _expired_replacement(
     _source, out = compressed_tree(tmp_path, clip)
     monkeypatch.setattr(cli, "_is_interactive", lambda: True)
     runner.invoke(app, ["replace", "--out", str(out)], input="replace\n")
-    manifest = tmp_path / "src" / ".clipdump-quarantine" / "manifest.json"
+    manifest = tmp_path / "src" / "Game" / ".clipdump-quarantine" / "manifest.json"
     data = json.loads(manifest.read_text(encoding="utf-8"))
     data["entries"][0]["replaced_at"] = "2020-01-01T00:00:00+00:00"
     manifest.write_text(json.dumps(data), encoding="utf-8")
-    return tmp_path / "src" / ".clipdump-quarantine" / "Game" / "clip.mp4", out
+    return tmp_path / "src" / "Game" / ".clipdump-quarantine" / "clip.mp4", out
 
 
 def test_setting_retention_purges_only_after_typing_purge(
@@ -859,15 +1015,14 @@ def test_cancelling_a_new_retention_keeps_the_previous_one(
     from clipdump.core.quarantine import load_retention, save_retention
 
     quarantined, out = _expired_replacement(tmp_path, clip_single_audio, monkeypatch)
-    root = tmp_path / "src"
-    save_retention(root, 10_000)  # longer than the backdating: nothing due yet
+    save_retention(out, 10_000)  # longer than the backdating: nothing due yet
     result = runner.invoke(
         app, ["quarantine", "--out", str(out), "--retention-days", "7"], input="\n",
         env={"COLUMNS": "200"},
     )  # fmt: skip
     assert result.exit_code == 0, plain(result)
     assert "Retention: 10000 day(s)" in plain(result)
-    assert load_retention(root) == 10_000
+    assert load_retention(out) == 10_000
     assert quarantined.is_file()
 
 
@@ -882,7 +1037,7 @@ def test_setting_retention_with_nothing_due_asks_nothing(
     result = invoke("quarantine", "--out", out, "--retention-days", "7")
     assert result.exit_code == 0
     assert "Type 'purge'" not in plain(result)
-    assert (tmp_path / "src" / ".clipdump-quarantine" / "Game" / "clip.mp4").is_file()
+    assert (tmp_path / "src" / "Game" / ".clipdump-quarantine" / "clip.mp4").is_file()
 
 
 @pytest.mark.parametrize("previous", [None, 10_000])
@@ -899,7 +1054,7 @@ def test_retention_cannot_be_changed_without_a_terminal(
     from clipdump.core.quarantine import load_retention, save_retention
 
     quarantined, out = _expired_replacement(tmp_path, clip_single_audio, monkeypatch)
-    save_retention(tmp_path / "src", previous)
+    save_retention(out, previous)
     monkeypatch.setattr(cli, "_is_interactive", lambda: False)
     result = runner.invoke(
         app, ["quarantine", "--out", str(out), "--retention-days", new], input="purge\n",
@@ -907,7 +1062,7 @@ def test_retention_cannot_be_changed_without_a_terminal(
     )  # fmt: skip
     assert result.exit_code == 1
     assert "interactive terminal" in plain(result) and "nothing was changed" in plain(result)
-    assert load_retention(tmp_path / "src") == previous
+    assert load_retention(out) == previous
 
     assert invoke("quarantine", "--out", out).exit_code == 0  # nor does a later command purge
     assert quarantined.is_file()
@@ -921,7 +1076,7 @@ def test_restore_never_purges_first(
 
     quarantined, out = _expired_replacement(tmp_path, clip_single_audio, monkeypatch)
     original = quarantined.read_bytes()
-    save_retention(tmp_path / "src", 1)  # the original has been due for years
+    save_retention(out, 1)  # the original has been due for years
     monkeypatch.chdir(tmp_path / "src" / "Game")
     result = invoke("restore", "--out", out, *targets)
     assert result.exit_code == 0, plain(result)
@@ -935,7 +1090,7 @@ def test_every_library_command_is_refused_while_another_run_uses_the_folder(
     from clipdump.core.quarantine import save_retention
 
     quarantined, out = _expired_replacement(tmp_path, clip_single_audio, monkeypatch)
-    save_retention(tmp_path / "src", 1)
+    save_retention(out, 1)
     src = tmp_path / "src"
     with held_elsewhere(out, "compress"):
         for command in (

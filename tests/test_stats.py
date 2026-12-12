@@ -2,12 +2,28 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from clipdump.core.stats import StatsError, build_report, history, select_games, total
+from clipdump.core.analyze import FileAnalysis
+from clipdump.core.overview import FileState, FileStatus
+from clipdump.core.scan import VideoFile
+from clipdump.core.sources import Kind, Layout
+from clipdump.core.stats import (
+    STATUS_GROUPS,
+    StatsError,
+    build_report,
+    count_by_status,
+    history,
+    place,
+    savings_of,
+    select_games,
+    total,
+)
 from clipdump.core.vault import GameSnapshot, Snapshot, Vault, default_vault_path
 
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
@@ -56,8 +72,10 @@ def test_history_computes_library_change_newest_first() -> None:
 def fill(vault_path: Path, src: Path, *runs: list[GameSnapshot]) -> None:
     with Vault.open(vault_path) as v:
         for games in runs:
-            run = v.start_run(source_root=src, out_dir="o", preset="b", encoder="q", audio="all")
-            v.add_snapshot(run, src, games)
+            run = v.start_run(
+                source_root=str(src), out_dir="o", preset="b", encoder="q", audio="all"
+            )
+            v.add_snapshot(run, games, source_root=str(src))
 
 
 def test_build_report_uses_latest_snapshot_and_limits_history(tmp_path: Path) -> None:
@@ -68,8 +86,7 @@ def test_build_report_uses_latest_snapshot_and_limits_history(tmp_path: Path) ->
     with Vault.open(path) as v:
         report = build_report(v, history_limit=2)
     assert report is not None
-    assert report.source_root == str(src.resolve())
-    assert report.other_roots == ()
+    assert len(report.runs) == 3
     assert [g.game for g in report.games] == ["A", "B"]
     assert report.totals.source_bytes == 350
     assert [p.library_change for p in report.history] == [50, 200]  # the oldest still has one
@@ -83,16 +100,73 @@ def test_build_report_uses_latest_snapshot_and_limits_history(tmp_path: Path) ->
             build_report(v, game="Z")
 
 
-def test_build_report_reports_other_roots_and_empty_vault(tmp_path: Path) -> None:
+def test_build_report_covers_every_folder_ever_recorded(tmp_path: Path) -> None:
+    """Version 0.4 showed only the library root of the latest snapshot."""
     path = default_vault_path(tmp_path / "out")
     Vault.open(path).close()
     with Vault.open(path) as v:
         assert build_report(v) is None
 
-    fill(path, tmp_path / "old", [game("A", 1, 1)])
-    fill(path, tmp_path / "new", [game("N", 1, 1)])
+    fill(path, tmp_path / "old", [game("A", 1, 100)])
+    fill(path, tmp_path / "new", [game("A", 1, 30)])  # another game with the same name
     with Vault.open(path) as v:
         report = build_report(v)
-    assert report is not None
-    assert report.source_root == str((tmp_path / "new").resolve())
-    assert report.other_roots == (str((tmp_path / "old").resolve()),)
+        only_new = build_report(v, source=tmp_path / "new")
+    assert report is not None and only_new is not None
+    assert [g.source_bytes for g in report.games] == [100, 30]
+    assert [p.totals.source_bytes for p in report.history] == [130, 100]
+    assert only_new.totals.source_bytes == 30
+
+
+def test_games_a_run_did_not_look_at_keep_their_last_numbers(tmp_path: Path) -> None:
+    def seen(run_id: int, *games: GameSnapshot) -> Snapshot:
+        placed = tuple(dataclasses.replace(g, folder=str(tmp_path / g.game)) for g in games)
+        return Snapshot(run_id, T0 + timedelta(days=run_id), "", placed)
+
+    snapshots = [
+        seen(3, game("B", 1, 150)),
+        seen(2, game("A", 3, 3000, 3, 1000)),
+        seen(1, game("A", 2, 2000), game("B", 1, 100)),
+    ]
+    points = history(snapshots)
+    assert [p.totals.source_bytes for p in points] == [3150, 3100, 2100]
+    assert [p.totals.saved_bytes for p in points] == [2000, 2000, 0]
+    assert [p.library_change for p in points] == [50, 1000, None]
+    assert [p.totals.source_bytes for p in history(snapshots, "b")] == [150, 100]
+
+
+def test_old_snapshots_are_read_under_todays_game_folders(tmp_path: Path) -> None:
+    """v0.4 with one game as its library root counted each subfolder as a game of its own."""
+    apex, gone = tmp_path / "Apex Legends", tmp_path / "Captures" / "Gone"
+    (apex / "2025").mkdir(parents=True)
+    gone.parent.mkdir()
+    old = Snapshot(1, T0, str(apex), (game("2025", 2, 200), game("Apex Legends", 1, 50)))
+    other = Snapshot(2, T0, str(gone.parent), (game("Gone", 1, 999),))
+    layout = Layout(tmp_path / "out").with_source(apex, Kind.GAME)
+    layout = layout.with_source(gone.parent, Kind.COLLECTION).with_name(apex, "Apex")
+    first, second = place([old, other], layout)
+    assert [(g.game, g.files, g.source_bytes) for g in first.games] == [("Apex", 3, 250)]
+    assert second.games == ()  # deleted since, while its source folder is still there
+
+
+def test_savings_add_up(tmp_path: Path) -> None:
+    def status(size: int, state: FileState, **kwargs: Any) -> FileStatus:
+        video = VideoFile(tmp_path / "G" / "a.mp4", tmp_path / "G", size, 0)
+        return FileStatus(FileAnalysis(video, estimated_bytes=size // 2), state, **kwargs)
+
+    files = [
+        status(1000, FileState.COMPRESSED, output_bytes=600),
+        status(300, FileState.REPLACED, original_bytes=1000),
+        status(200, FileState.REPLACED, original_bytes=1000, original_deleted=True),
+        status(500, FileState.TO_DO),
+        status(70, FileState.LARGER),
+        status(70, FileState.CONFLICT),
+    ]
+    s = savings_of(files)
+    assert (s.clips, s.compressed, s.original_bytes, s.copy_bytes) == (6, 3, 3000, 1100)
+    assert (s.saved, s.freed, s.waiting, s.can_save) == (1900, 800, 1100, 250)
+    assert s.reduction == pytest.approx(1900 / 3000)
+    assert savings_of([]).reduction == 0.0
+    counts = count_by_status(files)
+    assert list(counts.values()) == [1, 1, 2, 0, 1, 1] and sum(counts.values()) == len(files)
+    assert {state for group in STATUS_GROUPS.values() for state in group} == set(FileState)

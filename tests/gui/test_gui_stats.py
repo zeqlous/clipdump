@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from pytestqt.qtbot import QtBot
 
+from clipdump.core.sources import Kind, Layout, save_layout
 from clipdump.core.vault import GameSnapshot, Vault, default_vault_path
 from clipdump.gui.history_chart import HistoryChart, Line, nice_ceiling, nice_size_ceiling
 from clipdump.gui.pages.stats import StatsPage
@@ -33,14 +35,16 @@ def fill(vault_path: Path, src: Path, *runs: list[GameSnapshot]) -> None:
     times: Iterator[datetime] = (T0 + timedelta(days=i) for i in range(100))
     with Vault.open(vault_path, clock=lambda: next(times)) as v:
         for games in runs:
-            run = v.start_run(source_root=src, out_dir="o", preset="b", encoder="q", audio="all")
-            v.add_snapshot(run, src, games)
+            run = v.start_run(out_dir="o", preset="b", encoder="q", audio="all")
+            v.add_snapshot(run, [replace(g, folder=str(src / g.game)) for g in games])
 
 
 @pytest.fixture
 def out(tmp_path: Path, session: Session) -> Path:
     out = tmp_path / "out"
-    out.mkdir()
+    layout = Layout(out).with_source(tmp_path / "lib", Kind.COLLECTION)
+    folders = [tmp_path / "lib" / name for name in ("Valorant", "Elden Ring")]
+    save_layout(layout.with_recorded(folders))
     fill(
         default_vault_path(out),
         tmp_path / "lib",

@@ -16,9 +16,8 @@ Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 - **v0.4 (done, 0.4.0, not tagged yet):** PySide6 GUI (`clipdump-gui`). Decisions:
   `docs/v0.4-decisions.md`; run log: `docs/v0.4-progress.md`. Critical review and the fixes
   for its HIGH findings: `docs/v0.4-review.md`.
-- **Next (v0.5, usability):** design proposal in `docs/ux/` (`proposal.md`, `design-system.md`,
-  `heuristic-review.md`, mockups). Waiting for the author's review: the invariants below stay as
-  they are until it is approved. No code yet.
+- **v0.5 (in progress on branch `v0.5-ux`, usability):** design in `docs/ux/` (approved). Decisions:
+  `docs/v0.5-decisions.md`; run log: `docs/v0.5-progress.md`.
 - **v0.6:** `docs/v0.5-plan.md` (.exe packaging, encoder order, VFR frame step, scan probe
   cache; cross-drive replace later; ranked review leftovers).
 - All logic lives in the UI-free core (`clipdump.core`). `cli.py` and `gui/` are thin clients.
@@ -46,12 +45,16 @@ any dependency.**
 ## Layout
 ```
 src/clipdump/
-  cli.py             Typer app: scan, compress, stats, trim, export, compile, replace,
-                     quarantine, purge, restore; Rich tables and progress
+  cli.py             Typer app: scan, compress, sources, migrate, stats, trim, export, compile,
+                     replace, quarantine, purge, restore; Rich tables and progress
+  core/paths.py      names of clipdump's own files and folders, video extensions, atomic JSON
   core/probe.py      ffprobe -> typed frozen dataclasses (parse is pure, run is a wrapper)
   core/presets.py    archive/balanced/quality, per-encoder ffmpeg flags, skip rule, estimate
-  core/scan.py       find videos, game = top-level folder, output path mirroring
-  core/library.py    library root (what output paths are relative to) and its marker file
+  core/sources.py    the source folders (game or collection), which game a clip belongs to, output
+                     names, kind detection, <out>/.clipdump/sources.json (invariant 13)
+  core/scan.py       find the clips of the source folders, output path per clip
+  core/migrate.py    move finished copies when their address changes: the update of old (0.4)
+                     output folders and edits of the source folders, with a journal (resume/undo)
   core/lock.py       one run at a time per output folder / quarantine: an OS lock on
                      <out>/.clipdump/clipdump.lock (re-entrant per thread, LockError)
   core/volume.py     timestamp precision of a volume (FAT/exFAT get 2 s)
@@ -93,9 +96,12 @@ runner, so most logic is unit-tested without ffmpeg.
 ## Invariants (do not break; ask before changing any of these)
 1. Sources are never modified or deleted by default.
 2. Encodes write `<name>.partial`; only `commit_output` renames to the final name, only after
-   verification passed, and never over an existing file. A final file counts as done only if
-   its mtime_ns matches the source's (2 s on FAT/exFAT output volumes) and its duration is
-   within 0.5 s; any other existing file is a conflict, never overwritten or deleted.
+   verification passed, and never over an existing file. The only other thing that moves a
+   finished output inside the output folder is a confirmed layout move (the one-time update, or
+   an edit of the source folders); it never overwrites, never leaves the output folder and never
+   touches a source. A final file counts as done only if its mtime_ns matches the source's (2 s
+   on FAT/exFAT output volumes) and its duration is within 0.5 s; any other existing file is a
+   conflict, never overwritten or deleted.
 3. Failure or Ctrl+C removes the partial; one failed file never stops a batch.
 4. An explicit `--encoder` is never silently downgraded; only `auto` falls back.
 5. Output extension is always lowercase; non-MP4/MKV/MOV/M4V sources are written as `.mkv`.
@@ -112,12 +118,13 @@ runner, so most logic is unit-tested without ffmpeg.
    (`quarantine.confirm_and_replace` / `confirm_and_purge`), which checks the typed word
    itself and refuses when no callback is given.
 8. Replacement never deletes immediately: the original moves into an app-managed quarantine
-   folder first. Auto-purge only happens if the user explicitly set a retention period (days);
-   with none set, nothing is ever auto-deleted. Purge runs when a clipdump command that works
-   on the library runs (`compress`, `replace`, `quarantine`, `purge`; never `restore`), and it
-   reports what it removed. Right before deleting an original it checks the replacement again:
-   same size as when it was put in place, the original's mtime and duration (as resume does),
-   and the `clipdump` tag. If any check fails, the original is kept.
+   folder inside its own game folder first. Auto-purge only happens if the user explicitly set a
+   retention period (days); with none set, nothing is ever auto-deleted. The period is set per
+   output folder and applies only to originals replaced from that output folder. Purge runs when a
+   clipdump command that works on the output folder runs (`compress`, `replace`, `quarantine`,
+   `purge`; never `restore`), and it reports what it removed. Right before deleting an original
+   it checks the replacement again: same size as when it was put in place, the original's mtime
+   and duration (as resume does), and the `clipdump` tag. If any check fails, the original is kept.
 9. Size-capped exports, trims, and compilations create new files. They never delete or replace
    their sources.
 10. The vault is a ledger and cache, not the source of truth. The filesystem stays
@@ -127,8 +134,14 @@ runner, so most logic is unit-tested without ffmpeg.
     generated fixtures only. Never run clipdump against paths outside this repo or temp dirs
     unless the user explicitly gives you the path in that conversation.
 12. Every file clipdump writes carries the `clipdump` container tag (`outputs.tag_args`;
-    MP4/MOV need `use_metadata_tags`). `compress` never re-encodes a tagged file or a path the
-    quarantine manifest lists as a replacement.
+    MP4/MOV need `use_metadata_tags`). `compress` never re-encodes a tagged file or a path that
+    the manifest of any quarantine folder known for its game lists as a replacement.
+13. **An output path depends only on the clip: `<out>\<game folder name>\<path inside the game
+    folder>`.** It is the same whichever source folder the clip was reached through. Two different
+    source files never map to one output: game folders with the same name get different output
+    names chosen by the user, and clips that would still collide are reported as conflicts.
+    `sources.json` records the folders and names; it is never used to decide whether a clip is
+    done.
 
 ## GUI rules
 - No business logic in `gui/`: pages collect choices, call `clipdump.core` and show results.
@@ -138,8 +151,9 @@ runner, so most logic is unit-tested without ffmpeg.
   Short read-only side lookups use `Page.lookup`. Tasks have no Qt parent (Python owns them).
 - Replace and the retention purge ask only through the core's callback, answered by
   `gui/confirm.py` via `ConfirmBridge`. Never add a way around the typed word.
-- QSettings stores only folders and choices (preset, encoder, ...), never anything that changes
-  what counts as verified.
+- QSettings stores only the last output folder and choices (preset, encoder, ...), never anything
+  that changes what counts as verified. The source folders live in `sources.json`, shared with the
+  CLI.
 - Core errors are shown with `dialogs.show_error` (plain message, details folded away), never
   as tracebacks.
 - Tests: `QT_QPA_PLATFORM=offscreen`; dialogs are monkeypatched by `tests/gui/conftest.py`.
@@ -164,12 +178,16 @@ runner, so most logic is unit-tested without ffmpeg.
 pip install -e ".[dev]"
 ruff format . ; ruff check . ; pyright ; pytest
 clipdump scan <path>
-clipdump compress <path> --out <dir> --preset archive --dry-run
+clipdump compress [<path>...] --out <dir> --preset archive --dry-run   # no path: all sources
+clipdump sources --out <dir>
+clipdump sources add <folder> --out <dir> [--as game|collection] [--name <name>]
+clipdump sources remove <folder> --out <dir>
+clipdump migrate --out <dir> [--dry-run] [--undo]   # output folders made by 0.4 or older
 clipdump stats --out <dir>
 clipdump trim <file> --start 1:02.5 --end 1:30 --out <new file> [--precise]
 clipdump export <file> --max-size 10MB --out <new file> [--start/--end] [--codec] [--encoder]
 clipdump compile <file> <file> ... --out <new file> [--max-size 10MB]
-clipdump replace --out <dir>            # asks; type `replace`
+clipdump replace --out <dir> [--game <name>]   # asks; type `replace`
 clipdump quarantine --out <dir> [--retention-days N|off]
 clipdump purge --out <dir> [--dry-run]
 clipdump restore --out <dir> (<file>... | --all)
@@ -178,8 +196,9 @@ clipdump-gui                            # or: python -m clipdump.gui (needs .[gu
 
 ## Known limits
 - The vault keys files by path, size and mtime: a moved or renamed source is forgotten.
-- With no library-root marker (an older `--out`, or deleted `.clipdump`), a first run on a
-  subfolder records that subfolder; `--library-root` fixes it.
+- An output folder from 0.4 (a `library-root` marker, no `sources.json`) can be looked at and
+  restored from, but compress, replace and purge stop until `migrate` (or the app) updated it.
+  One from 0.1 has no marker: `migrate --root <old library root>`.
 - Two different clips with the same mtime and a duration within 0.5 s still look alike to the
   resume check.
 - Touching a source's mtime turns its existing output into a conflict. FAT32 stores local

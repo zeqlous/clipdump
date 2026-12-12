@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
 )
 
 from clipdump.core.cancel import CancelToken
-from clipdump.core.library import read_marker
 from clipdump.core.lock import output_lock
 from clipdump.core.quarantine import (
     Confirm,
@@ -40,15 +39,15 @@ from clipdump.core.quarantine import (
     State,
     confirm_and_replace,
     confirm_and_set_retention,
-    load_manifest,
+    load_entries,
     load_retention,
     log_to_vault,
     plan_replace,
     purge,
-    quarantine_root,
     restore,
     retention_preview,
 )
+from clipdump.core.sources import Layout, load_layout
 from clipdump.core.units import format_size
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.gui import confirm, dialogs
@@ -72,7 +71,7 @@ CANDIDATE_HEADERS = ["Original", "Size", "Compressed", "Saving"]
 class QuarantineState:
     """What the page shows, read in the background."""
 
-    library_root: Path
+    layout: Layout
     entries: tuple[Entry, ...]
     retention_days: int | None
     due: PurgeReport  # a dry run: what the next purge would delete now
@@ -81,48 +80,44 @@ class QuarantineState:
 # --- Background work (no Qt) -------------------------------------------------------------------
 
 
-def _log(out_dir: Path, root: Path, action: str, results: list[MoveResult]) -> str | None:
+def _log(out_dir: Path, action: str, results: list[MoveResult]) -> str | None:
     """Log to the vault if there is one; never creates it, never fails the action."""
     vault_path = default_vault_path(out_dir)
     if not results or not vault_path.is_file():
         return None
     try:
         with Vault.open(vault_path) as vault:
-            return log_to_vault(vault, root, action, results)
+            return log_to_vault(vault, out_dir, action, results)
     except Exception as exc:
         return f"could not log to the vault: {exc}"
 
 
-def library_root_of(out_dir: Path) -> Path:
-    """The library root recorded under the output folder. Raises LibraryError if damaged,
-    ValueError if none is recorded yet."""
-    root = read_marker(out_dir)
-    if root is None:
-        raise ValueError(
-            f"no library is recorded under {out_dir} yet: compress into it first (the Compress "
-            "page records the library folder on its first real run)"
-        )
-    return root.resolve()
+def layout_of(out_dir: Path) -> Layout:
+    """The recorded source folders. Raises SourcesError if damaged, ValueError if none are
+    recorded yet."""
+    layout = load_layout(out_dir)
+    if not (layout.sources or layout.games or layout.old_homes):
+        raise ValueError(f"no source folders are recorded under {out_dir} yet: compress first")
+    return layout
 
 
 def read_state(out_dir: Path, _token: CancelToken, _report: Report) -> QuarantineState:
-    root = library_root_of(out_dir)
     return QuarantineState(
-        library_root=root,
-        entries=tuple(load_manifest(root)),
-        retention_days=load_retention(root),
-        due=purge(root, dry_run=True),
+        layout=layout_of(out_dir),
+        entries=tuple(load_entries(out_dir)),
+        retention_days=load_retention(out_dir),
+        due=purge(out_dir, dry_run=True),
     )
 
 
 def find_candidates(out_dir: Path, _token: CancelToken, _report: Report) -> ReplacePlan:
-    root = library_root_of(out_dir)
+    layout_of(out_dir)
     vault_path = default_vault_path(out_dir)
     if not vault_path.is_file():
         raise ValueError(f"no vault at {vault_path}: nothing is recorded as compressed yet")
     with Vault.open(vault_path) as vault:
         records = vault.compressed_outputs()
-    return plan_replace(root, records)
+    return plan_replace(out_dir, records)
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,31 +132,28 @@ def run_replace(
 ) -> ReplaceOutcome:
     """Like `clipdump replace`: the retention purge first (invariant 8), then the confirmed
     replace. `ask` is the confirmation callback; the core refuses without the typed word."""
-    root = plan.library_root
     with output_lock(out_dir, "replace"):
-        purged = purge(root)
-        _log(out_dir, root, "purge", [r for r in purged.results if r.ok])
+        purged = purge(out_dir)
+        _log(out_dir, "purge", [r for r in purged.results if r.ok])
         results = confirm_and_replace(plan, confirm=ask, on_result=lambda r: report(("moved", r)))
-        warning = _log(out_dir, root, "replace", results)
+        warning = _log(out_dir, "replace", results)
     return ReplaceOutcome(purged, tuple(results), warning)
 
 
 def run_restore(
     out_dir: Path, targets: list[Path] | None, _token: CancelToken, _report: Report
 ) -> list[MoveResult]:
-    root = library_root_of(out_dir)
     with output_lock(out_dir, "restore"):
-        results = restore(root, targets)
-        _log(out_dir, root, "restore", [r for r in results if r.entry is not None])
+        results = restore(out_dir, targets)
+        _log(out_dir, "restore", [r for r in results if r.entry is not None])
     return results
 
 
 def run_purge(out_dir: Path, _t: CancelToken, _r: Report) -> PurgeReport:
     """The ordinary purge of everything due (`clipdump purge`)."""
-    root = library_root_of(out_dir)
     with output_lock(out_dir, "purge"):
-        result = purge(root)
-        _log(out_dir, root, "purge", [r for r in result.results if r.ok])
+        result = purge(out_dir)
+        _log(out_dir, "purge", [r for r in result.results if r.ok])
     return result
 
 
@@ -171,24 +163,23 @@ def run_set_retention(
     """Like `clipdump quarantine --retention-days`: if the new period makes originals due at
     once, it is saved (and they are purged) only once the user typed `purge`. Cancelled:
     PurgeRefused, and the previous period stays. Nothing due: saved without asking."""
-    root = library_root_of(out_dir)
     with output_lock(out_dir, "quarantine settings"):
-        preview = retention_preview(root, days)
-        result = confirm_and_set_retention(root, days, preview, confirm=ask)
-        _log(out_dir, root, "purge", [r for r in result.results if r.ok])
+        preview = retention_preview(out_dir, days)
+        result = confirm_and_set_retention(out_dir, days, preview, confirm=ask)
+        _log(out_dir, "purge", [r for r in result.results if r.ok])
     return result
 
 
 # --- The page ----------------------------------------------------------------------------------
 
 
-def shown_path(path: Path | str, root: Path) -> str:
-    """`path` relative to the library root when it is inside it (the full path is in the
+def shown_path(path: Path | str, layout: Layout) -> str:
+    """Game and path inside it for a clip of a listed folder (the full path is in the
     tooltip), else as is."""
-    try:
-        return str(Path(path).relative_to(root))
-    except ValueError:
+    folder = layout.game_folder(Path(path).parent)
+    if folder is None:
         return str(path)
+    return str(Path(folder.name, Path(path).relative_to(folder)))
 
 
 def _local(entry: Entry) -> str:
@@ -344,8 +335,7 @@ class QuarantinePage(Page):
     def _show_state(self, state: object) -> None:
         assert isinstance(state, QuarantineState)
         self.state = state
-        root = state.library_root
-        self.where.setText(f"Library: {root}\nQuarantine folder: {quarantine_root(root)}")
+        self.where.setText("Originals are held inside each game folder.")
         days = state.retention_days
         self.retention_on.setChecked(days is not None)
         self.retention_days.setEnabled(days is not None)
@@ -361,7 +351,7 @@ class QuarantinePage(Page):
             rows.append(
                 [
                     Cell(
-                        shown_path(e.original, root),
+                        shown_path(e.original, state.layout),
                         tooltip=f"{e.original}\nHeld at {e.quarantined}",
                     ),
                     size_cell(e.original_bytes),
@@ -412,10 +402,12 @@ class QuarantinePage(Page):
     def _show_plan(self, plan: object) -> None:
         assert isinstance(plan, ReplacePlan)
         self.plan = plan
+        assert self.state is not None
+        layout = self.state.layout
         rows = [
             [
                 Cell(
-                    shown_path(c.source, plan.library_root),
+                    shown_path(c.source, layout),
                     tooltip=f"{c.source}\nCompressed version: {c.output}",
                 ),
                 size_cell(c.source_bytes),
@@ -442,10 +434,7 @@ class QuarantinePage(Page):
 
     def _ask(self, request: ConfirmRequest) -> str | None:
         """The confirmation callback the core calls (on the UI thread, via the bridge)."""
-        where = ""
-        if self.state is not None:
-            where = str(quarantine_root(self.state.library_root))
-        return confirm.ask_typed_confirmation(self, request, where)
+        return confirm.ask_typed_confirmation(self, request, "inside each game folder")
 
     def replace(self) -> None:
         out, plan = self.session.out_dir, self.plan

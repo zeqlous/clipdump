@@ -70,7 +70,8 @@ def test_scan_single_file(tmp_path: Path) -> None:
     clip = touch(tmp_path / "solo.mp4")
     (video,) = scan(clip)
     assert video.path == clip
-    assert video.relative == Path("solo.mp4")
+    assert video.inside == Path("solo.mp4")
+    assert video.relative == Path(tmp_path.name) / "solo.mp4"  # its folder is the game
 
 
 def test_scan_rejects_missing_path_and_non_video_file(tmp_path: Path) -> None:

@@ -8,15 +8,21 @@ invariants 7 and 8 exactly:
   `replace`. Without a callback it refuses. The CLI's callback (`terminal_confirmation`)
   refuses without an interactive terminal; the GUI's is a modal dialog. Nothing skips it.
 - Nothing is deleted by replacing: the original *moves* into
-  `<library root>/.clipdump-quarantine/<same relative path>`, on the same drive (a move to
-  another drive would be a copy plus a delete, so it is refused).
-- Purging deletes quarantined originals only when the user has set a retention period, only
+  `<game folder>/.clipdump-quarantine/<path inside the game folder>`, on the same drive (a
+  move to another drive would be a copy plus a delete, so it is refused).
+- Purging deletes quarantined originals only when the user has set a retention period for the
+  output folder, only originals that were replaced from that output folder, only
   once it has passed, and only while the replacement still passes the resume check (the
   original's modified time, a duration within 0.5 s) and carries clipdump's tag.
 - `restore` puts originals back, and never purges.
 
-The source of truth is the filesystem plus `manifest.json` in the quarantine folder (written
+The source of truth is the filesystem plus `manifest.json` in each quarantine folder (written
 atomically). The vault only logs what happened.
+
+Clients name an output folder; its list of source folders (`sources.py`) says which folders
+have a quarantine. A folder that has one is called a *home* here. Homes made by clipdump 0.4
+lie in the library root instead of the game folder; they are read like any other, stay where
+they are, and nothing new is put in them (unless the two are the same folder).
 """
 
 from __future__ import annotations
@@ -26,7 +32,7 @@ import json
 import os
 import sys
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -35,14 +41,26 @@ from typing import Any, TextIO
 
 from clipdump.core.lock import LOCK_FILENAME, folder_lock
 from clipdump.core.outputs import is_clipdump_output, move_new
+from clipdump.core.paths import (
+    QUARANTINE_DIRNAME,
+    output_filename,
+    path_key,
+    write_json_atomically,
+)
 from clipdump.core.probe import ProbeError, probe
-from clipdump.core.scan import QUARANTINE_DIRNAME
-from clipdump.core.vault import CompressedOutput, Fingerprint, Outcome, Vault, path_key
+from clipdump.core.sources import (
+    UPDATE_FIRST,
+    Layout,
+    SourcesError,
+    load_layout,
+    save_layout,
+)
+from clipdump.core.vault import CompressedOutput, Fingerprint, Outcome, Vault
 from clipdump.core.verify import check_duration
 from clipdump.core.volume import timestamp_tolerance_ns
 
 MANIFEST_NAME = "manifest.json"
-SETTINGS_NAME = "settings.json"
+SETTINGS_NAME = "settings.json"  # clipdump 0.4 kept the retention period here
 CONFIRM_WORD = "replace"
 PURGE_WORD = "purge"
 _FORMAT_VERSION = 1
@@ -88,16 +106,30 @@ class Entry:
 # --- The quarantine folder and its records ----------------------------------------------------
 
 
-def quarantine_root(library_root: Path) -> Path:
-    return Path(library_root) / QUARANTINE_DIRNAME
+def quarantine_root(home: Path) -> Path:
+    return Path(home) / QUARANTINE_DIRNAME
 
 
-def _locked(library_root: Path, action: str) -> contextlib.AbstractContextManager[None]:
+@contextlib.contextmanager
+def _locked(homes: Iterable[Path], action: str) -> Iterator[None]:
     """Held by everything that moves or deletes originals. The manifest is read once, changed
     in memory and saved after each file, so two runs at once would lose each other's entries.
-    Clients hold the output folder's lock too, but two output folders can share one library."""
-    folder = quarantine_root(library_root)
-    return folder_lock(folder / LOCK_FILENAME, folder, action)
+    Clients hold the output folder's lock too, but two output folders can share a game.
+
+    All locks are taken before anything moves, so a busy one means nothing was changed; always
+    in the same order, so two runs can never each wait for the other."""
+    folders = sorted({path_key(h): quarantine_root(h) for h in homes}.items())
+    with contextlib.ExitStack() as stack:
+        for _, folder in folders:
+            stack.enter_context(folder_lock(folder / LOCK_FILENAME, folder, action))
+        yield
+
+
+def _layout(out_dir: Path | str) -> Layout:
+    try:
+        return load_layout(out_dir)
+    except SourcesError as exc:
+        raise QuarantineError(str(exc)) from exc
 
 
 def _now() -> datetime:
@@ -106,18 +138,6 @@ def _now() -> datetime:
 
 def _stamp(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds")
-
-
-def _write_json_atomically(path: Path, data: dict[str, Any]) -> None:
-    """Write to a temp file, flush it to disk, then swap it in: a crash leaves either the
-    old file or the new one, never half of one."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    with temp.open("w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=2)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temp, path)
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -139,9 +159,9 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return data
 
 
-def load_manifest(library_root: Path) -> list[Entry]:
-    """Every entry ever recorded, oldest first. Empty if there is no quarantine yet."""
-    path = quarantine_root(library_root) / MANIFEST_NAME
+def load_manifest(home: Path) -> list[Entry]:
+    """Every entry ever recorded in one folder's quarantine, oldest first."""
+    path = quarantine_root(home) / MANIFEST_NAME
     data = _read_json(path)
     if data is None:
         return []
@@ -153,20 +173,25 @@ def load_manifest(library_root: Path) -> list[Entry]:
         ) from exc
 
 
-def save_manifest(library_root: Path, entries: Sequence[Entry]) -> None:
-    path = quarantine_root(library_root) / MANIFEST_NAME
-    _write_json_atomically(
+def save_manifest(home: Path, entries: Sequence[Entry]) -> None:
+    path = quarantine_root(home) / MANIFEST_NAME
+    write_json_atomically(
         path, {"version": _FORMAT_VERSION, "entries": [asdict(e) for e in entries]}
     )
 
 
-def load_retention(library_root: Path) -> int | None:
-    """The retention period in days, or None (the default: never purge)."""
+def load_entries(out_dir: Path | str) -> list[Entry]:
+    """Every entry in every quarantine this output folder's source folders have, oldest first."""
+    found = [e for home in _layout(out_dir).quarantine_homes() for e in load_manifest(home)]
+    return sorted(found, key=lambda e: e.replaced_at)
+
+
+def legacy_retention(library_root: Path) -> int | None:
+    """The retention period clipdump 0.4 kept in the quarantine folder; the update of an old
+    output folder carries it over to `sources.json`."""
     path = quarantine_root(library_root) / SETTINGS_NAME
     data = _read_json(path)
-    if data is None:
-        return None
-    days = data.get("retention_days")
+    days = None if data is None else data.get("retention_days")
     if days is None:
         return None
     if not isinstance(days, int) or isinstance(days, bool) or days < 0:
@@ -174,20 +199,30 @@ def load_retention(library_root: Path) -> int | None:
     return days
 
 
-def save_retention(library_root: Path, days: int | None) -> None:
+def load_retention(out_dir: Path | str) -> int | None:
+    """The output folder's retention period in days, or None (the default: never purge)."""
+    layout = _layout(out_dir)
+    if layout.legacy_root is not None:
+        return legacy_retention(layout.legacy_root)
+    return layout.retention_days
+
+
+def save_retention(out_dir: Path | str, days: int | None) -> None:
     if days is not None and days < 0:
         raise ValueError("retention days must not be negative")
-    path = quarantine_root(library_root) / SETTINGS_NAME
-    _write_json_atomically(path, {"version": _FORMAT_VERSION, "retention_days": days})
+    try:
+        save_layout(replace(_layout(out_dir), retention_days=days))
+    except SourcesError as exc:
+        raise QuarantineError(str(exc)) from exc
 
 
-def replaced_paths(library_root: Path) -> frozenset[str]:
-    """Path keys of files that are clipdump replacements (replaced, purged or mid-replace),
-    so compress never re-encodes them. Raises QuarantineError if the manifest is damaged."""
+def replacements(homes: Iterable[Path]) -> dict[str, Entry]:
+    """The files that are clipdump replacements (replaced, purged or mid-replace) by path key,
+    so compress never re-encodes them. Raises QuarantineError if a manifest is damaged."""
     live = (State.PENDING, State.REPLACED, State.PURGED)
-    return frozenset(
-        path_key(e.replacement) for e in load_manifest(library_root) if e.state in live
-    )
+    return {
+        path_key(e.replacement): e for home in homes for e in load_manifest(home) if e.state in live
+    }
 
 
 # --- Planning a replace -----------------------------------------------------------------------
@@ -195,6 +230,8 @@ def replaced_paths(library_root: Path) -> frozenset[str]:
 
 @dataclass(frozen=True, slots=True)
 class Candidate:
+    home: Path  # the game folder: its quarantine gets the original
+    game: str
     source: Path
     output: Path
     replacement: Path  # the source's path, with the output's extension
@@ -212,7 +249,7 @@ class Skipped:
 
 @dataclass(frozen=True, slots=True)
 class ReplacePlan:
-    library_root: Path
+    out_dir: Path
     candidates: tuple[Candidate, ...]
     skipped: tuple[Skipped, ...]
 
@@ -226,7 +263,7 @@ class ReplacePlan:
 
     @property
     def freed_bytes(self) -> int:
-        """What the library shrinks by once the quarantined originals are purged."""
+        """What the source folders shrink by once the quarantined originals are purged."""
         return self.source_bytes - self.output_bytes
 
 
@@ -234,33 +271,41 @@ def _same_volume(a: Path, b: Path) -> bool:
     return a.stat().st_dev == b.stat().st_dev
 
 
-def _durations_match(source: Path, output: Path) -> str | None:
-    """None if both probe and their durations are within 0.5 s, else why not."""
+def _not_the_same_clip(source: Path, output: Path) -> str | None:
+    """None if the output is clipdump's and as long as the source, else why not."""
     try:
         src, out = probe(source), probe(output)
     except ProbeError as exc:
         return f"could not be read ({exc})"
     check = check_duration(src.duration, out.duration, 0.5)
-    return None if check.passed else f"lengths differ ({check.detail})"
+    if not check.passed:
+        return f"lengths differ ({check.detail})"
+    if not is_clipdump_output(out):
+        return "the output does not carry clipdump's tag, so it is not the file that was verified"
+    return None
 
 
-def _check_record(record: CompressedOutput, root: Path, q_root: Path) -> Candidate | str:
+def _check_record(record: CompressedOutput, layout: Layout) -> Candidate | str:
     """A Candidate if this vault record can be replaced right now, else the reason not."""
-    source = Path(record.source_root) / record.relative
-    output = Path(record.output_path)
-    if not output.is_absolute():
+    source = record.source
+    if not source.is_absolute() or not Path(record.output_path).is_absolute():
         # Recorded before 0.4.0 made every stored path absolute. Reading it from the current
         # folder could pick a different file, or store a path that restore cannot follow.
         return (
-            f"its output was recorded as a relative path ({output}); to replace it, delete "
-            "that output and compress the file again"
+            f"its output was recorded as a relative path ({record.output_path}); to replace it, "
+            "delete that output and compress the file again"
         )
-    try:
-        relative = source.resolve().relative_to(root)
-    except ValueError:
-        return f"it is outside the library root {root}"
     if path_key(source) != record.fingerprint.path_key:
         return "its recorded path does not match"
+    home = layout.game_folder(source.parent)
+    if home is None:
+        return "it is not in any of the source folders"
+    name = layout.name_of(home)
+    if name.problem:
+        return f"its game folder has no name of its own yet: {name.problem}"
+    # Where the copy belongs now. Not the recorded path: the layout may have changed since.
+    inside = source.relative_to(home)
+    output = layout.out_dir / name.name / inside.with_name(output_filename(inside.name))
     try:
         src_stat = source.stat()
     except OSError:
@@ -277,22 +322,27 @@ def _check_record(record: CompressedOutput, root: Path, q_root: Path) -> Candida
     # The resume check: the output carries the source's mtime and the same duration.
     if abs(out_stat.st_mtime_ns - src_stat.st_mtime_ns) > timestamp_tolerance_ns(output):
         return "the output's modified time does not match the original's"
+    if record.output_bytes is not None and out_stat.st_size != record.output_bytes:
+        return "the output is not the file that was verified (its size changed)"
     if out_stat.st_size >= src_stat.st_size:
         return "the output is not smaller"
     if not _same_volume(source, output):
         return "the output is on a different drive (moving it would mean copying)"
-    if not _same_volume(source, root if not q_root.exists() else q_root):
+    q_root = quarantine_root(home)
+    if not _same_volume(source, q_root if q_root.exists() else home):
         return "the quarantine folder would be on a different drive"
     replacement = source.with_suffix(output.suffix)
     if path_key(replacement) != path_key(source) and replacement.exists():
         return f"{replacement} already exists"
-    quarantined = q_root / relative
+    quarantined = q_root / inside
     if quarantined.exists():
         return f"{quarantined} already exists in the quarantine"
-    why = _durations_match(source, output)
+    why = _not_the_same_clip(source, output)
     if why is not None:
         return why
     return Candidate(
+        home=home,
+        game=name.name,
         source=source,
         output=output,
         replacement=replacement,
@@ -303,17 +353,26 @@ def _check_record(record: CompressedOutput, root: Path, q_root: Path) -> Candida
     )
 
 
-def plan_replace(library_root: Path, records: Iterable[CompressedOutput]) -> ReplacePlan:
+def plan_replace(
+    out_dir: Path | str,
+    records: Iterable[CompressedOutput],
+    *,
+    only: Iterable[Path] | None = None,
+) -> ReplacePlan:
     """Which vault-recorded outputs could replace their originals right now. Changes nothing.
 
     A record qualifies only if its original still has the size and mtime it had when it was
-    compressed, its output still passes the resume check (the original's mtime, a duration
-    within 0.5 s) and is smaller, both are on the library root's drive, and neither the
-    quarantine slot nor the replacement path is taken.
+    compressed; its output still passes the resume check (the original's mtime, a duration
+    within 0.5 s), has the size it was verified with, carries clipdump's tag and is smaller;
+    both are on one drive; and neither the quarantine slot nor the replacement path is taken.
+
+    `only` limits the plan to these files and folders (such as some game folders).
     """
-    root = Path(library_root).resolve()
-    q_root = quarantine_root(root)
-    already = replaced_paths(root)
+    layout = _layout(out_dir)
+    if layout.needs_update:
+        raise QuarantineError(UPDATE_FIRST)
+    wanted = None if only is None else [Path(p).resolve() for p in only]
+    already = replacements(layout.quarantine_homes())
     candidates: list[Candidate] = []
     skipped: list[Skipped] = []
     seen: set[str] = set()
@@ -322,17 +381,18 @@ def plan_replace(library_root: Path, records: Iterable[CompressedOutput]) -> Rep
         if key in seen:
             continue
         seen.add(key)
-        source = Path(record.source_root) / record.relative
+        if wanted is not None and not any(record.source.is_relative_to(w) for w in wanted):
+            continue
         if key in already:
             continue  # this path is itself a replacement (or being replaced)
-        if not source.exists() and not Path(record.output_path).exists():
+        if not record.source.exists() and not Path(record.output_path).exists():
             continue  # both gone: nothing to say
-        result = _check_record(record, root, q_root)
+        result = _check_record(record, layout)
         if isinstance(result, str):
-            skipped.append(Skipped(source, result))
+            skipped.append(Skipped(record.source, result))
         else:
             candidates.append(result)
-    return ReplacePlan(root, tuple(candidates), tuple(skipped))
+    return ReplacePlan(layout.out_dir, tuple(candidates), tuple(skipped))
 
 
 # --- Replacing --------------------------------------------------------------------------------
@@ -443,8 +503,8 @@ def _confirmed(request: ConfirmRequest, confirm: Confirm | None) -> bool:
 
 def confirmation_prompt(plan: ReplacePlan) -> str:
     return (
-        f"Type {CONFIRM_WORD!r} to move {len(plan.candidates)} original(s) into "
-        f"{quarantine_root(plan.library_root)} and put the compressed files in their place: "
+        f"Type {CONFIRM_WORD!r} to move {len(plan.candidates)} original(s) into the "
+        f"{QUARANTINE_DIRNAME} folder of their game and put the compressed files in their place: "
     )
 
 
@@ -462,19 +522,19 @@ def confirm_and_replace(
         raise ReplaceRefused("no way to ask for confirmation was given; nothing was changed")
     if not _confirmed(replace_request(plan), confirm):
         raise ReplaceRefused(f"you did not type {CONFIRM_WORD!r}; nothing was changed")
-    with _locked(plan.library_root, "replace"):
+    with _locked((c.home for c in plan.candidates), "replace"):
         return _replace_all(plan, now or _now(), on_result)
 
 
 def _replace_all(
     plan: ReplacePlan, now: datetime, on_result: Callable[[MoveResult], None] | None
 ) -> list[MoveResult]:
-    root = plan.library_root
-    entries = load_manifest(root)
+    # All manifests are read before the first move: a damaged one must not stop half-way.
+    manifests = {c.home: load_manifest(c.home) for c in plan.candidates}
     results: list[MoveResult] = []
     for candidate in plan.candidates:
         try:
-            result = _replace_one(candidate, root, entries, now)
+            result = _replace_one(candidate, manifests[candidate.home], now)
         except OSError as exc:
             # The manifest could not be written mid-way. Stop: every file moved so far is
             # recorded (at worst as "pending"), and `restore` can put any of them back.
@@ -494,7 +554,7 @@ def _replace_all(
     return results
 
 
-def _replace_one(c: Candidate, root: Path, entries: list[Entry], now: datetime) -> MoveResult:
+def _replace_one(c: Candidate, entries: list[Entry], now: datetime) -> MoveResult:
     """Quarantine one original and move its output into its place, or roll back."""
     # Re-check right before moving: the plan may be minutes old.
     try:
@@ -531,7 +591,7 @@ def _replace_one(c: Candidate, root: Path, entries: list[Entry], now: datetime) 
     # Recorded before anything moves, so a crash midway leaves a trail `restore` can follow.
     entries.append(entry)
     try:
-        save_manifest(root, entries)
+        save_manifest(c.home, entries)
     except OSError as exc:
         entries.pop()
         return MoveResult(c.source, False, f"skipped: could not write the manifest ({exc})")
@@ -540,7 +600,7 @@ def _replace_one(c: Candidate, root: Path, entries: list[Entry], now: datetime) 
         move_new(c.source, c.quarantined)
     except OSError as exc:
         entries.pop()
-        save_manifest(root, entries)
+        save_manifest(c.home, entries)
         return MoveResult(
             c.source, False, f"not replaced: could not quarantine the original ({exc})"
         )
@@ -560,7 +620,7 @@ def _replace_one(c: Candidate, root: Path, entries: list[Entry], now: datetime) 
                 entry,
             )
         entries.pop()
-        save_manifest(root, entries)
+        save_manifest(c.home, entries)
         return MoveResult(c.source, False, f"rolled back: could not move the output ({exc})")
 
     # The output already carries the source's mtime (compress set it); set it again so the
@@ -569,7 +629,7 @@ def _replace_one(c: Candidate, root: Path, entries: list[Entry], now: datetime) 
         os.utime(c.replacement, ns=(stat.st_atime_ns, c.source_mtime_ns))
     done = replace(entry, state=State.REPLACED)
     entries[-1] = done
-    save_manifest(root, entries)
+    save_manifest(c.home, entries)
     return MoveResult(c.source, True, "replaced", done)
 
 
@@ -581,30 +641,48 @@ def _keys(entry: Entry) -> set[str]:
 
 
 def restore(
-    library_root: Path,
+    out_dir: Path | str,
     targets: Sequence[Path] | None = None,
     *,
     now: datetime | None = None,
 ) -> list[MoveResult]:
-    """Put quarantined originals back. `targets` are original or replacement paths; None
-    restores everything. Each replacement moves back to where the output came from (never
+    """Put quarantined originals back, from every quarantine of this output folder's source
+    folders. `targets` are original or replacement paths; None restores everything that was
+    replaced from this output folder. Each replacement moves back into the output folder (never
     over an existing file), then the original moves back to its own path. Never purges
-    anything. Raises LockError if another run is using the quarantine."""
-    root = Path(library_root).resolve()
+    anything. Raises LockError if another run is using one of the quarantines."""
+    layout = _layout(out_dir)
+    if layout.interrupted:  # half of the copies have moved: neither address is right
+        raise QuarantineError(UPDATE_FIRST)
+    homes = layout.quarantine_homes()
     wanted = None if targets is None else {path_key(t) for t in targets}
-    if not quarantine_root(root).is_dir():  # nothing was ever replaced: create nothing
-        return _restore_all(root, [], wanted, now or _now())
-    with _locked(root, "restore"):
-        return _restore_all(root, load_manifest(root), wanted, now or _now())
+    moment = now or _now()
+    with _locked(homes, "restore"):
+        manifests = [(home, load_manifest(home)) for home in homes]
+        results: list[MoveResult] = []
+        matched: set[str] = set()
+        for home, entries in manifests:
+            results += _restore_from(home, entries, layout, wanted, matched, moment)
+    if wanted is not None:
+        for key in sorted(wanted - matched):
+            results.append(MoveResult(Path(key), False, "not found in the quarantine manifest"))
+    return results
 
 
-def _restore_all(
-    root: Path, entries: list[Entry], wanted: set[str] | None, moment: datetime
+def _restore_from(
+    home: Path,
+    entries: list[Entry],
+    layout: Layout,
+    wanted: set[str] | None,
+    matched: set[str],
+    moment: datetime,
 ) -> list[MoveResult]:
     results: list[MoveResult] = []
-    matched: set[str] = set()
     for index, entry in enumerate(entries):
-        if wanted is not None:
+        if wanted is None:
+            if Path(entry.output).is_absolute() and not _replaced_from(entry, layout.out_dir):
+                continue  # another output folder's; naming the file still restores it
+        else:
             hits = wanted & _keys(entry)
             if not hits:
                 continue
@@ -613,20 +691,39 @@ def _restore_all(
             if wanted is not None and entry.state == State.PURGED:
                 results.append(MoveResult(Path(entry.original), False, "the original was purged"))
             continue
-        result = _restore_one(entry, moment)
+        result = _restore_one(entry, _copy_address(entry, layout), moment)
         if result.entry is not None:
             entries[index] = result.entry
-            save_manifest(root, entries)
+            save_manifest(home, entries)
         results.append(result)
-    if wanted is not None:
-        for key in sorted(wanted - matched):
-            results.append(MoveResult(Path(key), False, "not found in the quarantine manifest"))
     return results
 
 
-def _restore_one(entry: Entry, now: datetime) -> MoveResult:
+def _replaced_from(entry: Entry, out_dir: Path) -> bool:
+    """Was this original replaced by a copy from `out_dir`? Says no when unsure."""
+    output = Path(entry.output)
+    return output.is_absolute() and Path(path_key(output)).is_relative_to(path_key(out_dir))
+
+
+def _copy_address(entry: Entry, layout: Layout) -> Path:
+    """Where a restore puts the compressed copy: where this clip's copy belongs today, so that
+    it counts as compressed again. The recorded path if that cannot be said."""
+    recorded, original = Path(entry.output), Path(entry.original)
+    if layout.legacy_root is not None or not _replaced_from(entry, layout.out_dir):
+        return recorded
+    game_folder = layout.game_folder(original.parent)
+    if game_folder is None:
+        return recorded
+    name = layout.name_of(game_folder)
+    if name.problem:
+        return recorded
+    inside = original.relative_to(game_folder)
+    return layout.out_dir / name.name / inside.with_name(output_filename(inside.name))
+
+
+def _restore_one(entry: Entry, output: Path, now: datetime) -> MoveResult:
     original, quarantined = Path(entry.original), Path(entry.quarantined)
-    replacement, output = Path(entry.replacement), Path(entry.output)
+    replacement = Path(entry.replacement)
     restored = replace(entry, state=State.RESTORED, restored_at=_stamp(now))
     if not quarantined.exists():
         if entry.state == State.PENDING and original.exists():
@@ -711,36 +808,43 @@ class PurgeReport:
 
 
 def purge(
-    library_root: Path,
+    out_dir: Path | str,
     *,
     now: datetime | None = None,
     dry_run: bool = False,
     only: frozenset[str] | None = None,
 ) -> PurgeReport:
-    """Permanently delete quarantined originals older than the retention period.
+    """Permanently delete quarantined originals older than the output folder's retention period.
 
-    Does nothing at all unless the user set a retention period. An original is only deleted
-    while its replacement is still good (see `_replacement_problem`), and only from inside the
-    quarantine folder. `only` (entry ids) limits it to those entries:
+    Does nothing at all unless the user set a retention period. Only originals that were
+    replaced from this output folder: another one sharing a game may keep its own for longer. An
+    original is only deleted while its replacement is still good (see `_replacement_problem`),
+    and only from inside the quarantine folder. `only` (entry ids) limits it to those entries:
     after a confirmation, exactly the files the user was shown. Raises LockError if another
-    run is using the quarantine (never for a dry run, which only reads).
+    run is using a quarantine (never for a dry run, which only reads).
     """
-    root = Path(library_root).resolve()
-    if not quarantine_root(root).is_dir():
+    layout = _layout(out_dir)
+    if layout.needs_update:  # the period and the addresses are about to move: wait for that
         return PurgeReport(None, (), dry_run)
-    with contextlib.nullcontext() if dry_run else _locked(root, "purge"):
-        return _purge(root, load_retention(root), now=now, dry_run=dry_run, only=only)
+    homes = layout.quarantine_homes()
+    days = layout.retention_days
+    if days is None or not homes:
+        return PurgeReport(days, (), dry_run)
+    with contextlib.nullcontext() if dry_run else _locked(homes, "purge"):
+        return _purge(layout, homes, days, now=now, dry_run=dry_run, only=only)
 
 
 def retention_preview(
-    library_root: Path, days: int | None, *, now: datetime | None = None
+    out_dir: Path | str, days: int | None, *, now: datetime | None = None
 ) -> PurgeReport:
     """A dry-run purge as if `days` were the retention period, without saving it: what
     setting that period would make due at once."""
-    root = Path(library_root).resolve()
-    if not quarantine_root(root).is_dir():
-        return PurgeReport(days, (), True)
-    return _purge(root, days, now=now, dry_run=True, only=None)
+    layout = _layout(out_dir)
+    if layout.needs_update:
+        raise QuarantineError(UPDATE_FIRST)
+    if days is None:
+        return PurgeReport(None, (), True)
+    return _purge(layout, layout.quarantine_homes(), days, now=now, dry_run=True, only=None)
 
 
 def _replacement_problem(entry: Entry) -> str | None:
@@ -771,23 +875,39 @@ def _replacement_problem(entry: Entry) -> str | None:
 
 
 def _purge(
-    root: Path,
-    days: int | None,
+    layout: Layout,
+    homes: Sequence[Path],
+    days: int,
     *,
     now: datetime | None,
     dry_run: bool,
     only: frozenset[str] | None,
 ) -> PurgeReport:
-    """`purge` with the retention period given instead of read from the settings file."""
-    q_root = quarantine_root(root)
-    if days is None:
-        return PurgeReport(None, (), dry_run)
+    """`purge` with the retention period given instead of read from the settings."""
     moment = now or _now()
+    manifests = [(home, load_manifest(home)) for home in homes]  # a damaged one stops it here
+    results: list[MoveResult] = []
+    for home, entries in manifests:
+        results += _purge_home(home, entries, layout.out_dir, moment, days, dry_run, only)
+    return PurgeReport(days, tuple(results), dry_run)
+
+
+def _purge_home(
+    home: Path,
+    entries: list[Entry],
+    out_dir: Path,
+    moment: datetime,
+    days: int,
+    dry_run: bool,
+    only: frozenset[str] | None,
+) -> list[MoveResult]:
+    q_root = quarantine_root(home)
     cutoff = moment - timedelta(days=days)
-    entries = load_manifest(root)
     results: list[MoveResult] = []
     for index, entry in enumerate(entries):
         if entry.state != State.REPLACED or entry.replaced_time > cutoff:
+            continue
+        if not _replaced_from(entry, out_dir):
             continue
         if only is not None and entry.id not in only:
             continue
@@ -815,9 +935,9 @@ def _purge(
         _remove_empty_parents(quarantined.parent)
         done = replace(entry, state=State.PURGED, purged_at=_stamp(moment))
         entries[index] = done
-        save_manifest(root, entries)
+        save_manifest(home, entries)
         results.append(MoveResult(path, True, f"deleted {quarantined}", done))
-    return PurgeReport(days, tuple(results), dry_run)
+    return results
 
 
 class PurgeRefused(QuarantineError):
@@ -832,7 +952,7 @@ def purge_prompt(preview: PurgeReport) -> str:
 
 
 def confirm_and_purge(
-    library_root: Path,
+    out_dir: Path | str,
     preview: PurgeReport,
     *,
     confirm: Confirm | None,
@@ -845,11 +965,11 @@ def confirm_and_purge(
     callback is given at all.
     """
     _require_purge_confirmation(preview, confirm)
-    return purge(library_root, now=now, only=_ids(preview))
+    return purge(out_dir, now=now, only=_ids(preview))
 
 
 def confirm_and_set_retention(
-    library_root: Path,
+    out_dir: Path | str,
     days: int | None,
     preview: PurgeReport,
     *,
@@ -858,18 +978,18 @@ def confirm_and_set_retention(
 ) -> PurgeReport:
     """Set a new retention period, asking first if it makes originals due at once.
 
-    `preview` is `retention_preview(library_root, days)`. If it would delete nothing, the
+    `preview` is `retention_preview(out_dir, days)`. If it would delete nothing, the
     period is simply saved. Otherwise the user must type `purge`; only then is the period
     saved and exactly the previewed files deleted. Refused or cancelled: PurgeRefused, and
     the previous period stays in place (nothing saved, nothing deleted).
     """
     if preview.removed:
         _require_purge_confirmation(preview, confirm)
-    with _locked(Path(library_root).resolve(), "purge"):
-        save_retention(library_root, days)
+    with _locked(_layout(out_dir).quarantine_homes(), "purge"):
+        save_retention(out_dir, days)
         if not preview.removed:
             return PurgeReport(days, (), dry_run=False)
-        return purge(library_root, now=now, only=_ids(preview))
+        return purge(out_dir, now=now, only=_ids(preview))
 
 
 def _require_purge_confirmation(preview: PurgeReport, confirm: Confirm | None) -> None:
@@ -887,7 +1007,7 @@ def _ids(preview: PurgeReport) -> frozenset[str]:
 
 
 def log_to_vault(
-    vault: Vault, library_root: Path, action: str, results: Sequence[MoveResult]
+    vault: Vault, out_dir: Path | str, action: str, results: Sequence[MoveResult]
 ) -> str | None:
     """Log replace/restore/purge results in the vault, as a run of their own with one outcome
     per file (status `replaced`, `restored`, `purged` or `<action>-failed`). The vault is only a
@@ -895,18 +1015,14 @@ def log_to_vault(
     """
     if not results:
         return None
-    root = Path(library_root).resolve()
     status = {"replace": "replaced", "restore": "restored", "purge": "purged"}[action]
     try:
-        run_id = vault.start_run(
-            source_root=root, out_dir=root, preset=action, encoder="-", audio="-"
-        )
+        layout = load_layout(out_dir)
+        run_id = vault.start_run(out_dir=out_dir, preset=action, encoder="-", audio="-")
         for r in results:
             entry = r.entry
-            try:
-                relative = r.path.resolve().relative_to(root)
-            except ValueError:
-                relative = Path(r.path.name)
+            home = layout.game_folder(r.path.parent) or r.path.parent
+            game = layout.name_of(home).name
             vault.record_outcome(
                 run_id,
                 Outcome(
@@ -915,8 +1031,8 @@ def log_to_vault(
                         entry.original_bytes if entry else 0,
                         entry.original_mtime_ns if entry else 0,
                     ),
-                    game=relative.parts[0] if len(relative.parts) > 1 else root.name,
-                    relative=relative.as_posix(),
+                    game=game,
+                    relative=(Path(game) / r.path.relative_to(home)).as_posix(),
                     status=status if r.ok else f"{action}-failed",
                     preset=action,
                     encoder="-",
@@ -924,6 +1040,8 @@ def log_to_vault(
                     detail=r.detail + (f" (quarantine: {entry.quarantined})" if entry else ""),
                     output_path=entry.replacement if entry else None,
                     output_bytes=entry.replacement_bytes if entry else None,
+                    source_path=r.path,
+                    game_folder=home,
                 ),
             )
         vault.finish_run(run_id, interrupted=False)

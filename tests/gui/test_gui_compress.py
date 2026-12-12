@@ -14,6 +14,7 @@ from pytestqt.qtbot import QtBot
 from clipdump.core.hwdetect import HardwareReport
 from clipdump.core.overview import build_overview
 from clipdump.core.presets import Encoder, get_preset
+from clipdump.core.sources import resolve_scope
 from clipdump.gui.pages import compress
 from clipdump.gui.pages.compress import CompressPage
 from clipdump.gui.session import Session
@@ -32,7 +33,9 @@ def cpu_only(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def ready_page(qtbot: QtBot, session: Session, library: Path, out: Path) -> CompressPage:
     session.set_folders(library, out)
-    session.set_overview(build_overview(library, out, get_preset("balanced")))
+    session.set_overview(
+        build_overview(out, get_preset("balanced"), layout=resolve_scope(out, library).layout)
+    )
     page = CompressPage(session)
     qtbot.addWidget(page)
     page.refresh()  # tests the encoders, as when the page is first shown

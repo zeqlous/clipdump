@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -33,18 +33,13 @@ from clipdump.core.encoder import (
     encode,
     partial_path,
 )
-from clipdump.core.library import (
-    LibraryError,
-    LibraryRoot,
-    resolve_library_root,
-    write_marker,
-)
 from clipdump.core.lock import output_lock
 from clipdump.core.outputs import OutputExistsError
 from clipdump.core.presets import estimate_output_size, skip_reason
 from clipdump.core.probe import MediaInfo, ProbeError, parse_probe_output, run_ffprobe
-from clipdump.core.quarantine import QuarantineError, replaced_paths
-from clipdump.core.scan import VideoFile, output_path, scan
+from clipdump.core.quarantine import QuarantineError, replacements
+from clipdump.core.scan import VideoFile, output_path, scan_layout
+from clipdump.core.sources import Kind, Scope, SourcesError, resolve_scope, save_layout
 from clipdump.core.vault import (
     Fingerprint,
     GameSnapshot,
@@ -97,6 +92,8 @@ class FileResult:
     output_bytes: int | None = None
     elapsed: float = 0.0
     ssim_scores: tuple[float, ...] = ()  # when verification got as far as measuring SSIM
+    # For a file that clipdump put in place of its original: the size that original had.
+    replaced_original_bytes: int | None = None
 
     @property
     def saved_bytes(self) -> int:
@@ -265,6 +262,8 @@ def existing_output(
     """The resume check on its own, for UIs: None if `video` has no output yet, else RESUMED
     (a verified output exists), CONFLICT (another file is in the way) or FAILED (the source
     can't be read). Exactly the check `process_file` makes; reads only, changes nothing."""
+    if video.problem:
+        return FileResult(video, Status.CONFLICT, video.problem)
     final = output_path(video, Path(out_dir).resolve())
     if not final.exists():
         return None
@@ -279,25 +278,29 @@ def process_file(
     hooks: BatchHooks | None = None,
     *,
     session: VaultSession | None = None,
-    replaced: frozenset[str] = frozenset(),
+    replaced: Mapping[str, int] | None = None,
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
 ) -> FileResult:
     """Handle one file end to end. Ctrl+C and Cancelled propagate (after the partial is
     removed).
 
-    `replaced` holds the path keys of files that `clipdump replace` put in place of their
-    originals: those are compressed already and are never re-encoded.
+    `replaced` holds the files that `clipdump replace` put in place of their originals, by path
+    key, with the size of the original: those are compressed already and never re-encoded.
     """
     hooks = hooks or BatchHooks()
     session = session or VaultSession(None, dry_run=options.dry_run)
-    final = output_path(video, out_dir)
+    fp = fingerprint(video)
+    if replaced is not None and fp.path_key in replaced:
+        detail = "replaced by clipdump (original in quarantine)"
+        original = replaced[fp.path_key]
+        return FileResult(video, Status.SKIPPED, detail, replaced_original_bytes=original)
+    if video.problem:  # its copy would share a path with another clip's (invariant 13)
+        return FileResult(video, Status.CONFLICT, video.problem)
 
     # Whether a file is done is read from the filesystem on purpose: the vault is never asked
     # (it only caches the probes this check needs).
-    fp = fingerprint(video)
-    if fp.path_key in replaced:
-        return FileResult(video, Status.SKIPPED, "replaced by clipdump (original in quarantine)")
+    final = output_path(video, out_dir)
     if final.exists():
         tolerance = options.verify.duration_tolerance
         return _check_existing(video, fp, final, tolerance, session, ffprobe)
@@ -417,24 +420,29 @@ def snapshot_rows(result: BatchResult) -> list[GameSnapshot]:
     Built from what the run saw on disk (RESUMED counts as compressed, with the real size of
     its output), so a snapshot is correct even if the vault was deleted before the run.
     """
-    grouped: dict[str, list[FileResult]] = {}
+    grouped: dict[Path, list[FileResult]] = {}
     for r in result.results:
-        grouped.setdefault(r.video.game, []).append(r)
+        grouped.setdefault(r.video.game_folder, []).append(r)
 
     rows: list[GameSnapshot] = []
-    for game, items in grouped.items():
+    for folder, items in grouped.items():
+        swapped = [r for r in items if r.replaced_original_bytes is not None]
         done = [r for r in items if r.status in (Status.COMPRESSED, Status.RESUMED)]
         rows.append(
             GameSnapshot(
-                game=game,
+                game=items[0].video.game,
                 files=len(items),
                 source_bytes=sum(r.video.size_bytes for r in items),
                 compressed_files=len(done),
                 compressed_source_bytes=sum(r.video.size_bytes for r in done),
                 output_bytes=sum(r.output_bytes or 0 for r in done),
-                skipped=sum(1 for r in items if r.status is Status.SKIPPED),
+                skipped=sum(1 for r in items if r.status is Status.SKIPPED) - len(swapped),
                 larger=sum(1 for r in items if r.status in (Status.LARGER, Status.LARGER_KNOWN)),
                 failed=sum(1 for r in items if r.status in (Status.FAILED, Status.CONFLICT)),
+                replaced_files=len(swapped),
+                replaced_source_bytes=sum(r.replaced_original_bytes or 0 for r in swapped),
+                replaced_bytes=sum(r.video.size_bytes for r in swapped),
+                folder=str(folder),
             )
         )
     return rows
@@ -455,84 +463,94 @@ def _outcome(result: FileResult, options: BatchOptions) -> Outcome:
         output_bytes=result.output_bytes,
         ssim_scores=result.ssim_scores,
         elapsed=result.elapsed,
+        source_path=result.video.path,
+        game_folder=result.video.game_folder,
     )
 
 
-def check_paths(
-    path: Path | str, out_dir: Path | str, library_root: Path | str | None = None
-) -> LibraryRoot:
-    """Validate the source/output/library-root combination and return the library root.
+def check_scope(
+    out_dir: Path | str,
+    targets: Path | str | Iterable[Path | str] | None = None,
+    kind: Kind | None = None,
+) -> Scope:
+    """Work out what a run would cover (see `sources.resolve_scope`), writing nothing.
 
     Public so a caller can check *before* creating anything under `out_dir` (such as the
-    vault), which would otherwise land inside the source tree.
+    vault), which would otherwise land inside a source folder.
     """
     try:
-        return resolve_library_root(path, out_dir, library_root)
-    except LibraryError as exc:
+        return resolve_scope(out_dir, targets, kind=kind)
+    except SourcesError as exc:
         raise BatchError(str(exc)) from exc
 
 
 def run_batch(
-    path: Path | str,
+    targets: Path | str | Iterable[Path | str] | None,
     out_dir: Path | str,
     options: BatchOptions,
     hooks: BatchHooks | None = None,
     *,
     vault: Vault | None = None,
-    library_root: Path | str | None = None,
+    kind: Kind | None = None,
     only: Collection[Path] | None = None,
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
 ) -> BatchResult:
-    """Process every video under `path`, mirroring the folder structure into `out_dir`.
+    """Compress the clips of `targets` (files and folders; None: every source folder) into
+    `out_dir`, each at `<out>/<its game>/<path inside the game folder>`.
 
     A failure in one file is recorded and the run continues. Ctrl+C (or cancelling
     `hooks.cancel`) stops the run and returns what was done so far with `interrupted=True`.
 
-    `only` limits the run to these files and folders (each a file under `path`, or a folder
-    whose videos are all included). Output paths do not change; a run limited this way never
-    stores a storage snapshot, since it did not see the whole library.
-
-    Output paths are relative to the library root (see `library.py`), which a real run
-    records under `out_dir`. `library_root` overrides it.
+    A target that no source folder contains yet is added to the output folder's list, as `kind`
+    or as what it looks like (see `sources.py`). Where a clip goes does not depend on how it
+    was reached, so neither `targets` nor `only` (a further limit to these files and folders)
+    changes an output path.
 
     With a `vault`, probes are cached, outcomes are logged, files that came out larger last
     time (same file, same settings) are not retried unless `options.retry_larger`, and a
-    complete run over a folder stores a per-game storage snapshot. The caller owns the vault
-    (opens and closes it); a dry run only reads from it.
+    complete run stores a storage snapshot of every game it saw all clips of. The caller owns
+    the vault (opens and closes it); a dry run only reads from it.
 
     A real run holds the output folder's lock (see `lock.py`): raises LockError, with nothing
     written, if another run is using that folder.
     """
     hooks = hooks or BatchHooks()
-    source = Path(path)
+    if targets is not None and not isinstance(targets, str | Path):
+        targets = list(targets)
     # Absolute from here on: output paths end up in the vault and the quarantine manifest,
     # which are read later from whatever folder the user happens to be in.
     out = Path(out_dir).resolve()
-    library = check_paths(source, out, library_root)
-    root = library.path
+    check_scope(out, targets, kind)  # before the lock creates anything under a bad output folder
 
-    files = scan(source, exclude=out, root=root)  # never rescan our own results
-    if only is not None:
-        files = select_files(files, only)
     # A dry run only reads, so it may run next to anything.
     with nullcontext() if options.dry_run else output_lock(out, "compress"):
+        scope = check_scope(out, targets, kind)  # again: now nobody else can change the list
+        layout = scope.layout
+        files = scan_layout(layout, scope.targets)
+        if only is not None:
+            files = select_files(files, only)
         try:
-            replaced = replaced_paths(root)
+            entries = replacements(layout.quarantine_homes())
         except QuarantineError as exc:
             raise BatchError(str(exc)) from exc
-        if library.needs_write and files and not options.dry_run:
-            try:
-                write_marker(out, root)
-            except OSError as exc:
-                raise BatchError(f"could not record the library root under {out}: {exc}") from exc
+        replaced = {key: e.original_bytes for key, e in entries.items()}
+        if files and not options.dry_run:
+            # On record before the first file is written, so no other game can get these names.
+            named = layout.with_recorded(dict.fromkeys(v.game_folder for v in files))
+            if scope.added or named != layout:
+                try:
+                    save_layout(named)
+                except SourcesError as exc:
+                    raise BatchError(str(exc)) from exc
         result = BatchResult(dry_run=options.dry_run)
         session = VaultSession(vault, dry_run=options.dry_run)
+        complete: set[Path] = set()
         if session.writable:
+            complete = complete_games(files, scan_layout(layout))
             enc = options.encode
             session.run_id = session.call(
                 lambda v: v.start_run(
-                    source_root=root,
                     out_dir=out,
                     preset=enc.preset.name,
                     encoder=enc.encoder.value,
@@ -566,10 +584,17 @@ def run_batch(
         except (KeyboardInterrupt, Cancelled):
             result.interrupted = True
 
-        whole_library = source.is_dir() and source.resolve() == root and only is None
-        _finish_run(session, result, root, whole_library=whole_library)
+        _finish_run(session, result, complete)
         result.vault_warning = session.warning
         return result
+
+
+def complete_games(files: Iterable[VideoFile], everything: Iterable[VideoFile]) -> set[Path]:
+    """The game folders whose clips are all in `files`. Only these may get a snapshot: a run
+    on part of a game would record a misleadingly small size for it."""
+    chosen = {v.path for v in files}
+    touched = {v.game_folder for v in files}
+    return touched - {v.game_folder for v in everything if v.path not in chosen}
 
 
 def select_files(files: list[VideoFile], only: Collection[Path]) -> list[VideoFile]:
@@ -590,18 +615,16 @@ def _record(session: VaultSession, result: FileResult, options: BatchOptions) ->
     session.write(lambda v: v.record_outcome(run_id, outcome))
 
 
-def _finish_run(
-    session: VaultSession, result: BatchResult, root: Path, *, whole_library: bool
-) -> None:
-    """Close the run's log entry, and snapshot storage if the run saw the whole library.
+def _finish_run(session: VaultSession, result: BatchResult, complete: set[Path]) -> None:
+    """Close the run's log entry, and snapshot the games the run saw completely.
 
-    No snapshot after Ctrl+C, or for a run on one file or a subfolder: each would record a
-    misleadingly small "library size".
+    No snapshot after Ctrl+C: the clips that were not reached would be missing from it.
     """
     run_id = session.run_id
     if run_id is None:
         return
     session.write(lambda v: v.finish_run(run_id, interrupted=result.interrupted))
-    if whole_library and not result.interrupted:
-        rows = snapshot_rows(result)
-        session.write(lambda v: v.add_snapshot(run_id, root, rows))
+    if not result.interrupted:
+        rows = [row for row in snapshot_rows(result) if Path(row.folder) in complete]
+        if rows:
+            session.write(lambda v: v.add_snapshot(run_id, rows))

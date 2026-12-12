@@ -97,3 +97,8 @@ def test_the_choice_is_recorded_under_the_lock(
     assert load_layout(layout.out_dir).sources == ()
     setup.finish(layout)
     assert load_layout(layout.out_dir) == layout
+
+
+def test_a_folder_that_is_not_there_cannot_be_added(tmp_path: Path) -> None:
+    with pytest.raises(SourcesError):
+        preview_add(no_output_yet(), tmp_path / "missing", Kind.GAME)

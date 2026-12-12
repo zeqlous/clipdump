@@ -44,7 +44,7 @@ from clipdump.core.quarantine import (
     save_retention,
 )
 from clipdump.core.scan import scan
-from clipdump.core.sources import Kind, journal_path, load_layout, save_layout
+from clipdump.core.sources import Kind, Source, journal_path, load_layout, save_layout
 from clipdump.core.vault import CompressedOutput, Vault, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
@@ -1035,3 +1035,122 @@ def test_an_interrupted_edit_deletes_no_original_that_is_due(lib: Library) -> No
     assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
     journal_path(lib.out).unlink()
     assert len(purge(lib.out, now=NOW).removed) == 2  # they were due
+
+
+# --- Guards that only matter when something changed after the fact ----------------------------
+
+
+def take_the_name_away(lib: Library, tmp_path: Path) -> None:
+    """Another folder called Game comes first in the list, and neither name is on record."""
+    rival = tmp_path / "other" / "Game"
+    rival.mkdir(parents=True)
+    shutil.copy2(lib.source(), rival / "z.mp4")
+    layout = load_layout(lib.out)
+    sources = (Source(rival.resolve(), Kind.GAME), *layout.sources)
+    save_layout(dataclasses.replace(layout, sources=sources, games=()))
+
+
+def test_a_game_without_a_name_of_its_own_is_not_replaced(lib: Library, tmp_path: Path) -> None:
+    take_the_name_away(lib, tmp_path)
+    plan = lib.plan()
+    assert plan.candidates == ()
+    assert all("no name of its own" in s.reason for s in plan.skipped)
+
+
+def test_restore_keeps_the_recorded_place_of_a_game_without_a_name(
+    lib: Library, tmp_path: Path
+) -> None:
+    lib.replace_all()
+    before = lib.out / "Before" / "a.mp4"  # where this copy came from, under an earlier name
+    entries = load_manifest(lib.home)
+    q.save_manifest(
+        lib.home,
+        [
+            dataclasses.replace(e, output=str(before)) if e.original.endswith("a.mp4") else e
+            for e in entries
+        ],
+    )
+    take_the_name_away(lib, tmp_path)
+    restore(lib.out, [lib.source()])
+    assert before.is_file() and not lib.output().exists()
+
+
+@pytest.mark.parametrize("changed", ["original", "output"])
+def test_a_file_that_changed_after_the_plan_is_not_moved(lib: Library, changed: str) -> None:
+    plan = lib.plan()
+    path = lib.source() if changed == "original" else lib.output()
+    with path.open("ab") as handle:
+        handle.write(b"more")
+    results = confirm_and_replace(plan, confirm=lambda _request: "replace", now=NOW)
+    (refused,) = [r for r in results if not r.ok]
+    assert f"the {changed} changed since the plan" in refused.detail
+    assert lib.source().is_file() and lib.output().is_file() and not lib.quarantined().exists()
+
+
+def test_the_manifest_is_written_before_the_original_moves(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_record: list[bool] = []
+    move = q.move_new
+
+    def watched(old: Path, new: Path) -> None:
+        if old.parent == lib.home:
+            on_record.append(any(e.original == str(old) for e in load_manifest(lib.home)))
+        move(old, new)
+
+    monkeypatch.setattr(q, "move_new", watched)
+    lib.replace_all()
+    assert on_record == [True, True]
+
+
+def test_plan_skips_an_output_that_is_not_smaller(lib: Library) -> None:
+    stat = lib.output().stat()
+    with lib.output().open("ab") as handle:
+        handle.write(bytes(lib.source().stat().st_size))
+    os.utime(lib.output(), ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    records = [dataclasses.replace(r, output_bytes=None) for r in lib.records()]
+    (skipped,) = plan_replace(lib.out, records).skipped
+    assert skipped.reason == "the output is not smaller"
+
+
+def test_plan_skips_an_original_whose_quarantine_place_is_taken(lib: Library) -> None:
+    lib.quarantined().parent.mkdir(parents=True)
+    lib.quarantined().write_bytes(b"an earlier original")
+    (skipped,) = lib.plan().skipped
+    assert "already exists in the quarantine" in skipped.reason
+
+
+def test_plan_skips_a_clip_whose_new_name_is_taken(tmp_path: Path, tiny_clip: Path) -> None:
+    """c.avi becomes c.mkv; a c.mkv that turned up meanwhile is in the way."""
+    home = tmp_path / "lib" / "Game"
+    home.mkdir(parents=True)
+    shutil.copy2(tiny_clip, home / "c.avi")
+    out = tmp_path / "out"
+    with Vault.open(default_vault_path(out)) as vault:
+        run_batch(tmp_path / "lib", out, OPTIONS, vault=vault)
+        records = vault.compressed_outputs()
+    (home / "c.mkv").write_bytes(b"something else")
+    plan = plan_replace(out, records)
+    assert plan.candidates == ()
+    assert "c.mkv already exists" in plan.skipped[0].reason
+
+
+def test_restore_leaves_a_file_that_is_no_longer_the_replacement(lib: Library) -> None:
+    lib.replace_all()
+    lib.source().write_bytes(b"a new recording under the old name")
+    restore(lib.out, [lib.source()])
+    assert lib.source().read_bytes() == b"a new recording under the old name"
+    assert lib.quarantined().is_file()
+
+
+def test_typing_purge_deletes_only_what_was_shown(lib: Library) -> None:
+    """An original replaced while the question was open was never on the list."""
+    only_a = [r for r in lib.records() if r.source.name == "a.mp4"]
+    confirm_and_replace(plan_replace(lib.out, only_a), confirm=lambda _r: "replace", now=NOW)
+    later = NOW + timedelta(days=2)
+    preview = q.retention_preview(lib.out, 1, now=later)
+    assert len(preview.removed) == 1
+    confirm_and_replace(lib.plan(), confirm=lambda _r: "replace", now=NOW)
+    q.confirm_and_set_retention(lib.out, 1, preview, confirm=lambda _r: "purge", now=later)
+    assert not lib.quarantined("a.mp4").exists()
+    assert lib.quarantined("b.mp4").is_file()

@@ -630,3 +630,11 @@ def test_two_copies_are_never_planned_onto_one_target(tmp_path: Path) -> None:
     moves, left = migrate._in_order(wanted, tmp_path)  # pyright: ignore[reportPrivateUsage]
     assert [m.old for m in moves] == [Path("a.mp4")]
     assert [x.path for x in left] == [Path("b.mp4")]
+
+
+def test_a_name_on_record_still_says_whose_copies_these_are(new: Old) -> None:
+    """The folder was taken off the list and comes back under another name."""
+    listed = load_layout(new.out)
+    save_layout(listed.without_source(new.root))
+    back = load_layout(new.out).with_source(new.root, Kind.GAME).with_name(new.root, "Again")
+    assert {m.new.parts[0] for m in plan_edit(back).moves} == {"Again"}

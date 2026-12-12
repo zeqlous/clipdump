@@ -217,6 +217,19 @@ def test_a_flagged_game_gets_a_name_of_its_own(tmp_path: Path) -> None:
     }
 
 
+def test_a_chosen_name_can_never_be_one_that_is_in_use(tmp_path: Path, captures: Path) -> None:
+    """In any case, and also when the other game has the name by choice, not by its folder."""
+    apex, valorant = captures / "Apex Legends", captures / "Valorant"
+    listed = layout(tmp_path, (captures, Kind.COLLECTION))
+    with pytest.raises(SourcesError, match="already used"):
+        listed.with_name(valorant, "apex LEGENDS")
+    chosen = listed.with_name(apex, "Shooter")
+    for taken in ("Shooter", "SHOOTER"):
+        with pytest.raises(SourcesError, match="already used"):
+            chosen.with_name(valorant, taken)
+    assert chosen.with_name(apex, "SHOOTER").name_of(apex).name == "SHOOTER"  # its own
+
+
 def test_a_collection_called_like_one_of_its_games(tmp_path: Path) -> None:
     root = touch(tmp_path / "Apex", "loose.mp4", "Apex/a.mp4")
     listed = layout(tmp_path, (root, Kind.COLLECTION))
@@ -362,6 +375,17 @@ def test_a_single_file_adds_the_folder_it_is_in(tmp_path: Path, captures: Path) 
     assert scope.added == (Source(captures / "Apex Legends", Kind.GAME),)
     again = resolve_scope(tmp_path / "out", [captures, captures / "Apex Legends" / "a.mp4"])
     assert [s.path for s in again.added] == [captures]
+
+
+def test_a_listed_folder_is_not_added_again(tmp_path: Path, captures: Path) -> None:
+    """Naming part of a listed folder, or the folder itself, only limits the run."""
+    apex = touch(tmp_path / "Own", "2025/a.mp4", "2026/b.mp4")  # looks like a collection
+    recorded = layout(tmp_path, (captures, Kind.COLLECTION), (apex, Kind.GAME))
+    save_layout(recorded)
+    for target in (captures, captures / "Valorant", apex, apex / "2025"):
+        scope = resolve_scope(recorded.out_dir, target)
+        assert scope.added == () and scope.layout == recorded, target
+        assert scope.targets == (target,)
 
 
 def test_without_folders_there_is_nothing_to_run_on(tmp_path: Path) -> None:

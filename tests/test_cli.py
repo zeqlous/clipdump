@@ -651,6 +651,9 @@ def test_migrate_finishes_or_undoes_an_interrupted_update(
     assert stopped.exit_code == 2 and "clipdump migrate" in plain(stopped)
     monkeypatch.setattr(cli, "_is_interactive", lambda: True)
     args = ["migrate", "--out", str(out), *(["--undo"] if undo else [])]
+    refused = runner.invoke(app, args, input="n\n")
+    assert refused.exit_code == 1 and "Nothing was changed" in plain(refused)
+    assert (out / "Game" / "clip.mp4").is_file() and migrate.is_interrupted(out)
     result = runner.invoke(app, args, input="y\n")
     assert result.exit_code == 0, plain(result)
     assert (out / "clip.mp4").is_file() is undo

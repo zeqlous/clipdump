@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -41,11 +42,13 @@ from clipdump.core.quarantine import (
     purge,
     quarantine_root,
     restore,
+    retention_preview,
 )
 from clipdump.core.sources import (
     Kind,
     Layout,
     Source,
+    SourcesError,
     journal_path,
     load_layout,
     marker_path,
@@ -123,6 +126,28 @@ MOVED = {
     "2025/c.mp4": "Apex/2025/c.mp4",
     "Apex/a.mp4": "Apex/Apex/a.mp4",
 }
+
+
+LATER = datetime(2026, 12, 12, tzinfo=UTC)
+
+
+def replaced_by_0_4(game: Old) -> Path:
+    """Replace b.mp4 the way 0.4 did, with the manifest it wrote. Returns the original."""
+    clip, copy, folder = game.root / "b.mp4", game.out / "b.mp4", quarantine_root(game.root)
+    folder.mkdir()
+    sizes = clip.stat().st_size, copy.stat().st_size
+    mtime = clip.stat().st_mtime_ns
+    clip.rename(folder / "b.mp4")
+    copy.rename(clip)
+    entry = {
+        "id": "1", "original": str(clip), "quarantined": str(folder / "b.mp4"),
+        "replacement": str(clip), "output": str(copy),
+        "original_bytes": sizes[0], "replacement_bytes": sizes[1],
+        "original_mtime_ns": mtime, "replaced_at": "2026-12-01T00:00:00+00:00",
+        "state": "replaced", "restored_at": None, "purged_at": None,
+    }  # fmt: skip
+    (folder / "manifest.json").write_text(json.dumps({"version": 1, "entries": [entry]}), "utf-8")
+    return folder / "b.mp4"
 
 
 def moved(before: dict[str, int]) -> dict[str, int]:
@@ -233,6 +258,50 @@ def test_compress_replace_and_purge_are_off_until_the_update_is_done(game: Old) 
     assert {f.state for f in overview.files} == {FileState.COMPRESSED}
 
 
+def test_every_door_to_the_old_layout_is_shut_by_itself(
+    game: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each of these refuses on its own, not because something it calls later would."""
+    folder = quarantine_root(game.root)
+    folder.mkdir()
+    (folder / "settings.json").write_text('{"version": 1, "retention_days": 1}', "utf-8")
+    layout, before = load_layout(game.out), game.copies()
+    with pytest.raises(SourcesError, match="has to be updated first"):
+        resolve_scope(game.out)
+    with pytest.raises(SourcesError, match="has to be updated first"):
+        save_layout(layout)
+    with pytest.raises(QuarantineError, match="has to be updated first"):
+        retention_preview(game.out, 1)
+    with pytest.raises(MigrationError, match="has to be updated first"):
+        plan_edit(layout)
+    assert not sources_path(game.out).exists() and game.copies() == before
+
+
+def test_an_old_output_folder_deletes_no_original_that_is_due(game: Old) -> None:
+    original = replaced_by_0_4(game)
+    (quarantine_root(game.root) / "settings.json").write_text(
+        '{"version": 1, "retention_days": 1}', "utf-8"
+    )
+    assert load_retention(game.out) == 1
+    assert purge(game.out, now=LATER).results == ()
+    assert original.is_file()
+    apply(plan_update(game.out, Kind.GAME))
+    assert len(purge(game.out, now=LATER, dry_run=True).results) == 1  # it really was due
+
+
+def test_a_video_that_only_shares_the_name_of_a_clip_stays(game: Old, clip_hevc_low: Path) -> None:
+    """Not clipdump's (no tag) and not from that moment: somebody else put it there."""
+    mine = game.out / "b.mp4"
+    shutil.copyfile(clip_hevc_low, mine)
+    content = mine.read_bytes()
+    plan = plan_update(game.out, Kind.GAME)
+    assert [(x.path.as_posix(), x.reason) for x in plan.left] == [
+        ("b.mp4", "clipdump did not make it")
+    ]
+    apply(plan)
+    assert mine.read_bytes() == content
+
+
 def test_the_retention_period_is_carried_over(game: Old) -> None:
     folder = quarantine_root(game.root)
     folder.mkdir()
@@ -245,20 +314,8 @@ def test_the_retention_period_is_carried_over(game: Old) -> None:
 def test_originals_replaced_before_the_update_can_be_restored_after_it(game: Old) -> None:
     """The manifest here is what 0.4 wrote: the copy's old address in `output`."""
     old_output = game.out / "b.mp4"
-    original = (game.root / "b.mp4").read_bytes()
-    folder = quarantine_root(game.root)
-    folder.mkdir()
-    (game.root / "b.mp4").rename(folder / "b.mp4")
-    size = old_output.stat().st_size
-    old_output.rename(game.root / "b.mp4")
-    entry = {
-        "id": "1", "original": str(game.root / "b.mp4"), "quarantined": str(folder / "b.mp4"),
-        "replacement": str(game.root / "b.mp4"), "output": str(old_output),
-        "original_bytes": len(original), "replacement_bytes": size,
-        "original_mtime_ns": 1, "replaced_at": "2026-12-01T00:00:00+00:00",
-        "state": "replaced", "restored_at": None, "purged_at": None,
-    }  # fmt: skip
-    (folder / "manifest.json").write_text(json.dumps({"version": 1, "entries": [entry]}), "utf-8")
+    original, size = (game.root / "b.mp4").read_bytes(), old_output.stat().st_size
+    replaced_by_0_4(game)
 
     apply(plan_update(game.out, Kind.GAME))
     (restored,) = restore(game.out, None)
@@ -454,6 +511,26 @@ def test_a_damaged_journal_moves_nothing(
         with pytest.raises(MigrationError, match="damaged"):
             action(game.out)
     assert game.copies() == before and journal.exists()
+
+
+@pytest.mark.parametrize("action", [resume, rollback])
+def test_an_interrupted_move_blocks_other_work_and_waits_for_it(
+    game: Old,
+    monkeypatch: pytest.MonkeyPatch,
+    held_elsewhere: Callable[..., AbstractContextManager[None]],
+    action: Callable[[Path], object],
+) -> None:
+    plan = plan_update(game.out, Kind.GAME)
+    with monkeypatch.context() as patched:
+        crash_after(patched, 2)
+        with pytest.raises(Crash):
+            apply(plan)
+    before = game.copies()
+    with pytest.raises(MigrationError, match="finish or undo that first"):
+        plan_update(game.out, Kind.GAME)  # a new plan would forget the half that has moved
+    with held_elsewhere(game.out, "migrate"), pytest.raises(LockError):
+        action(game.out)
+    assert game.copies() == before and is_interrupted(game.out)
 
 
 def test_nothing_to_finish(tmp_path: Path) -> None:

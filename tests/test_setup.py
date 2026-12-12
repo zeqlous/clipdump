@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from clipdump.core import setup
+from clipdump.core.lock import LockError
 from clipdump.core.setup import check_output, no_output_yet, preview_add
 from clipdump.core.sources import Kind, Source, SourcesError, load_layout, save_layout
 
@@ -82,3 +85,15 @@ def test_notes_about_the_output_folder(tmp_path: Path, monkeypatch: pytest.Monke
     assert any("3.0 GB are free" in note for note in check_output(out, chosen).notes)
     monkeypatch.setattr(setup, "on_other_drive", lambda _folder, _out: True)
     assert any("not replace their originals" in note for note in check_output(out, chosen).notes)
+
+
+def test_the_choice_is_recorded_under_the_lock(
+    tmp_path: Path, held_elsewhere: Callable[..., AbstractContextManager[None]]
+) -> None:
+    apex = touch(tmp_path / "Apex", "a.mp4")
+    layout = load_layout(tmp_path / "out").with_source(apex, Kind.GAME)
+    with held_elsewhere(layout.out_dir, "compress"), pytest.raises(LockError):
+        setup.finish(layout)
+    assert load_layout(layout.out_dir).sources == ()
+    setup.finish(layout)
+    assert load_layout(layout.out_dir) == layout

@@ -13,6 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QComboBox, QFrame, QGridLayout, QWidget
 
+from clipdump.core.lock import LockError
 from clipdump.core.migrate import (
     Move,
     MovePlan,
@@ -30,6 +31,7 @@ from clipdump.core.setup import (
     FoundGame,
     check_output,
     describe_games,
+    finish,
     no_output_yet,
     on_other_drive,
 )
@@ -42,7 +44,6 @@ from clipdump.core.sources import (
     SourcesError,
     check_folder,
     detect_kind,
-    save_layout,
 )
 from clipdump.core.units import format_size
 from clipdump.gui import dialogs, folder_dialogs
@@ -274,8 +275,8 @@ class FoldersPage(Page):
         if setup is None or setup.out_dir is None or not setup.layout.sources:
             return
         try:
-            save_layout(setup.layout)
-        except (SourcesError, OSError) as exc:
+            finish(setup.layout)
+        except (LockError, SourcesError, OSError) as exc:
             self.show_error(exc)
             return
         self.setup = None

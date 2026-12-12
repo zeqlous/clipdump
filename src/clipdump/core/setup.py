@@ -1,6 +1,6 @@
 """What choosing folders would mean, before anything is written: which games a new source folder
 gives and where their copies go, and what to know about an output folder. Backs the GUI's
-Folders page. Read-only, and quick: it looks at names, not into the clips."""
+Folders page. Quick: it looks at names, not into the clips. Only `finish` writes."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from clipdump.core.lock import output_lock
 from clipdump.core.paths import VAULT_DIRNAME, path_key
 from clipdump.core.sources import (
     Coverage,
@@ -19,6 +20,7 @@ from clipdump.core.sources import (
     check_folder,
     count_clips,
     load_layout,
+    save_layout,
     suggest_name,
 )
 from clipdump.core.units import format_size
@@ -134,6 +136,13 @@ def check_output(out_dir: Path, chosen: Layout) -> OutputCheck:
             "but an empty folder is easier to keep track of."
         )
     return OutputCheck(layout, known, tuple(notes))
+
+
+def finish(layout: Layout) -> None:
+    """Record the folders chosen at the first start. Raises LockError if another run is using
+    the output folder (it may be recording names at this moment), SourcesError if it fails."""
+    with output_lock(layout.out_dir, "update"):
+        save_layout(layout)
 
 
 def no_output_yet() -> Layout:

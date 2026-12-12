@@ -44,7 +44,7 @@ from clipdump.core.quarantine import (
     save_retention,
 )
 from clipdump.core.scan import scan
-from clipdump.core.sources import Kind, load_layout, save_layout
+from clipdump.core.sources import Kind, journal_path, load_layout, save_layout
 from clipdump.core.vault import CompressedOutput, Vault, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
@@ -640,11 +640,7 @@ def test_a_replaced_file_that_lost_its_tag_is_still_not_reencoded(lib: Library) 
     """Remuxed by another tool without metadata: only the manifest still knows the file."""
     lib.replace_all()
     for name in ("a.mp4", "b.mp4"):
-        stripped = lib.source(name).with_name("stripped.mp4")
-        cmd = ["ffmpeg", "-v", "error", "-i", str(lib.source(name)), "-map", "0", "-c", "copy"]
-        subprocess.run([*cmd, "-map_metadata", "-1", str(stripped)], check=True)
-        stripped.replace(lib.source(name))
-        assert OUTPUT_TAG not in probe(lib.source(name)).tags
+        strip_tag(lib.source(name))
     result = run_batch(lib.root, lib.out, OPTIONS)
     assert {r.detail for r in result.results} == {"replaced by clipdump (original in quarantine)"}
     assert not lib.output("a.mp4").exists()
@@ -915,9 +911,8 @@ def test_purge_only_deletes_what_its_own_output_folder_replaced(
     assert len(purge(lib.out, now=NOW).removed) == 2
 
 
-def test_a_quarantine_from_0_4_in_the_folder_above_still_works(lib: Library) -> None:
-    """Its originals were kept in <library root>/.clipdump-quarantine/<game>/..."""
-    lib.replace_all(now=NOW - timedelta(days=10))
+def quarantine_from_0_4(lib: Library) -> None:
+    """Move the originals to where 0.4 kept them: one quarantine in the library root."""
     old = quarantine_root(lib.root)
     (old / "Game").mkdir(parents=True)
     entries = []
@@ -927,6 +922,12 @@ def test_a_quarantine_from_0_4_in_the_folder_above_still_works(lib: Library) -> 
         entries.append(dataclasses.replace(e, quarantined=str(target)))
     q.save_manifest(lib.root, entries)
     shutil.rmtree(quarantine_root(lib.home))
+
+
+def test_a_quarantine_from_0_4_in_the_folder_above_still_works(lib: Library) -> None:
+    """Its originals were kept in <library root>/.clipdump-quarantine/<game>/..."""
+    lib.replace_all(now=NOW - timedelta(days=10))
+    quarantine_from_0_4(lib)
 
     result = run_batch(None, lib.out, OPTIONS)
     assert {r.detail for r in result.results} == {"replaced by clipdump (original in quarantine)"}
@@ -955,3 +956,82 @@ def test_a_source_folder_taken_off_the_list_keeps_its_originals_restorable(lib: 
     assert all(r.ok for r in restore(lib.out, None))
     assert lib.source("a.mp4").read_bytes() == lib.originals["a.mp4"]
     assert lib.output("a.mp4").is_file()
+
+
+def test_originals_kept_in_a_collection_stay_known_after_it_is_taken_off_the_list(
+    lib: Library,
+) -> None:
+    """0.4 kept them in the library root, which is no game: only `old_homes` remembers it."""
+    lib.replace_all()
+    quarantine_from_0_4(lib)
+    root = lib.root.resolve()
+    layout = load_layout(lib.out).without_source(root)
+    assert layout.old_homes == (root,)
+    save_layout(layout)
+    assert load_layout(lib.out).quarantine_homes() == [root]
+    assert all(r.ok for r in restore(lib.out, None))
+    assert lib.source("a.mp4").read_bytes() == lib.originals["a.mp4"]
+
+
+def strip_tag(video: Path) -> None:
+    """Remux without metadata, as another tool might: only the manifest still knows the file."""
+    stripped = video.with_name("stripped.mp4")
+    cmd = ["ffmpeg", "-v", "error", "-i", str(video), "-map", "0", "-c", "copy"]
+    subprocess.run([*cmd, "-map_metadata", "-1", str(stripped)], check=True)
+    stripped.replace(video)
+    assert OUTPUT_TAG not in probe(video).tags
+
+
+def test_compress_knows_the_replaced_files_of_every_game(two: TwoGames) -> None:
+    two.replace_all()
+    videos = (two.source("a.mp4"), two.source("b.mp4"), two.other / "c.mp4")
+    for video in videos:
+        strip_tag(video)
+    result = run_batch(None, two.out, OPTIONS)
+    assert len(result.results) == 3
+    assert {r.detail for r in result.results} == {"replaced by clipdump (original in quarantine)"}
+
+
+@pytest.mark.parametrize(
+    ("state", "counts"),
+    [(State.PENDING, True), (State.REPLACED, True), (State.PURGED, True), (State.RESTORED, False)],
+)
+def test_which_replacements_are_never_compressed_again(
+    lib: Library, state: State, counts: bool
+) -> None:
+    """Deleting the original does not make its replacement a source, nor does a crash halfway."""
+    lib.replace_all()
+    entries = [dataclasses.replace(e, state=state) for e in load_manifest(lib.home)]
+    q.save_manifest(lib.home, entries)
+    assert len(q.replacements([lib.home])) == (2 if counts else 0)
+
+
+def test_a_run_records_the_names_it_writes_under(tmp_path: Path, tiny_clip: Path) -> None:
+    """Also for folders that were listed before (the app lists them first, then compresses), so
+    that no game added later can get the name."""
+    game, out = (tmp_path / "Captures" / "Game").resolve(), (tmp_path / "out").resolve()
+    game.mkdir(parents=True)
+    shutil.copy2(tiny_clip, game / "a.mp4")
+    save_layout(load_layout(out).with_source(game, Kind.GAME))
+    run_batch(None, out, OPTIONS)
+    assert [(g.folder, g.output) for g in load_layout(out).games] == [(game, "Game")]
+
+
+def test_when_an_original_will_be_deleted(lib: Library, tmp_path: Path) -> None:
+    lib.replace_all(now=NOW)
+    entry = load_manifest(lib.home)[0]
+    assert q.deletion_time(entry, lib.out, 30) == NOW + timedelta(days=30)
+    assert q.deletion_time(entry, lib.out, None) is None
+    assert q.deletion_time(entry, tmp_path / "other out", 30) is None  # not its originals
+    restored = dataclasses.replace(entry, state=State.RESTORED)
+    assert q.deletion_time(restored, lib.out, 30) is None
+
+
+def test_an_interrupted_edit_deletes_no_original_that_is_due(lib: Library) -> None:
+    """Unlike a 0.4 folder, this one has a period on record in `sources.json`."""
+    _replaced_long_ago(lib, 1)
+    journal_path(lib.out).write_text("{}", encoding="utf-8")
+    assert purge(lib.out, now=NOW).results == ()
+    assert lib.quarantined("a.mp4").is_file() and lib.quarantined("b.mp4").is_file()
+    journal_path(lib.out).unlink()
+    assert len(purge(lib.out, now=NOW).removed) == 2  # they were due

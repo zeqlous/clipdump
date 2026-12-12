@@ -417,6 +417,12 @@ def test_an_interrupted_move_can_be_finished_or_undone(
     page = open_page(qtbot, old)
     assert "was interrupted" in texts(page)
 
+    halfway = found(out)
+    answers.append(refuse)  # "Not now"
+    press(page, "Finish or undo...")
+    settle(qtbot, page)
+    assert found(out) == halfway and old.layout.interrupted
+
     def answer(dialog: QDialog) -> bool:
         assert isinstance(dialog, InterruptedDialog)
         press(dialog, "Undo the move" if undo else "Finish the move")
@@ -449,6 +455,34 @@ def test_renaming_a_game_moves_its_copies_after_a_yes(
     press(page, "Rename...")
     settle(qtbot, page)
     assert found(out) == ["Apex Legends/a.mp4"]
+
+
+def test_choosing_another_output_folder_moves_its_copies_only_after_a_yes(
+    qtbot: QtBot,
+    ready: Session,
+    tmp_path: Path,
+    answers: list[Answer],
+    pick: Callable[[Path | None], None],
+    copies: Callable[..., list[Path]],
+) -> None:
+    """The game has another name here than in the folder that is picked."""
+    first, other = ready.layout.out_dir, (tmp_path / "other").resolve()
+    apex = (tmp_path / "Captures" / "Apex").resolve()
+    save_layout(load_layout(other).with_source(apex, Kind.GAME))
+    copies(other, "Apex/a.mp4")
+    save_layout(ready.layout.with_name(apex, "Apex Legends"))
+    ready.reload()
+    page = open_page(qtbot, ready)
+    pick(other)
+    answers.append(refuse)
+    press(page, "Change...")
+    settle(qtbot, page)
+    assert found(other) == ["Apex/a.mp4"] and load_layout(other).games == ()
+    assert ready.out_dir == first
+    answers.append(accept)
+    press(page, "Change...")
+    settle(qtbot, page)
+    assert found(other) == ["Apex Legends/a.mp4"] and ready.out_dir == other
 
 
 def test_changing_the_kind_is_undone_when_the_moves_are_refused(

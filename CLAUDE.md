@@ -10,18 +10,15 @@ Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 - **v0.1 (done):** core library + CLI for batch HEVC compression with verification.
 - **v0.2 (done, 0.2.0):** SQLite vault, "larger" memory, `stats`, library root and conflict
   rules, real-clip calibration (QSV VFR fix, per-preset SSIM thresholds, QSV/AMF values).
-- **v0.3 (done, 0.3.0):** trim, size-capped
-  export, compilations, opt-in replace-original with quarantine. Decisions:
-  `docs/v0.3-decisions.md`; run log: `docs/v0.3-progress.md`.
-- **v0.4 (done, 0.4.0, not tagged yet):** PySide6 GUI (`clipdump-gui`). Decisions:
-  `docs/v0.4-decisions.md`; run log: `docs/v0.4-progress.md`. Critical review and the fixes
-  for its HIGH findings: `docs/v0.4-review.md`.
-- **v0.5 (built on branch `v0.5-ux`, usability; waits for human testing, version not bumped):**
-  design in `docs/ux/`, finished app in `docs/ux/implemented/`. Decisions:
-  `docs/v0.5-decisions.md`; run log: `docs/v0.5-progress.md`; sabotage table:
-  `docs/v0.5-review.md`.
-- **v0.6:** `docs/v0.5-plan.md` (.exe packaging, encoder order, VFR frame step, scan probe
+- **v0.3 (done, 0.3.0):** trim, size-capped export, compilations, opt-in replace-original with
+  quarantine.
+- **v0.4 (done, 0.4.0):** PySide6 GUI (`clipdump-gui`).
+- **v0.5 (done, 0.5.0):** usability; source folders, output paths that depend on the clip, a
+  redesigned app (design in `docs/ux/`).
+- **v0.6 (next):** `docs/v0.5-plan.md` (.exe packaging, encoder order, VFR frame step, scan probe
   cache; cross-drive replace later; ranked review leftovers).
+- The record of each finished version (decisions, run log, reviews) is in `docs/history/`. While a
+  version is being built, its files are `docs/vX.Y-*.md`.
 - All logic lives in the UI-free core (`clipdump.core`). `cli.py` and `gui/` are thin clients.
 
 ## Environment
@@ -74,7 +71,7 @@ src/clipdump/
   core/export.py     size-capped export: plan, two-pass/capped VBR, retries, SSIM report
   core/compile.py    join clips: concat copy when they match, else normalised re-encode
   core/quarantine.py replace/restore/purge, manifest + retention in .clipdump-quarantine,
-                     ConfirmRequest + the confirmation callback (confirm_and_replace/_purge;
+                     ConfirmRequest + the confirmation callback (confirm_and_replace;
                      confirm_and_set_retention: a refused new period is not saved)
   core/proc.py       run_process/start_process: the only way to start ffmpeg/ffprobe (hides
                      console windows when there is no console, i.e. the GUI exe)
@@ -126,7 +123,7 @@ runner, so most logic is unit-tested without ffmpeg.
    size and space freed, where the user must type `replace` (or `purge`) before the button
    enables. No setting, checkbox or "don't ask again" may skip it, and there is no flag (such
    as `--yes`). Both clients go through the core's confirmation callback
-   (`quarantine.confirm_and_replace` / `confirm_and_purge`), which checks the typed word
+   (`quarantine.confirm_and_replace` / `confirm_and_set_retention`), which checks the typed word
    itself and refuses when no callback is given.
 8. Replacement never deletes immediately: the original moves into an app-managed quarantine
    folder inside its own game folder first. Auto-purge only happens if the user explicitly set a
@@ -165,7 +162,8 @@ runner, so most logic is unit-tested without ffmpeg.
 - Looks come from `theme.py`, `controls.py` and `table.py` only (`docs/ux/design-system.md`): no
   colors, fonts or pixel sizes in pages. `tests/gui/test_theme.py` checks this.
 - No text may be cut: `support.cut_texts` runs over every page and dialog at the smallest window
-  size, light and dark. Add new pages and dialogs to it. Zeros are shown as `0`.
+  size, light and dark, and `test_gui_layout.py` walks every page state at the default size. Add new
+  pages, states and dialogs. Drop-downs come from `controls.combo` only. Zeros are shown as `0`.
 - After anything that changes files, emit `session.library_changed`; every page listens to it.
 - QSettings stores only the last output folder and choices (preset, encoder, ...), never anything
   that changes what counts as verified. The source folders live in `sources.json`, shared with the
@@ -175,11 +173,26 @@ runner, so most logic is unit-tested without ffmpeg.
 - Tests: `QT_QPA_PLATFORM=offscreen`; dialogs are monkeypatched by `tests/gui/conftest.py`.
   Offscreen screenshots need `QT_QPA_FONTDIR=C:\Windows\Fonts` for text to render.
 
+## How agent runs are sized (token and time budget)
+- Each version is split into runs: a design proposal (Opus, plan only), then one run per phase
+  (Sonnet), then a sabotage review run. Each run starts with /clear and continues from
+  docs/vX.Y-progress.md.
+- Core changes that affect where files go get their own run, separate from UI work.
+- A run ends at its stop point: commit, push, report, stop. Never continue into the next phase.
+- Per commit run `pytest -m "not slow"`; run the full suite at the end of each phase.
+- Sabotage runs cover only the guards added or changed in that version. A full sabotage run of
+  every guard happens only when the author asks for it.
+- No screenshot rendering or image review unless the author asks; layout is checked by the
+  layout tests and by the author on a real screen.
+- Read only the files the current phase needs.
+
 ## Workflow rules for the agent
 - Work on a git branch per feature (`git switch -c v0.2-vault`). Never commit to `main`
   directly. Commit small, logical steps with clear messages.
 - Before every commit run, and fix until clean:
-  `ruff format . ; ruff check . ; pyright ; pytest`
+  `ruff format . ; ruff check . ; pyright ; pytest -m "not slow"`
+  The full `pytest` runs at the end of each phase (and in CI). Mark a new test `slow` when it
+  encodes or decodes real video.
 - Write tests alongside code, not afterwards. Hardware tests must skip when no encoder works.
 - For anything that touches an invariant, the CLI's public behavior, or the vault schema:
   propose the design first (plan mode) and wait for approval.
@@ -192,7 +205,8 @@ runner, so most logic is unit-tested without ffmpeg.
 ```powershell
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-ruff format . ; ruff check . ; pyright ; pytest
+ruff format . ; ruff check . ; pyright ; pytest -m "not slow"
+pytest                                  # all, at the end of a phase
 clipdump scan <path>
 clipdump compress [<path>...] --out <dir> --preset archive --dry-run   # no path: all sources
 clipdump sources --out <dir>

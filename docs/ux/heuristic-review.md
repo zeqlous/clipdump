@@ -2,7 +2,8 @@
 
 Every page of the current app against Nielsen's 10 usability heuristics. The app was driven for
 real: scan, compress (5 clips, Intel QSV), replace, stats, then the switch to the parent folder,
-on copies of the clips in `C:\clipdump-test\clips`. Screenshots are in [`before/`](before/).
+on copies of the clips in `C:\clipdump-test\clips`. The screenshots
+were working material and are no longer in the tree (git history has them).
 
 **About the screenshots.** They are rendered offscreen with the Windows 11 Qt style, as on your
 PC. Qt cannot read the Windows theme offscreen, so the dark colors and your accent were set by
@@ -27,14 +28,12 @@ efficiency, **H8** minimalist design, **H9** error recovery, **H10** help.
 
 ## Library
 
-![Library, one game](before/library-one-game.png)
-
 | H | Problem | Sev. |
 |---|---------|------|
 | H2 | "Library" does not say what the page is for. "Library root" in the status line is an internal idea the user never chose. | 3 |
-| H10, H5 | First start ([screenshot](before/library-first-start.png)): two empty fields and the hint "The folder your clips are in". A game folder and the folder above it both fit that text, but lead to different output paths, and the first one picked becomes permanent. | 4 |
-| H9, H3 | Switching to the parent fails ([dialog](before/dialog-outside-library-root.png)): "outside this output folder's library root … pass `--library-root`". Both suggested ways out mean giving up the choice or starting a new output folder. | 4 |
-| H3 | After that error the last good scan is gone and the tables are empty ([screenshot](before/library-after-error.png)). | 3 |
+| H10, H5 | First start: two empty fields and the hint "The folder your clips are in". A game folder and the folder above it both fit that text, but lead to different output paths, and the first one picked becomes permanent. | 4 |
+| H9, H3 | Switching to the parent fails: "outside this output folder's library root … pass `--library-root`". Both suggested ways out mean giving up the choice or starting a new output folder. | 4 |
+| H3 | After that error the last good scan is gone and the tables are empty. | 3 |
 | H7 | A game row cannot be ticked or sent to Compress. Double-click only lists its files. | 3 |
 | H4 | Selection paints each cell as its own rounded box, in a bright accent color, so one row reads as eight buttons. The Windows 11 style does this; the table itself already selects rows. | 2 |
 | H8 | One game takes half the window: an empty table, plus a chart repeating the name and size from that table. | 3 |
@@ -46,11 +45,9 @@ efficiency, **H8** minimalist design, **H9** error recovery, **H10** help.
 
 ## Compress
 
-![Compress, running](before/compress-running.png)
-
 | H | Problem | Sev. |
 |---|---------|------|
-| H1 | After a finished run the list still says "0/5 done" and "not compressed" ([screenshot](before/compress-finished.png)). Only a new scan on another page updates it. | 3 |
+| H1 | After a finished run the list still says "0/5 done" and "not compressed". Only a new scan on another page updates it. | 3 |
 | H5, H7 | Every clip starts ticked. With 50 games, choosing three means "Select none" first, then finding them in a tree. | 3 |
 | H8 | Settings, selection, progress, results, summary and a failure log are always on screen. Half of it is empty before a run and the other half is disabled during one. | 3 |
 | H2 | "Minimum SSIM 0.950", "qsv (hevc_qsv)" and "Retry files whose output was not smaller" sit beside the preset as if equally important. | 2 |
@@ -65,23 +62,19 @@ leaving a partial file.
 
 ## Clip tools
 
-![Clip tools](before/clip-tools-trim-export.png)
-
 | H | Problem | Sev. |
 |---|---------|------|
 | H2 | "Clip tools", "Compile" and "Export under a size cap" are the program's words. People want to cut a clip, share it on Discord, or join clips. | 2 |
 | H8 | Trim and export are both fully open, with two similar buttons ("Trim…", "Export…"), although you do one at a time. | 2 |
 | H8 | The video touches the panel edges; the side panel starts right against it. | 2 |
 | H1 | The result appears as one line under the progress bar, with no way to open the new file or its folder. | 2 |
-| H6 | Compile ([screenshot](before/clip-tools-compile.png)) lists names only. Length, resolution and codec decide whether the join is lossless but are not shown. | 2 |
+| H6 | Compile lists names only. Length, resolution and codec decide whether the join is lossless but are not shown. | 2 |
 | H4 | "Codec (with a size cap)" is enabled although it does nothing without a cap. | 2 |
 | H6 | Re-encodes use the preset and encoder of the Compress page. | 2 |
 
 Good, and kept: I and O keys, the plan that updates while you mark, and the exact keyframe note.
 
 ## Quarantine
-
-![Quarantine after replacing](before/quarantine-held.png)
 
 | H | Problem | Sev. |
 |---|---------|------|
@@ -92,12 +85,10 @@ Good, and kept: I and O keys, the plan that updates while you mark, and the exac
 | H2 | "Retention" and "Purge now" are storage-admin words, and "until a retention period you set has passed" is hard to follow. | 2 |
 | H10 | Two full paths at the top take the best place on the page and answer no question. | 1 |
 
-The replace dialog ([screenshot](before/dialog-replace.png)) has the right content, but as one
+The replace dialog has the right content, but as one
 paragraph: the three numbers that matter (files, size, space freed) have to be picked out of it.
 
 ## Stats
-
-![Stats](before/stats.png)
 
 | H | Problem | Sev. |
 |---|---------|------|

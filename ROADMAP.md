@@ -7,7 +7,7 @@ compression**. It is not a file mover. Typical uses:
 - One-off or periodic cleanups of a large library (scan, estimate, selectively compress).
 - On-demand single-clip work: trim, size-capped export (for example under 10 MB for Discord),
   and compilations of selected clips.
-- Later: a GUI with storage visualization over the same core.
+- A desktop app with storage visualization over the same core (done, v0.4/0.5).
 
 Distribution and licensing (GPL-3.0-only today; a possible paid or packaged build later) are
 **deliberately deferred until the personal build is finished.** Revisit then, including the
@@ -73,117 +73,32 @@ Files are never deleted or replaced unless the user opts in. When they do:
   first checks that the replacement is still good. `clipdump purge --dry-run` previews it.
 - **Settled in v0.3:** quarantine lives inside the library root (same drive; other drives are
   refused); `scan` excludes it; `clipdump restore` puts originals back. Details in
-  `docs/v0.3-decisions.md`.
+  `docs/history/v0.3-decisions.md`.
 - **Size-capped exports, trims and compilations never delete sources.** They produce new files.
 
-## v0.2: foundation (done, released as 0.2.0)
+## Done
 
-1. **(done) Real-clip calibration** on AMD ReLive Apex Legends recordings (120 fps H.264 VFR,
-   60 fps HEVC). Found: QSV out-of-order frames on VFR sources; AMF values far too high-quality.
-2. **(done) Fix what calibration exposes.** Open items below carry over to v0.3 or later:
-   - (done) QSV + VFR: constant-rate conversion on QSV, verified against the converted count.
-   - (done) Per-preset SSIM thresholds.
-   - (done) QSV values: quality 25, balanced 26, archive 28.
-   - (done) AMF values: quality 29, balanced 30, archive 32 (highest QP clearing each
-     threshold on all three test sources; one set of values for every source codec).
-   - (done) SSIM pairing fixed for MKV sources and sources whose video starts late.
-   - Open: an MPEG-TS source with a start offset fails SSIM measurement on
-     mid-file segments, and an MKV written with `-output_ts_offset` fails the duration check
-     (its reported duration includes the offset). Both fail safe (output not kept).
-   - Open: on machines with both AMF and QSV, QSV gives better SSIM per size on this content (QSV
-     balanced 26 vs AMF QP 32 at the same size on the excerpt: 0.9665 vs 0.9614), but `auto`
-     tries AMF first. Consider a config default for the encoder (see "Config file" below).
-   - Done (v0.4): `estimated_ratio` calibrated on the test vaults for AMF (archive 0.52,
-     balanced 0.70, quality 0.78); QSV results come out smaller than estimated. Balanced AMF
-     and quality are scaled, not measured yet. 10-bit preservation: not seen in real clips yet.
-3. **(done) `core/vault.py`:** stdlib `sqlite3`, schema versioned with `PRAGMA user_version`.
-   Probe cache keyed by path + size + mtime_ns (raw ffprobe JSON, so parser fixes apply to
-   cached entries), outcomes (compressed / larger / failed; skips are not logged), and per-game
-   storage snapshots.
-4. **(done) Vault wired into `batch.py`:** a "larger" result is remembered until the file or
-   the *effective* settings change (hash of the real ffmpeg video args + audio mode, so
-   calibration changes retry it) or `--retry-larger`. Resume never consults the vault. A
-   vault error turns the vault off for that run; it never fails a file.
-5. **(done) `clipdump stats`:** storage by game and over time (CLI precursor to the visualizer).
-6. **(done) Docs, version 0.2.0, release tag `v0.2.0`.**
+| Version | What it added | Record |
+| --- | --- | --- |
+| 0.1 | Core and CLI: batch HEVC compression with verification | decisions above |
+| 0.2.0 | SQLite vault, "larger" memory, `stats`, conflict rules, calibration on real clips (QSV VFR fix, per-preset SSIM, QSV/AMF values) | the decisions above |
+| 0.3.0 | Trim, size-capped export, compilations, replace with quarantine | `docs/history/v0.3-*` |
+| 0.4.0 | PySide6 app over the same core; hardening after a critical review | `docs/history/v0.4-*` |
+| 0.5.0 | Usability: source folders (output paths depend on the clip), one-time update of old output folders, a redesigned app | `docs/history/v0.5-*`, `docs/ux/` |
 
-Vault location (decision): inside the output folder (`<out>/.clipdump/vault.db`) with a
-`--vault` override, since it describes that library. Confirmed.
+Open leftovers from these versions (those not already under v0.6):
+- MPEG-TS with a start offset fails SSIM measurement, and an MKV with `-output_ts_offset` fails
+  the duration check. Both fail safe.
+- Cross-drive `replace`: copy to `.partial` on the library's drive, verify its hash, rename into
+  place after the original is quarantined, delete the output copy last.
+- `compile --max-size` on mismatched clips: one filter graph instead of two encodes.
+- Smarter audio mix than `amix` scaling each track down.
+- The preview steps by one frame's duration, so on VFR clips a step can land between frames.
+- Savings estimates: balanced AMF and QSV ratios are not measured yet.
 
-## v0.3: single-clip workflows (done, released as 0.3.0)
+## Next: v0.6, packaging and encoder choice
 
-Every design decision is listed, with its reason, in `docs/v0.3-decisions.md`.
-
-1. **(done) Output tag.** Every file clipdump writes carries a `clipdump=<command> <version>`
-   container tag (MP4/MOV via `use_metadata_tags`); `compress` never re-encodes a tagged file.
-2. **(done) `clipdump trim`:** lossless stream copy with the start snapped back to a keyframe
-   (the range used is printed), or `--precise` HEVC re-encode for a frame-exact cut.
-3. **(done) `clipdump export --max-size`:** budget = cap x 0.95 (was 0.97); audio 128/96/64k by budget;
-   720p then 480p (60 fps max) when the bitrate is too low; refuses with the longest duration
-   that fits; CPU two-pass or hardware capped VBR; two retries on overshoot; SSIM reported.
-4. **(done) `clipdump compile`:** concat-demuxer copy when the clips match, else re-encode
-   normalised to the first clip (a failed copy falls back to it); `--max-size` reuses export.
-5. **(done) `replace` / `quarantine` / `purge` / `restore`,** per the safety rules above:
-   asked every run (type `replace`), refused without a terminal, originals moved (same drive
-   only) into `<library root>/.clipdump-quarantine` with a JSON manifest, retention off by
-   default, purge needs the replacement to still exist, restore puts everything back.
-6. **(done) Review changes:** export size margin 0.95; setting a retention period asks
-   (type `purge`) before deleting anything it makes due at once; invariant 12 approved.
-7. **(done) Human testing on real clips, version 0.3.0, release tag `v0.3.0`.**
-
-Leftovers and ideas from v0.3:
-- **Later: cross-drive `replace`** (output folder on another drive than the library): copy the
-  output to `<name>.partial` on the library's drive, verify its hash against the output, then
-  rename it into place after the original is quarantined; delete the output copy last.
-- `compile --max-size` on mismatched clips: export straight from the inputs through one
-  filter graph instead of re-encoding twice.
-- Audio mix level: `amix` scales each track down; a smarter mix (or `--audio` choices) later.
-- A trim/export/compile size or SSIM goal ("best quality under 10 MB") is a natural GUI feature.
-
-## v0.4: desktop GUI (done, version 0.4.0; tag `v0.4.0` after human testing)
-
-PySide6 app (`clipdump-gui`) over the unchanged core: Library (scan, per-game table and size
-chart, file details), Compress (options, selection, preview, progress, cancel, summary), Clip
-tools (QtMultimedia preview with marks; trim, size-capped export, compile), Quarantine (replace
-behind the typed-word dialog, restore, retention, purge) and Stats (per-game table, history
-chart). Core additions: a cancel token with Ctrl+C's guarantees, the confirmation callback,
-`run_batch(only=...)`, a library overview. Decisions: `docs/v0.4-decisions.md`; run log:
-`docs/v0.4-progress.md`.
-
-Hardened after a critical review (`docs/v0.4-review.md`): outputs are committed without ever
-overwriting, one run at a time per output folder, absolute paths everywhere, stricter purge,
-and a test for every safety guard. The review's other findings are ranked in
-`docs/v0.5-plan.md`.
-
-Leftovers noticed in v0.4:
-- (done) `plan_export` could plan a video bitrate far above the source's for a short clip (it
-  spent the whole cap). The video bitrate is now capped at the source's.
-- The preview player steps by one frame's duration (QMediaPlayer has no frame step), so on
-  VFR sources a step can land between frames.
-
-## v0.5: usability (built on branch `v0.5-ux`; version bump and tag after human testing)
-
-Scope decided by the author after using v0.4 on the real library: make the app easy to
-understand, and make output paths depend on the clip instead of on the folder that was picked.
-Design: `docs/ux/` (proposal, design system, heuristic review, mockups in `docs/ux/after/`).
-Decisions: `docs/v0.5-decisions.md`; run log: `docs/v0.5-progress.md`; sabotage table:
-`docs/v0.5-review.md`; the finished app in pictures: `docs/ux/implemented/`.
-
-1. **(done) Folder model.** Source folders with a kind (game folder or collection) in
-   `<out>/.clipdump/sources.json`; a clip always goes to `<out>/<game>/<path inside the game>`
-   (invariant 13); same-name game folders are flagged and named by the user; one quarantine per
-   game folder; `clipdump sources`.
-2. **(done) One-time update of old output folders** (`clipdump migrate`, or the app): confirmed,
-   inside the output folder only, never overwrites, with a journal to finish or undo it.
-3. **(done) New app:** one design system (light and dark, following Windows), first-start setup,
-   pages Overview, Compress, Edit clips, Quarantine, Savings and Folders; several games at once;
-   totals over all folders; pages refresh after every run.
-4. Open: testing on real clips, then version 0.5.0 and the tag.
-
-## v0.6: packaging and encoder choice (was the v0.5 plan)
-
-Moved here unchanged from `docs/v0.5-plan.md`, which keeps its name because other documents
-refer to it. Recommended scope:
+The plan was written as `docs/v0.5-plan.md` and keeps that name. Recommended scope:
 1. Windows `.exe` with PyInstaller, with and without ffmpeg included.
 2. Config file with the encoder order, and savings estimates per encoder.
 3. Exact frame step on VFR clips from a table of real timestamps.
@@ -194,7 +109,6 @@ leftovers are ranked in section 7 of the plan; v0.5 fixed M3 and L2 and eased M7
 
 Further candidates:
 - Evaluate libmpv for the preview (exact frame stepping, every codec ffmpeg plays).
-- Package as a Windows `.exe` (ffmpeg alongside or a clear "install ffmpeg" message).
 - Possibly a GUI-only distribution for people who never use a terminal.
 
 ## Later / out of scope for now

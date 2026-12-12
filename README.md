@@ -8,10 +8,22 @@ unless you ask clipdump to replace them and type `replace` to confirm, every tim
 clips, makes them small enough to share (10 MB for Discord, say), and joins several into one. It is
 built for big libraries: hundreds of GB, dozens of games, recordings of an hour.
 
-![The Overview page: one list of games, three of them selected](docs/ux/implemented/06-overview-many-games-light.png)
+> Version 0.5.0. Windows only. The app is new in 0.4/0.5; NVIDIA encoding has never been tested on
+> real hardware.
 
-> Status: v0.5 is being finished on the branch `v0.5-ux` and waits for testing on real clips; the
-> version number is still 0.4.0. The last tagged release is v0.3.0 (command line only).
+## The app
+
+| Page | What it is for |
+| --- | --- |
+| **Overview** | Every game with its size, how much is compressed and what can still be saved. Click rows to select games, then *Compress 3 games*. Open a game (double click or Enter) to see its clips. |
+| **Compress** | The chosen games, how much each quality would save, and *Start compressing*. *Preview* shows the plan without writing anything. *Cancel* keeps finished copies and removes the unfinished one. |
+| **Edit clips** | Cut a clip (without quality loss, or at the exact frame), make it small enough to share, or join several. `I` and `O` mark the start and end, `Space` plays, the arrow keys step. Always makes a new file. |
+| **Quarantine** | Swap originals for their compressed copies, game by game. Originals are set aside first; get them back with *Restore*, or let clipdump delete them after a number of days you choose. |
+| **Savings** | What you saved, what is already free on your disk, and what you can still save: per game, per run and over time. |
+| **Folders** | Your game folders and collections, and the output folder. |
+
+The app follows Windows' light or dark setting. It has the same core and the same safety rules as
+the command line, and both can work on the same output folder (not at the same moment).
 
 ## Install
 
@@ -68,25 +80,6 @@ inside the output folder. Nothing is compressed again, overwritten or deleted, a
 update can be finished or undone. Until then you can look around and restore originals, but not
 compress or replace. The same on the command line: `clipdump migrate --out <dir>`.
 
-## The app
-
-| Page | What it is for |
-| --- | --- |
-| **Overview** | Every game with its size, how much is compressed and what can still be saved. Click rows to select games, then *Compress 3 games*. Open a game (double click or Enter) to see its clips. |
-| **Compress** | The chosen games, how much each quality would save, and *Start compressing*. *Preview* shows the plan without writing anything. *Cancel* keeps finished copies and removes the unfinished one. |
-| **Edit clips** | Cut a clip (without quality loss, or at the exact frame), make it small enough to share, or join several. `I` and `O` mark the start and end, `Space` plays, the arrow keys step. Always makes a new file. |
-| **Quarantine** | Swap originals for their compressed copies, game by game. Originals are set aside first; get them back with *Restore*, or let clipdump delete them after a number of days you choose. |
-| **Savings** | What you saved, what is already free on your disk, and what you can still save: per game, per run and over time. |
-| **Folders** | Your game folders and collections, and the output folder. |
-
-<p>
-<img src="docs/ux/implemented/10-compress-ready-light.png" width="49%" alt="Compress page">
-<img src="docs/ux/implemented/17-savings-per-game-dark.png" width="49%" alt="Savings page, dark">
-</p>
-
-The app follows Windows' light or dark setting. It has the same core and the same safety rules as
-the command line, and both can work on the same output folder (not at the same moment).
-
 ## The command line
 
 ### Source folders
@@ -108,12 +101,9 @@ clipdump scan D:\Clips
 clipdump scan D:\Clips --preset archive --summary
 ```
 
-Shows every video with its size, codec, video bitrate, and an estimated saving, grouped by
-game, plus a per-game summary. Files already efficient (HEVC/AV1 at a low bitrate) and files
-clipdump made itself are marked as skipped. Estimates are rough; the real result depends on the content.
-
-`scan` follows the same rule for games as everything else: in a collection, each folder inside is a
-game; in a game folder, all clips belong to it.
+Lists every video with its size, codec, bitrate and estimated saving, by game. Files that are
+already efficient (HEVC/AV1 at a low bitrate) or that clipdump made are marked as skipped.
+Estimates are rough; the real result depends on the content.
 
 ### Compress
 
@@ -143,40 +133,18 @@ your machine is an error, not a silent fallback.
 
 **Exit codes:** `0` success, `1` some files failed or conflicted, `2` bad arguments or setup, `130` interrupted.
 
-### The vault
+### The vault and stats
 
-`compress` keeps a small SQLite file with its output (`<out>\.clipdump\vault.db`). It:
-
-- **caches probes**, so re-runs don't re-read every file;
-- **remembers files whose output came out larger** than the source, and doesn't retry them
-  unless the file changed (path, size or modified time), the effective settings changed
-  (preset or its values, encoder, audio tracks), or you pass `--retry-larger`;
-- **logs** every compressed, larger and failed file (with SSIM scores when measured), and takes
-  the size and savings of every game of which the run saw all clips.
-
-The vault is only a cache and a log. Whether a file is done is always decided by its verified
-output on disk (see below), so deleting the vault is safe: the next run re-probes and retries the
-"larger" files once, but the history shown by `stats` is lost. Dry runs read the vault and
-never create or change it.
-
-### Stats
+`compress` keeps a small SQLite file with its output (`<out>\.clipdump\vault.db`). It caches
+probes, remembers files whose copy came out larger than the source (retried when the file or the
+settings change, or with `--retry-larger`), and logs every run for `stats`. It is only a cache and
+a log: whether a file is done is always decided by the copy on disk, so deleting it is safe, but
+the history is lost.
 
 ```powershell
 clipdump stats --out E:\Compressed                  # storage by game and over time
-clipdump stats --out E:\Compressed --game valorant  # one game
-clipdump stats --vault E:\Compressed\.clipdump\vault.db --history 0
+clipdump stats --out E:\Compressed --game valorant  # one game; see --help for more
 ```
-
-| Option | Meaning | Default |
-| --- | --- | --- |
-| `--out`, `-o` | Output folder of earlier `compress` runs | |
-| `--vault` | Vault file, instead of `--out` | |
-| `--game`, `-g` | Only this game (case-insensitive) | all |
-| `--source` | Only the games inside this folder | all |
-| `--history` | Snapshots to list over time; `0` hides the table | `10` |
-
-"Potential saving" is what replacing the compressed originals would free. Originals are kept
-until you run `clipdump replace` (see below).
 
 ### Trim
 
@@ -204,26 +172,11 @@ clipdump export match.mp4 --max-size 10MB --out share.mp4 --start 1:00 --end 1:4
 clipdump export match.mp4 --max-size 25MB --out share.mp4 --codec hevc --encoder qsv
 ```
 
-| Option | Meaning | Default |
-| --- | --- | --- |
-| `--max-size` | Size cap: `MB`/`KB`/`GB` are powers of 1000, `MiB`/`KiB`/`GiB` of 1024. Required. | |
-| `--out`, `-o` | New file to write (`.mp4`, `.mkv`, `.mov`, `.m4v`). Never overwritten. Required. | |
-| `--start`, `--end` | Export only this range | the whole clip |
-| `--codec` | `h264` (plays everywhere) or `hevc` (smaller for the same quality) | `h264` |
-| `--encoder`, `-e` | `cpu` (two-pass, hits the size most accurately), `auto`, `nvenc`, `amf`, `qsv` | `cpu` |
-| `--audio` | `mix` all tracks into one stereo track, or keep only the `first` | `mix` |
-
-How the size is hit: 95% of the cap is the budget (the rest covers container overhead and
-encoder rate-control error). Audio gets
-128 kbps (96 or 64 when the budget is tight); video gets the rest, but never more than the
-source's own video bitrate (a short clip then comes out smaller than the cap). If that is too little for
-the clip's resolution, the export steps down to 720p, then 480p (60 fps at most once
-downscaled), and prints what it changed. If even 480p cannot fit, it refuses up front and tells
-you the longest duration that would. If an output still comes out over the cap, it is retried
-up to twice at a lower bitrate; nothing over the cap is ever kept.
-
-Each export is verified (decodes cleanly, right length, at or under the cap) and its SSIM
-against the source is printed for information, not as a pass/fail bar.
+`MB` is a power of 1000, `MiB` of 1024. The default is H.264 on the processor (it hits the size
+most accurately) with all sound tracks mixed into one; `--codec hevc`, `--encoder` and
+`--audio first` change that. When the size is too small for the clip's resolution, the export steps
+down to 720p, then 480p, and says so; if even that cannot fit, it refuses and names the longest
+length that would. Nothing over the cap is ever kept.
 
 ### Compile clips
 
@@ -359,35 +312,28 @@ source's timing.
 
 ## Limitations
 
-- Moving or renaming a source file makes the vault forget it, so it is probed again and a
-  "larger" file is retried once.
-- Two different clips with identical modified times and durations would look alike to the
-  resume check.
+- Moving or renaming a source makes the vault forget it.
 - Changing a clip's modified time (or, on FAT32, a daylight-saving change) turns its existing
-  output into a conflict.
-- The history only counts a game after a run that saw all its clips; compressing single clips does
-  not change it.
+  copy into a conflict. Two different clips with the same modified time and length look alike.
 - Skipped files are not copied to the output folder.
-- MPEG-TS sources with a start offset, and MKVs written with a timestamp offset, currently
-  fail verification (the output is not kept; the source is untouched).
-- Subtitle and data streams are dropped, only the first video stream is kept, and 10-bit
-  sources are converted to 8-bit.
+- Only the first video stream is kept, subtitle and data streams are dropped, and 10-bit sources
+  become 8-bit.
+- MPEG-TS sources with a start offset, and MKVs written with a timestamp offset, fail
+  verification (nothing is kept; the source is untouched).
 - `replace` needs the output folder on the same drive as the clips.
-- `compile --max-size` on clips that don't match encodes twice (re-encode, then export), which
-  is slow on long 1080p120 footage.
-- Exported audio is mixed with each track scaled down, so a mix of two tracks is quieter than
-  either alone.
+- `compile --max-size` on clips that don't match encodes twice.
 
 ## Development
 
 ```powershell
 pip install -e ".[dev]"
-ruff check . ; ruff format --check . ; pyright ; pytest
+ruff format . ; ruff check . ; pyright ; pytest -m "not slow"   # before a commit
+pytest                                                         # everything, as CI does
 ```
 
-Tests generate their own tiny clips with FFmpeg, so nothing large is stored in the repo.
-Tests that need a hardware encoder skip themselves when none works. GUI tests use pytest-qt
-and run without a screen (`QT_QPA_PLATFORM=offscreen`, set by `tests/conftest.py`).
+Tests generate their own tiny clips with FFmpeg and never touch real recordings. Design notes and
+project rules are in [CLAUDE.md](CLAUDE.md), decisions and plans in [ROADMAP.md](ROADMAP.md), the
+record of earlier versions in [docs/history/](docs/history/).
 
 ## License
 

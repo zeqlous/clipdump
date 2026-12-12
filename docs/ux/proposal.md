@@ -1,11 +1,11 @@
 # v0.5 proposal: usability and the new folder model
 
-Status: **approved, and built on branch `v0.5-ux`** (pictures of the finished app:
-`docs/ux/implemented/`; where it differs: `docs/v0.5-decisions.md`). The text below is the proposal as
+Status: **approved, and built on branch `v0.5-ux`** (where the finished app differs:
+`docs/history/v0.5-decisions.md`). The text below is the proposal as
 approved. Read with
 [heuristic-review.md](heuristic-review.md) (what is wrong today) and
-[design-system.md](design-system.md) (spacing, colors, tables). Mockups are in [`after/`](after/);
-their games and numbers are made up.
+[design-system.md](design-system.md) (spacing, colors, tables). The mockups
+were working material and are no longer in the tree (git history has them).
 
 Contents: [1 Core redesign](#1-core-redesign) · [2 Invariants](#2-invariants-that-change) ·
 [3 Navigation](#3-navigation) · [4 Pages](#4-pages) · [5 CLI](#5-cli-changes) ·
@@ -189,7 +189,7 @@ statistics empty. The history adds up the last known numbers of each game at eac
 
 ### 1.7 One-time update of old output folders
 
-Opening an output folder with a `library-root` file shows [this dialog](after/19-dialog-update-output-folder-light.png)
+Opening an output folder with a `library-root` file shows a dialog
 (CLI: `clipdump migrate`). It shows the detected kind of the old root, which you can correct:
 
 - The old root was a **collection:** games are already in their own folders. Only loose clips move,
@@ -294,11 +294,6 @@ Words that change everywhere in the app (the CLI keeps its command names):
 
 ### Folders and setup
 
-[First start](after/01-folders-first-start-light.png) ·
-[add a collection](after/02-dialog-add-collection-light.png) ·
-[not sure](after/03-dialog-add-unsure-light.png) ·
-[same name](after/04-dialog-same-name-light.png) · [set up](after/05-folders-light.png)
-
 1. "Where are your clips?" explains game folder and collection with one example each. **Add a
    folder…** opens the Windows folder picker, then the dialog with the detected kind, the reason, and
    *which games this gives and where their copies go*.
@@ -311,9 +306,6 @@ Later, each folder is a card with its path, its kind as a drop-down, what was fo
 Remove only forgets the folder; the button's question says that no file is touched.
 
 ### Overview
-
-[Many games](after/06-overview-many-games-light.png) · [one game](after/07-overview-one-game-light.png) ·
-[inside a game](after/08-overview-game-details-light.png) · [small window](after/09-overview-small-window-light.png)
 
 - **One list** replaces table plus chart: checkbox, name, size bar with the compressed part, clips,
   compressed %, saved, can still save, problems. Games from all folders together, with a search field
@@ -329,8 +321,6 @@ Remove only forgets the folder; the button's question says that no file is touch
 
 ### Compress
 
-[Ready](after/10-compress-ready-light.png) · [running](after/11-compress-running-light.png)
-
 - Before a run: the chosen games, where copies go, and the quality, each with its estimated saving.
   Nothing is preselected unless you came from the Overview. Audio, minimum similarity and retry move
   to **More settings**, with today's defaults.
@@ -342,8 +332,6 @@ Remove only forgets the folder; the button's question says that no file is touch
 
 ### Edit clips
 
-[Cut or share](after/12-edit-cut-or-share-light.png) · [join](after/13-edit-join-light.png)
-
 - One flow instead of two boxes: set the part to keep, then choose **Same quality** (lossless from
   the nearest keyframe, or exact to the frame) or **Small enough to share** (Discord and other
   sizes). One button, "Save new clip…".
@@ -354,9 +342,6 @@ Remove only forgets the folder; the button's question says that no file is touch
 
 ### Quarantine
 
-[Ready to replace](after/14-quarantine-ready-light.png) · [held originals](after/15-quarantine-held-light.png) ·
-[confirmation](after/16-dialog-replace-light.png)
-
 - Two views instead of two half-width columns. The first fills itself when opened (no "Find"
   button), is grouped by game, and can be limited by ticking games. Opening a game lists its clips.
 - Three short steps explain what happens to the originals, and reflect your own delete setting.
@@ -366,9 +351,6 @@ Remove only forgets the folder; the button's question says that no file is touch
   is unchanged**, in this dialog and when a new period would delete originals at once.
 
 ### Savings
-
-[Per game](after/17-savings-per-game-light.png) · [runs](after/18-savings-runs-light.png)
-(the whole page; it scrolls in the app). Filters for folder and game apply to everything on it.
 
 | Number | Meaning | Comes from |
 |--------|---------|------------|

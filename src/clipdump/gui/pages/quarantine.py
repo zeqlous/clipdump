@@ -60,12 +60,16 @@ from clipdump.gui.controls import (
 )
 from clipdump.gui.pages.base import ActionBar, Page
 from clipdump.gui.session import Session
+from clipdump.gui.steps import NAMES, Step
 from clipdump.gui.table import ROW_IN_DIALOG, Cell, Column, Row, Table, table_card
 from clipdump.gui.tasks import ConfirmBridge, Report, Task
 from clipdump.gui.theme import XS, L, M
-from clipdump.gui.words import plural
+from clipdump.gui.words import listing, plural
 
-PURPOSE = "Swap originals for their compressed copies, and get them back if you change your mind."
+PURPOSE = (
+    "Optional: swap originals for their compressed copies. You can get them back until they are "
+    "deleted."
+)
 READY_COLUMNS = [
     Column("Game", stretch=True),
     Column("Originals", "number"),
@@ -181,7 +185,8 @@ def run_set_retention(
 
 
 class QuarantinePage(Page):
-    title = "Quarantine"
+    title = NAMES[Step.FREE]
+    step = Step.FREE
 
     def __init__(self, session: Session) -> None:
         super().__init__(session)
@@ -203,7 +208,18 @@ class QuarantinePage(Page):
 
         # What has to be done first, what went wrong, what was done.
         self.problem_text = text("", wrap=True)
-        self.problem = notice("Look at this first", self.problem_text)
+        self.problem_button = button("", self._go_missing)
+        self.problem_button.hide()
+        self._missing = Step.ADD  # where `problem_button` leads
+        self.problem = notice("Look at this first", self.problem_text,
+                              holder(row(self.problem_button, None)))  # fmt: skip
+        self.apart = text("", "small", "warn", wrap=True)
+        self.apart.hide()
+        self.waiting_button = button("", self._go_missing)
+        self.waiting_text = text("", wrap=True)
+        self.waiting = notice("Nothing to free up yet", self.waiting_text,
+                              holder(row(self.waiting_button, None)))  # fmt: skip
+        self.waiting.hide()
         self.problem.hide()
         self.status = text("", wrap=True)
         self.progress = progress_bar()
@@ -223,6 +239,8 @@ class QuarantinePage(Page):
             row(self.view, None),
             self.problem,
             self.status_card,
+            self.apart,
+            self.waiting,
             (self.ready_box, 1),
             (self.held_box, 1),
             right=(self.check_button,),
@@ -231,9 +249,15 @@ class QuarantinePage(Page):
             gap=L,
         )
         self.busy_changed.connect(lambda _busy: self._show_actions())
+        self.busy_changed.connect(self._ended)
         session.library_changed.connect(self._outdated)
         session.folders_changed.connect(self._outdated)
+        session.steps_changed.connect(self._show_steps)
         self._show_view()
+
+    def _ended(self, busy: bool) -> None:
+        if not busy:
+            self.session.set_running(Step.FREE, None)
 
     def _build_ready(self) -> QWidget:
         steps = [
@@ -335,7 +359,8 @@ class QuarantinePage(Page):
         """Read the manifests again (cheap), and the plan if files changed since."""
         out = self.session.out_dir
         if out is None or not self.session.ready:
-            self._nothing_to_show("Choose your folders first, on the Folders page.")
+            self._nothing_to_show("Add your clip folders first, in step 1.")
+            self._offer(Step.ADD)
             return
         if self.session.layout_error is not None:
             self._nothing_to_show(str(self.session.layout_error))
@@ -373,7 +398,43 @@ class QuarantinePage(Page):
         self._show_held()
         self._show_view()
 
+    def _offer(self, step: Step) -> None:
+        """One button to the step that is missing."""
+        self._missing = step
+        self.problem_button.setText(f"Go to {NAMES[step]}")
+        self.problem_button.show()
+
+    def _go_missing(self) -> None:
+        self.step_wanted.emit(self._missing)
+
+    def _show_steps(self) -> None:
+        """What the steps know: nothing to do yet (and which step is missing), or copies whose
+        originals are on another drive."""
+        steps = self.session.steps
+        free = steps.journey.free if steps is not None else None
+        nothing = (
+            free is not None
+            and self.session.ready
+            and not (free.ready or free.replaced or free.apart_bytes)
+        )
+        self.waiting.setVisible(nothing)
+        if nothing:
+            scanned = self.session.overview is not None
+            self._missing = Step.COMPRESS if scanned else Step.REVIEW
+            self.waiting_text.setText(
+                "No clip has a checked copy yet." if scanned else "Nothing is scanned yet."
+            )
+            self.waiting_button.setText(f"Go to {NAMES[self._missing]}")
+        self.apart.setVisible(free is not None and free.apart_bytes > 0)
+        if free is not None and free.apart_bytes > 0:
+            drives = listing(sorted({p.drive or p.anchor for p in free.apart}))
+            self.apart.setText(
+                f"{format_size(free.apart_bytes)} on {drives} cannot be freed yet: those clips "
+                "are on another drive than your library."
+            )
+
     def _say_problem(self, why: str) -> None:
+        self.problem_button.hide()
         self.problem_text.setText(why)
         self.problem.setVisible(bool(why))
 
@@ -555,6 +616,8 @@ class QuarantinePage(Page):
                 self._moved_count += 1
                 self.progress.setValue(self._moved_count)
                 set_text(self.status, f"{self._moved_count:,} done: {result.path.name}")
+                words = f"{self._moved_count:,} of {self.progress.maximum():,} replaced"
+                self.session.set_running(Step.FREE, words)
             case _:
                 pass
 

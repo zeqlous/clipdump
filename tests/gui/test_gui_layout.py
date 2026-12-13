@@ -31,7 +31,7 @@ from clipdump.gui.pages.settings import SettingsPage
 from clipdump.gui.session import Recent, Session
 
 from .conftest import GAMES, Shown
-from .support import cut_texts, make_names, settle
+from .support import cut_texts, make_names, settle, settle_steps
 
 CPU_ONLY = HardwareReport(listed=frozenset({Encoder.CPU}), working=frozenset({Encoder.CPU}))
 GB = 2**30
@@ -145,7 +145,10 @@ def test_no_page_cuts_text_at_the_default_size(
     session._write_recent([*session.recent(), Recent(tmp_path / "missing drive", None)])
     session.set_out_dir(out)
     window.start.refresh()
+    settle_steps(qtbot, session)
     check("start")
+    open_page(window.add)
+    check("add clips, set up")
     open_page(window.folders)
     check("folders")
     open_page(window.page(SettingsPage))
@@ -195,7 +198,7 @@ def test_no_page_cuts_text_at_the_default_size(
     settle(qtbot, cut)
     check("edit, join")
 
-    held = next(p for p in window.pages if p.title == "Quarantine")
+    held = window.free
     open_page(held)
     state, plan = held_and_ready(root, out)
     held._stale = False  # type: ignore[attr-defined]

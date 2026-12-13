@@ -55,8 +55,9 @@ from clipdump.gui.controls import (
     text,
     tiles,
 )
-from clipdump.gui.pages.base import ActionBar, Page
+from clipdump.gui.pages.base import ActionBar, NextCard, Page
 from clipdump.gui.session import Session
+from clipdump.gui.steps import NAMES, Step, following
 from clipdump.gui.table import Cell, Column, Row, Table, table_card
 from clipdump.gui.tasks import Report
 from clipdump.gui.theme import XL, XS, XXL, M, S
@@ -174,7 +175,8 @@ def _run_locked(
 
 
 class CompressPage(Page):
-    title = "Compress"
+    title = NAMES[Step.COMPRESS]
+    step = Step.COMPRESS
     overview_wanted = Signal()
     replace_wanted = Signal()
 
@@ -208,25 +210,29 @@ class CompressPage(Page):
         )
         self.cancel_button = button("Cancel", self._cancel)
         self.more_button = button("Compress more", self.show_setup)
-        self.next_button = button(
-            "See what can be replaced", self.replace_wanted.emit, kind="primary"
-        )
+        self.next_button = button("Go to Free up space", self.replace_wanted.emit, kind="primary")
+        self.missing_button = button("", self._go_missing, kind="primary")
+        self._missing = Step.ADD  # where `missing_button` leads
+        self.next_card = NextCard()
         self.bar = ActionBar(
             self.cancel_button,
             self.more_button,
             self.preview_button,
             self.start_button,
             self.next_button,
+            self.missing_button,
         )
         self.compose(
             self.title, PURPOSE, self.notice_box, (self.setup_box, 1), (self.run_box, 1),
-            bar=self.bar,
+            self.next_card, bar=self.bar,
         )  # fmt: skip
 
         session.overview_changed.connect(self._fill)
         session.folders_changed.connect(self._fill)
         session.selection_changed.connect(self._new_selection)
+        session.steps_changed.connect(self._show_bar)
         self.busy_changed.connect(lambda _busy: self._show_bar())
+        self.busy_changed.connect(self._ended)
         self.show_setup()
 
     def _build_setup(self) -> None:
@@ -354,6 +360,10 @@ class CompressPage(Page):
         if not self.busy:
             self.show_setup()
 
+    def _ended(self, busy: bool) -> None:
+        if not busy:
+            self.session.set_running(Step.COMPRESS, None)
+
     def show_setup(self) -> None:
         """Back to the choices."""
         if self._view is View.DONE and not self._dry_run and self._asked is not None:
@@ -367,7 +377,7 @@ class CompressPage(Page):
 
     def _picked(self) -> dict[Path, list[FileStatus]]:
         """The clips behind every row (known by the game's first folder): those chosen on the
-        Overview page, or everything."""
+        Review library page, or everything."""
         overview = self.session.overview
         if overview is None:
             return {}
@@ -477,9 +487,7 @@ class CompressPage(Page):
     def _request(self, *, dry_run: bool) -> Request | None:
         out = self.session.out_dir
         if out is None or not self.session.ready:
-            dialogs.show_warning(
-                self, "Choose folders", "Choose your folders on the Folders page first."
-            )
+            dialogs.show_warning(self, "Choose folders", "Add your clip folders first, in step 1.")
             return None
         only = self.selection()
         if not only:
@@ -562,6 +570,7 @@ class CompressPage(Page):
             widget.setEnabled(bool(work.clips) and not blocked and not self.busy)
         self.more_button.setVisible(view is View.DONE)
         self.more_button.setText("Back" if plan else "Compress more")
+        self._show_next()
         self.next_button.setVisible(view is View.DONE and not plan)
         self.next_button.setEnabled(any(r.status is Status.COMPRESSED for r in self._results))
         if view is not View.SETUP:
@@ -576,6 +585,32 @@ class CompressPage(Page):
                 "smaller",
             )
 
+    def _show_next(self) -> None:
+        """The card once this step is finished, and the button to the step that is missing."""
+        session, view = self.session, self._view
+        steps, found = session.steps, None
+        finished = view is View.SETUP or (view is View.DONE and not self._dry_run)
+        if steps is not None and finished:
+            found = following(steps.journey, Step.COMPRESS)
+        self.next_card.show_card(found)
+        missing = None
+        if view is View.SETUP and not session.layout.needs_update:
+            if not session.ready:
+                missing = Step.ADD
+            elif session.overview is None:
+                missing = Step.REVIEW
+            elif found is not None and not self.games.rows:  # nothing left, retries included
+                missing = found.step
+        self.missing_button.setVisible(missing is not None)
+        if missing is not None:
+            self._missing = missing
+            self.missing_button.setText(f"Go to {NAMES[missing]}")
+            self.start_button.setVisible(False)
+            self.preview_button.setVisible(False)
+
+    def _go_missing(self) -> None:
+        self.step_wanted.emit(self._missing)
+
     def _show_notices(self) -> None:
         if self._view is not View.SETUP:
             return
@@ -585,9 +620,9 @@ class CompressPage(Page):
         if session.layout.needs_update:
             why = "This output folder has to be updated first. See the Folders page."
         elif not session.ready:
-            why = "Choose your folders on the Folders page first."
+            why = "No clip folders yet. Add them in step 1."
         elif session.overview is None:
-            why = "Your clips have not been scanned yet. Scan them on the Overview page."
+            why = "Nothing is scanned yet. Scan your clips in step 2."
         if why:
             self.notices.addWidget(notice("Not ready to compress", text(why, wrap=True)))
         self.notice_box.setVisible(bool(why))
@@ -606,6 +641,9 @@ class CompressPage(Page):
                 self._show_purge(report)
             case ("file", int(index), int(total), VideoFile() as video):
                 self._total = total
+                if not self._dry_run:
+                    words = f"{index - 1:,} of {total:,} done"
+                    self.session.set_running(Step.COMPRESS, words)
                 self.all_bar.setRange(0, total)
                 self.all_bar.setValue(index - 1)
                 self.all_label.setText(f"{index - 1:,} of {total:,} done")

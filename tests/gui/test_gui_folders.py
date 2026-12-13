@@ -39,11 +39,12 @@ from clipdump.gui.folder_dialogs import (
     NameDialog,
 )
 from clipdump.gui.main_window import MainWindow
+from clipdump.gui.pages.add import AddClipsPage
 from clipdump.gui.pages.folders import FoldersPage
 from clipdump.gui.session import Session
 
 from .conftest import Shown
-from .support import cut_texts, make_names, press, settle, texts
+from .support import cut_texts, make_names, press, settle, settle_steps, texts
 
 Answer = Callable[[QDialog], bool]
 
@@ -78,6 +79,15 @@ def answers(monkeypatch: pytest.MonkeyPatch, qtbot: QtBot) -> list[Answer]:
     return queue
 
 
+def open_add_page(qtbot: QtBot, session: Session) -> AddClipsPage:
+    page = AddClipsPage(session)
+    qtbot.addWidget(page)
+    page.resize(848, 720)
+    page.show()
+    settle(qtbot, page)
+    return page
+
+
 def open_page(qtbot: QtBot, session: Session) -> FoldersPage:
     page = FoldersPage(session)
     qtbot.addWidget(page)
@@ -105,11 +115,12 @@ def test_first_start(
     pick: Callable[[Path | None], None],
     answers: list[Answer],
     shown: Shown,
+    videos: Path,
 ) -> None:
     captures = make_names(tmp_path / "Captures", "Anno/a.mp4", "Anno/b.mp4", "Halo/c.mp4")
     out = (tmp_path / "out").resolve()
-    page = open_page(qtbot, session)
-    assert "Welcome to clipdump" in texts(page)
+    page = open_add_page(qtbot, session)
+    assert "Two choices and you are ready" in texts(page)
     assert not page.scan_button.isEnabled()
 
     def check(dialog: QDialog) -> bool:
@@ -127,11 +138,16 @@ def test_first_start(
     press(page, "Add a folder...")
     settle(qtbot, page)
     assert "2 games, 3 clips" in texts(page)
-    assert not page.scan_button.isEnabled()
+
+    settle(qtbot, page)
+    assert str(videos / "clipdump") in texts(page)  # suggested as soon as there is a folder
+    assert "new folder on the same drive" in texts(page) and "The copies need up to" in texts(page)
+    assert page.scan_button.isEnabled() and not (videos / "clipdump").exists()
 
     pick(out)
-    press(page, "Choose...")
-    assert page.scan_button.isEnabled()
+    press(page, "Change...")
+    settle(qtbot, page)
+    assert "Chosen by you" in texts(page) and page.scan_button.isEnabled()
     assert not out.exists() and not session.ready  # nothing is saved before the last step
     with qtbot.waitSignal(page.setup_done):
         press(page, "Scan my clips")
@@ -146,14 +162,15 @@ def test_a_new_setup_from_the_start_screen_ends_with_a_scan(
     window = MainWindow(session)
     qtbot.addWidget(window)
     assert window.current_page is window.start
-    press(window.start, "Add folders for a new setup...")
-    assert window.current_page is window.folders
-    setup = window.folders.setup
+    settle_steps(qtbot, session)
+    press(window.start, "Add clips")
+    assert window.current_page is window.add
+    setup = window.add.setup
     assert setup is not None
     setup.layout = no_output_yet().with_source(make_names(tmp_path / "Anno", "a.mp4"), Kind.GAME)
-    window.folders._use_output(tmp_path / "out")
-    window.folders.finish_setup()
-    assert window.current_page is window.overview and window.nav[0].isChecked()
+    window.add._use_output(tmp_path / "out")
+    window.add.finish_setup()
+    assert window.current_page is window.overview and window.nav[2].isChecked()
     settle(qtbot, window.overview)  # "Scan my clips" asked for it
     assert session.overview is not None and len(session.recent()) == 1
     window.close()
@@ -170,7 +187,7 @@ def test_choosing_a_used_output_folder_brings_its_list(
     captures = make_names(tmp_path / "Captures", "Anno/a.mp4")
     out = (tmp_path / "out").resolve()
     save_layout(load_layout(out).with_source(captures, Kind.COLLECTION))
-    page = open_page(qtbot, session)
+    page = open_add_page(qtbot, session)
     pick(out)
     press(page, "Choose...")
     settle(qtbot, page)
@@ -562,8 +579,9 @@ def test_nothing_is_cut_at_the_smallest_window(
     assert "Anno needs a name" in texts(window.folders)
     assert cut_texts(window.folders) == []
     ready.set_out_dir(None)
-    settle(qtbot, window.folders)
-    assert "Welcome" in texts(window.folders)
+    window.show_page(AddClipsPage)
+    settle(qtbot, window.add)
+    assert "Two choices" in texts(window.add)
     assert cut_texts(window) == []
     window.close()
 

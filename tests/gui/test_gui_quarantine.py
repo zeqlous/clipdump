@@ -346,7 +346,7 @@ def test_without_a_compressed_library_the_page_explains(
     qtbot.addWidget(widget)
     widget.refresh()
     idle(qtbot, widget)
-    assert "Choose your folders first" in texts(widget)
+    assert "Add your clip folders first" in texts(widget)
     assert not widget.restore_all_button.isEnabled()
 
 

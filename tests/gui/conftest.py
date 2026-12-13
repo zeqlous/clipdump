@@ -6,7 +6,7 @@ replaced by a recorder, so a test never blocks on a dialog and can check what wa
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +18,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QWidget
 
+from clipdump.core import setup
 from clipdump.core.analyze import judge
 from clipdump.core.overview import FileState, FileStatus, LibraryOverview, summarize
 from clipdump.core.presets import get_preset
@@ -73,10 +74,21 @@ def styled(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
     theme.apply(qapp, dark=False)
 
 
+@pytest.fixture(autouse=True)
+def videos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The suggested output folder starts at the Videos folder: never the user's real one."""
+    folder = tmp_path / "Videos"
+    folder.mkdir()
+    monkeypatch.setattr(setup, "videos_folder", lambda: folder)
+    return folder
+
+
 @pytest.fixture
-def session(tmp_path: Path) -> Session:
+def session(tmp_path: Path) -> Iterator[Session]:
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-    return Session(settings)
+    session = Session(settings)
+    yield session
+    session.shutdown()
 
 
 @pytest.fixture

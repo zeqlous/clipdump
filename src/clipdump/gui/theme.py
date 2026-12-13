@@ -244,6 +244,7 @@ def stylesheet(t: Mapping[str, str], name: str) -> str:
     QPushButton[kind="segment"]:focus {{ border: 2px solid {t["accent"]}; padding: 0 12px; }}
     QPushButton[kind="nav"] {{ text-align: left; padding: 2px 12px; border: 0; border-radius: 6px;
         min-height: 36px; background: transparent; }}
+    QPushButton[kind="nav"][step="true"] {{ min-height: 44px; }}
     QPushButton[kind="nav"]:hover {{ background: {t["hover"]}; }}
     QPushButton[kind="nav"]:checked {{ background: {t["soft"]}; font-weight: 600; }}
     QPushButton[kind="nav"][ring="true"] {{ border: 2px solid {t["accent"]}; padding: 0 10px; }}

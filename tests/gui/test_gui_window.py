@@ -92,7 +92,7 @@ def test_the_focus_ring_is_for_the_keyboard(qtbot: QtBot, session: Session) -> N
     window = MainWindow(session)
     qtbot.addWidget(window)
     window.show()
-    open_page, other = window.nav[window.stack.currentIndex()], window.nav[0]
+    open_page, other = window.nav[window.stack.currentIndex()], window.nav[1]
     assert open_page.property("ring") != "true"  # opened, not tabbed to
     other.setFocus(Qt.FocusReason.TabFocusReason)
     QApplication.sendEvent(other, QFocusEvent(QEvent.Type.FocusIn, Qt.FocusReason.TabFocusReason))

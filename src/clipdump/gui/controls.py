@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QPainter, QPaintEvent, QResizeEvent
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QPainter, QPaintEvent, QPen, QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractButton,
     QBoxLayout,
@@ -382,6 +382,40 @@ class Swatch(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(theme.color(self.token))
         painter.drawRoundedRect(QRectF(0, 0, 12, 12), 3, 3)
+
+
+class Badge(QWidget):
+    """A step's number in a ring; filled with a tick when done, amber when it needs an answer."""
+
+    SIZE = 22
+
+    def __init__(self, number: int) -> None:
+        super().__init__()
+        self.number = number
+        self.look = "idle"  # "idle", "next", "done" or "warn"
+        self.setFixedSize(self.SIZE, self.SIZE)
+
+    def show_look(self, look: str) -> None:
+        self.look = look
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        ring = {"idle": "control", "warn": "warn"}.get(self.look, "accent")
+        filled = self.look in ("next", "done")
+        painter.setPen(QPen(theme.color(ring), 1.5))
+        painter.setBrush(theme.color("accent") if filled else Qt.BrushStyle.NoBrush)
+        inside = QRectF(1, 1, self.SIZE - 2, self.SIZE - 2)
+        painter.drawEllipse(inside)
+        ink = {"warn": "warn", "idle": "text"}.get(self.look, "on_accent")
+        painter.setPen(QPen(theme.color(ink), 2))
+        if self.look == "done":
+            tick = [QPointF(6.5, 11.5), QPointF(9.8, 14.8), QPointF(15.8, 8.2)]
+            painter.drawPolyline(tick)
+            return
+        painter.setFont(theme.font("heading"))
+        painter.drawText(inside, Qt.AlignmentFlag.AlignCenter, str(self.number))
 
 
 def legend(*entries: tuple[str, str]) -> QHBoxLayout:

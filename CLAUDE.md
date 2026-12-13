@@ -19,7 +19,7 @@ feedback.
   redesigned app (design in `docs/ux/`).
 - **v0.5.1 (done, 0.5.1):** polish: preview stutter fixed, start screen, quality hint, playback
   controls, Settings page (`docs/v0.5.1-decisions.md`).
-- **v0.6 (next, design waiting for approval):** `docs/ux/v0.6-proposal.md` (numbered steps, one main
+- **v0.6 (in progress, design approved):** `docs/v0.6-progress.md`, `docs/ux/v0.6-proposal.md` (numbered steps, one main
   output folder, several folders merged into one game, a standard play bar, preview rendering).
 - **v0.7:** `docs/v0.7-plan.md` (.exe packaging, encoder order, VFR frame step, scan probe
   cache; cross-drive replace; ranked review leftovers).

@@ -99,7 +99,7 @@ Open leftovers from these versions (those not already under v0.7):
 
 ## Next: v0.6, one library and a clear workflow
 
-Design: `docs/ux/v0.6-proposal.md` (waiting for the author's approval). From the author's test of 0.5.1
+Design: `docs/ux/v0.6-proposal.md` (approved; progress in `docs/v0.6-progress.md`). From the author's test of 0.5.1
 on a real library:
 1. Navigation as four numbered steps (add clips, review library, compress, free up space); Start
    continues with the next one.

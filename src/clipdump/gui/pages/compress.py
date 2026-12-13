@@ -366,15 +366,17 @@ class CompressPage(Page):
         self._show_view()
 
     def _picked(self) -> dict[Path, list[FileStatus]]:
-        """The clips behind every row: those chosen on the Overview page, or everything."""
+        """The clips behind every row (known by the game's first folder): those chosen on the
+        Overview page, or everything."""
         overview = self.session.overview
         if overview is None:
             return {}
         chosen = self.session.selection
         files = overview.pick(chosen) if chosen else list(overview.files)
+        first = {folder: game.folder for game in overview.games for folder in game.folders}
         games: dict[Path, list[FileStatus]] = {}
         for status in files:
-            games.setdefault(status.video.game_folder, []).append(status)
+            games.setdefault(first[status.video.game_folder], []).append(status)
         return games
 
     def _fill(self) -> None:
@@ -389,7 +391,10 @@ class CompressPage(Page):
             if not work.clips and not chosen:
                 continue
             cells = (
-                Cell(files[0].video.game, tip=str(folder)),
+                Cell(
+                    files[0].video.game,
+                    tip="\n".join(dict.fromkeys(str(f.video.game_folder) for f in files)),
+                ),
                 Cell(f"{work.clips:,}", work.clips),
                 Cell(size(work.size_bytes), work.size_bytes),
                 Cell(size(work.saving), work.saving),
@@ -409,17 +414,15 @@ class CompressPage(Page):
         return [f for key in self.games.checked() if isinstance(key, Path) for f in games[key]]
 
     def selection(self) -> tuple[Path, ...]:
-        """What a run is limited to: the ticked games, or only the clips chosen in them."""
+        """What a run is limited to: the folders of the ticked games, or only the clips chosen in
+        them."""
         chosen = set(self.session.selection)
-        ticked = [key for key in self.games.checked() if isinstance(key, Path)]
-        if not chosen or chosen >= set(ticked):
-            return tuple(ticked)
         return tuple(
-            path
-            for folder in ticked
-            for path in ([folder] if folder in chosen else
-                         [f.video.path for f in self._picked()[folder]])
-        )  # fmt: skip
+            dict.fromkeys(
+                f.video.game_folder if not chosen or f.video.game_folder in chosen else f.video.path
+                for f in self._ticked()
+            )
+        )
 
     def _selection_changed(self) -> None:
         if self._filling:

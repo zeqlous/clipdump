@@ -26,7 +26,6 @@ from clipdump.core.migrate import (
     resume,
     rollback,
 )
-from clipdump.core.paths import path_key
 from clipdump.core.setup import (
     FoundGame,
     check_output,
@@ -399,8 +398,8 @@ class FoldersPage(Page):
         overview = self.session.overview
         if overview is None:
             return content
-        folders = {path_key(g.folder) for g in facts.games}
-        size = sum(g.size_bytes for g in overview.games if path_key(g.folder) in folders)
+        folders = {g.folder for g in facts.games}
+        size = sum(f.video.size_bytes for f in overview.files if f.video.game_folder in folders)
         return f"{content}, {format_size(size)}" if size else content
 
     def _output_card(self) -> QFrame:

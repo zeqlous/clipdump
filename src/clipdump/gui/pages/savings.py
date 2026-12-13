@@ -14,7 +14,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QComboBox
 
 from clipdump.core.cancel import CancelToken
-from clipdump.core.overview import LibraryOverview
+from clipdump.core.overview import LibraryOverview, games_of
 from clipdump.core.presets import Encoder
 from clipdump.core.quarantine import Entry, load_entries
 from clipdump.core.sources import Layout
@@ -261,12 +261,13 @@ class SavingsPage(Page):
         self.folder.setVisible(len(layout.sources) > 1)
         overview = self.session.overview
         if overview is not None:
-            games = [(g.game, str(g.folder)) for g in overview.games]
+            games = [(g.game, str(g.folder)) for g in overview.games
+                     if any(self._inside(f, source) for f in g.folders)]  # fmt: skip
         elif self.records is not None and self._game_name() is None:
-            games = [(g.game, g.folder) for g in self.records.games]
+            games = [(g.game, g.folder) for g in self.records.games
+                     if any(self._inside(Path(f), source) for f in g.folders)]  # fmt: skip
         else:
             return
-        games = [g for g in games if self._inside(Path(g[1]), source)]
         _fill(self.game, "All games", sorted(games, key=lambda g: g[0].casefold()))
 
     def _inside(self, folder: Path, source: Path | None) -> bool:
@@ -278,16 +279,23 @@ class SavingsPage(Page):
     # --- Showing ---
 
     def _rows(self, overview: LibraryOverview | None) -> list[GameSavings]:
-        if overview is not None:
-            found = savings_by_game(overview.games, overview.files)
-        else:
-            found = list(self.records.games) if self.records is not None else []
         chosen, source = str(self.game.currentData() or ""), self._source()
-        return [
-            g
-            for g in found
-            if (not chosen or g.folder == chosen) and self._inside(Path(g.folder), source)
-        ]
+        if overview is None:
+            found = list(self.records.games) if self.records is not None else []
+            name = self._game_name()
+            return [
+                g
+                for g in found
+                if (name is None or g.game == name)
+                and any(self._inside(Path(f), source) for f in g.folders)
+            ]
+        # Counted again from the clips: only those in the chosen source folder, and a game can
+        # have clips in others.
+        files = [f for f in overview.files if self._inside(f.video.game_folder, source)]
+        if chosen:
+            game = overview.game_with(Path(chosen))
+            files = [f for f in files if game is not None and f.video.game_folder in game.folders]
+        return savings_by_game(games_of(files, overview.layout), files)
 
     def _show(self) -> None:
         overview = self.session.overview if self.session.ready else None
@@ -298,7 +306,7 @@ class SavingsPage(Page):
             PURPOSE if when is None else f"{PURPOSE} Scanned {moment(when)}."
         )
         self._show_tiles(everything, len(games), overview is not None)
-        self._show_status(overview, {g.folder for g in games})
+        self._show_status(overview, {folder for g in games for folder in g.folders})
         self._show_games(games, everything, overview is not None)
         self._show_runs()
 
@@ -342,7 +350,7 @@ class SavingsPage(Page):
         rows = [_game_row(g, scanned) for g in games]
         if len(games) > 1:
             everything = GameSavings(
-                "", "All games", total, sum(g.larger for g in games), sum(g.failed for g in games)
+                (), "All games", total, sum(g.larger for g in games), sum(g.failed for g in games)
             )
             rows.insert(0, _game_row(everything, scanned, pinned=True))
         self.games.set_rows(rows)
@@ -381,7 +389,7 @@ def _game_row(g: GameSavings, scanned: bool, *, pinned: bool = False) -> Row:
     return Row(
         g.folder or "all",
         (
-            Cell(g.game, tip=g.folder),
+            Cell(g.game, tip="\n".join(g.folders)),
             Cell(f"{s.clips:,}", s.clips),
             Cell(f"{s.compressed:,}", s.compressed),
             Cell(size(s.saved), s.saved),

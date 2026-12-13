@@ -10,7 +10,8 @@ from typing import Any
 import pytest
 
 from clipdump.core.analyze import FileAnalysis
-from clipdump.core.overview import FileState, FileStatus
+from clipdump.core.overview import FileState, FileStatus, summarize
+from clipdump.core.quarantine import Entry, State
 from clipdump.core.scan import VideoFile
 from clipdump.core.sources import Kind, Layout
 from clipdump.core.stats import (
@@ -20,6 +21,8 @@ from clipdump.core.stats import (
     count_by_status,
     history,
     place,
+    savings_by_game,
+    savings_by_game_of_report,
     savings_of,
     select_games,
     total,
@@ -170,3 +173,80 @@ def test_savings_add_up(tmp_path: Path) -> None:
     counts = count_by_status(files)
     assert list(counts.values()) == [1, 1, 2, 0, 1, 1] and sum(counts.values()) == len(files)
     assert {state for group in STATUS_GROUPS.values() for state in group} == set(FileState)
+
+
+# --- Games with several folders ---------------------------------------------------------------
+
+
+def test_old_numbers_follow_a_merge_and_a_separation(tmp_path: Path) -> None:
+    """Snapshots are kept per folder. What a game's folders had adds up under today's name."""
+    folders = [tmp_path / name for name in ("A/Valheim", "B/Valheim modded", "C/Hades")]
+    layout = Layout(tmp_path / "out")
+    for folder in folders:
+        folder.mkdir(parents=True)
+        layout = layout.with_source(folder, Kind.GAME)
+    layout = layout.with_recorded(folders)
+    main, modded, hades = folders
+    path = default_vault_path(layout.out_dir)
+    rows = [game("Valheim", 2, 1000, 2, 400), game("Valheim modded", 3, 600, 3, 100)]
+    placed = [
+        dataclasses.replace(row, folder=str(folder))
+        for row, folder in zip([*rows, game("Hades", 1, 50)], folders, strict=True)
+    ]
+    with Vault.open(path) as v:
+        for some in (placed, placed[:1]):  # the second run only looked at Valheim
+            v.add_snapshot(v.start_run(out_dir="o", preset="b", encoder="q", audio="all"), some)
+
+        apart = build_report(v, layout)
+        merged = layout.merged([main, modded], "Valheim")
+        together = build_report(v, merged)
+        one = build_report(v, merged, game="valheim")
+        inside = build_report(v, merged, source=modded)
+        again = build_report(v, merged.separated(modded))
+    assert apart and together and one and inside and again
+    assert {g.game: g.source_bytes for g in apart.games} == {
+        "Valheim": 1000, "Valheim modded": 600, "Hades": 50,
+    }  # fmt: skip
+    assert {g.game: g.source_bytes for g in together.games} == {"Valheim": 1600, "Hades": 50}
+    assert together.totals == apart.totals and together.history == apart.history
+    assert [(g.files, g.saved_bytes) for g in one.games] == [(5, 1100)]
+    assert [p.totals.source_bytes for p in one.history] == [1600, 1600]
+    assert [(g.game, g.source_bytes) for g in inside.games] == [("Valheim", 600)]
+    assert again.games == apart.games
+
+    (valheim, other) = savings_by_game_of_report(together, [])
+    assert valheim.folders == (str(main), str(modded)) and other.folders == (str(hades),)
+    assert valheim.savings.saved == 1100
+
+
+def test_deleted_originals_count_for_every_folder_of_a_game(tmp_path: Path) -> None:
+    folders = [tmp_path / "A" / "Valheim", tmp_path / "B" / "Valheim"]
+    layout, rows, purged = Layout(tmp_path / "out"), [], []
+    for number, folder in enumerate(folders):
+        folder.mkdir(parents=True)
+        (folder / "a.mp4").write_bytes(b"x")
+        layout = layout.with_source(folder, Kind.GAME)
+        swapped = dataclasses.replace(
+            game("Valheim", 1, 40), folder=str(folder), replaced_files=1,
+            replaced_source_bytes=100, replaced_bytes=40,
+        )  # fmt: skip
+        rows.append(swapped)
+        clip = str(folder / "a.mp4")
+        purged.append(
+            Entry(str(number), clip, clip, clip, clip, 100, 40, 0, T0.isoformat(), State.PURGED)
+        )
+    with Vault.open(default_vault_path(layout.out_dir)) as v:
+        v.add_snapshot(v.start_run(out_dir="o", preset="b", encoder="q", audio="all"), rows)
+        report = build_report(v, layout)
+    assert report is not None and len(report.games) == 1
+    (only,) = savings_by_game_of_report(report, purged)
+    assert (only.savings.saved, only.savings.freed) == (120, 120)
+
+
+def test_the_savings_of_a_scan_add_up_the_folders_of_a_game(tmp_path: Path) -> None:
+    files = []
+    for folder in (tmp_path / "A" / "Valheim", tmp_path / "B" / "valheim"):
+        video = VideoFile(folder / "a.mp4", folder, 100, 0, "Valheim")
+        files.append(FileStatus(FileAnalysis(video), FileState.COMPRESSED, output_bytes=40))
+    (only,) = savings_by_game(summarize(files), files)
+    assert (only.savings.clips, only.savings.saved, len(only.folders)) == (2, 120, 2)

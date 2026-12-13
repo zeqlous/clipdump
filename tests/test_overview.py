@@ -138,6 +138,20 @@ def test_summarize_counts_states_and_sizes_per_game() -> None:
     assert (b.compressed, b.compressed_bytes, b.failed, b.skipped) == (1, 200, 2, 1)
 
 
+def test_folders_of_one_game_are_one_row() -> None:
+    """Their capitals can differ. A folder without a usable name only happens to show that one:
+    it is no part of the game."""
+    files = []
+    for drive, name in (("a", "Rust"), ("b", "rust"), ("c", "Rust")):
+        folder = Path("/", drive, name)
+        clip = VideoFile(folder / "x.mp4", folder, 100, 5, name)
+        files.append(FileStatus(FileAnalysis(clip), FileState.TO_DO))
+    a, b, c = (f.video.game_folder for f in files)
+    game, alone = summarize(files, [c])
+    assert (game.game, game.folders, game.files, game.size_bytes) == ("Rust", (a, b), 2, 200)
+    assert alone.folders == (c,)
+
+
 # --- build_overview (real files) ----------------------------------------------------------------
 
 
@@ -171,7 +185,7 @@ def test_overview_of_a_partly_compressed_library(library: Path, tmp_path: Path) 
     }
     game_one = next(g for g in overview.games if g.game == "Game One")
     assert (game_one.files, game_one.compressed, game_one.failed) == (2, 1, 1)
-    first = overview.files_of(library.resolve() / "Game One")[0]
+    first = overview.files_of(game_one)[0]
     assert first.codec == "h264" and first.bitrate is not None and first.output is not None
     assert [s.path for s in overview.layout.sources] == [library.resolve()]
     assert game_one.saved_bytes == first.video.size_bytes - (first.output_bytes or 0) > 0

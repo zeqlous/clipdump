@@ -16,7 +16,7 @@ Each file's status comes from, in order of authority:
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -92,8 +92,10 @@ class FileStatus:
 
 @dataclass(frozen=True, slots=True)
 class GameOverview:
+    """One game, with every game folder that has its name."""
+
     game: str
-    folder: Path
+    folders: tuple[Path, ...]
     files: int
     size_bytes: int  # what the game's files take on disk now
     estimated_saving: int  # from files not compressed yet
@@ -106,6 +108,11 @@ class GameOverview:
     saved_bytes: int = 0  # originals minus their copies, replaced or not
     replaced: int = 0  # of `compressed`: the original was replaced
     name_problem: str = ""  # the game needs an output name before it can be compressed
+
+    @property
+    def folder(self) -> Path:
+        """Its first folder: what a list can know the game by."""
+        return self.folders[0]
 
     @property
     def compressed_share(self) -> float:
@@ -122,8 +129,12 @@ class LibraryOverview:
     vault_warning: str | None = None  # the vault could not be read; history is missing
     scanned_at: datetime | None = None  # when the files were looked at
 
-    def files_of(self, folder: Path) -> list[FileStatus]:
-        return [f for f in self.files if f.video.game_folder == folder]
+    def game_with(self, folder: Path | None) -> GameOverview | None:
+        """The game that this game folder belongs to."""
+        return next((g for g in self.games if folder in g.folders), None)
+
+    def files_of(self, game: GameOverview) -> list[FileStatus]:
+        return [f for f in self.files if f.video.game_folder in game.folders]
 
     def pick(self, targets: Iterable[Path]) -> list[FileStatus]:
         """The clips of these game folders, and these single clips."""
@@ -223,20 +234,25 @@ def for_preset(files: Iterable[FileStatus], preset: Preset) -> list[FileStatus]:
     return judged
 
 
-def summarize(files: Iterable[FileStatus]) -> list[GameOverview]:
-    """One row per game, in the order games first appear."""
-    grouped: dict[Path, list[FileStatus]] = {}
+def summarize(
+    files: Iterable[FileStatus], unnamed: Collection[Path] = frozenset()
+) -> list[GameOverview]:
+    """One row per game, in the order games first appear. Folders with one output name are one
+    game, apart from the `unnamed`: what those are called here is not an output name."""
+    grouped: dict[Path | str, list[FileStatus]] = {}
     for status in files:
-        grouped.setdefault(status.video.game_folder, []).append(status)
+        folder = status.video.game_folder
+        key = folder if folder in unnamed else status.video.game.casefold()
+        grouped.setdefault(key, []).append(status)
     done = (FileState.COMPRESSED, FileState.REPLACED)
     bad = (FileState.FAILED, FileState.CONFLICT, FileState.UNREADABLE)
     rows: list[GameOverview] = []
-    for folder, items in grouped.items():
+    for items in grouped.values():
         compressed = [f for f in items if f.state in done]
         rows.append(
             GameOverview(
                 game=items[0].video.game,
-                folder=folder,
+                folders=tuple(dict.fromkeys(f.video.game_folder for f in items)),
                 files=len(items),
                 size_bytes=sum(f.video.size_bytes for f in items),
                 estimated_saving=sum(f.estimated_saving for f in items),
@@ -254,8 +270,12 @@ def summarize(files: Iterable[FileStatus]) -> list[GameOverview]:
 
 
 def games_of(files: Iterable[FileStatus], layout: Layout) -> tuple[GameOverview, ...]:
+    files = list(files)
+    folders = dict.fromkeys(f.video.game_folder for f in files)
+    problems = {f: problem for f in folders if (problem := layout.name_of(f).problem)}
     return tuple(
-        replace(game, name_problem=layout.name_of(game.folder).problem) for game in summarize(files)
+        replace(game, name_problem=problems.get(game.folder, ""))
+        for game in summarize(files, problems)
     )
 
 

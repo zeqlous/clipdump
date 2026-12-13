@@ -554,7 +554,8 @@ def test_sources_list_add_name_and_remove(tmp_path: Path, clip_hevc_low: Path) -
     assert added.exit_code == 0, plain(added)
     assert "collection of game folders" in plain(added)
     second = invoke("sources", "add", twin, "--out", out)
-    assert second.exit_code == 0 and "already called" not in plain(second)  # it joins Game One
+    assert second.exit_code == 0 and "already called" not in plain(second)
+    assert "is part of Game One, together with" in plain(second)
     assert load_layout(out).name_of(twin.resolve()).name == "Game One"
 
     named = invoke("sources", "add", twin, "--out", out, "--name", "Old One")

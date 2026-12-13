@@ -40,8 +40,13 @@ def test_a_same_name_folder_joins_the_game(tmp_path: Path) -> None:
     first = touch(tmp_path / "Captures" / "Anno", "a.mp4")
     second = touch(tmp_path / "Old" / "anno", "a.mp4")
     layout = preview_add(no_output_yet(), first, Kind.GAME).layout
+    (tmp_path / "Empty" / "Anno").mkdir(parents=True)  # no clips: nothing to join
+    layout = layout.with_source((tmp_path / "Empty" / "Anno").resolve(), Kind.GAME)
     preview = preview_add(layout, second, Kind.GAME)
     assert preview.flagged == () and [g.name for g in preview.games] == ["Anno"]
+    assert preview.games[0].joins == (first,)
+    halo = touch(tmp_path / "Halo", "a.mp4")
+    assert preview_add(layout, halo, Kind.GAME).games[0].joins == ()
 
 
 def test_a_name_given_to_another_folder_comes_with_its_rival_and_a_free_name(

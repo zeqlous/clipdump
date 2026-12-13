@@ -113,6 +113,24 @@ def test_filtering_to_one_game(qtbot: QtBot, session: Session, out: Path) -> Non
     assert len(page.games.rows) == 3
 
 
+def test_a_game_with_two_folders_is_one_row(
+    qtbot: QtBot, session: Session, out: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "more" / "Valorant"
+    save_layout(load_layout(out).with_source(other, Kind.GAME).with_recorded([other]))
+    fill(default_vault_path(out), tmp_path / "more", [game("Valorant", 3, 4 * GB, 3, 1 * GB)])
+    session.reload()
+    page = shown_page(qtbot, session)
+    assert cells(page.games, 0) == ["All games", "Valorant", "Elden Ring"]
+    assert cells(page.games, 3) == ["15.0 GB", "10.0 GB", "5.0 GB"]
+    page.game.setCurrentIndex(page.game.findText("Valorant"))
+    settle(qtbot, page)
+    assert page.saved.value.text() == "10.0 GB"
+    page.folder.setCurrentIndex(page.folder.findData(str(other)))  # the part in that folder
+    settle(qtbot, page)
+    assert page.saved.value.text() == "3.0 GB"
+
+
 def test_the_folder_filter_covers_everything_on_the_page(
     qtbot: QtBot, session: Session, out: Path, tmp_path: Path
 ) -> None:

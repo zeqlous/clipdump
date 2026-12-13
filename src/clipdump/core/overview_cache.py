@@ -22,7 +22,9 @@ from clipdump.core.probe import AudioStream, MediaInfo, VideoStream
 from clipdump.core.scan import VideoFile
 from clipdump.core.sources import Layout
 
-VERSION = 1
+# 1 (clipdump 0.5): scans from before games could share a name. They can call clips blocked, or
+# compressed, that are not any more, so they are not shown.
+VERSION = 2
 
 
 def cache_path(cache_dir: Path, out_dir: Path) -> Path:

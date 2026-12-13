@@ -89,6 +89,7 @@ from clipdump.core.quarantine import (
     terminal_confirmation,
 )
 from clipdump.core.scan import ScanError, VideoFile, scan_layout
+from clipdump.core.setup import describe_games
 from clipdump.core.sources import (
     UPDATE_FIRST,
     Coverage,
@@ -1085,16 +1086,24 @@ def sources_add(
     if coverage is Coverage.NEW or kind is not None:
         listed = next(s for s in new.sources if s.path == folder)
         console.print(f"Added {escape(str(folder))} ({KIND_TEXT[listed.kind]}).")
-    for game in new.game_folders():
-        found_name = new.name_of(game)
-        if new.owner(game) == folder or game == folder:
-            if found_name.problem:
-                console.print(
-                    f"[yellow]{escape(str(game))}: {escape(found_name.problem)}. Give it a name "
-                    "of its own with `clipdump sources add <folder> --name <name>`.[/]"
-                )
-            elif name is not None and game == folder:
-                console.print(f"Its game is called {escape(found_name.name)}.")
+    source = new.owner(folder)
+    assert source is not None  # the folder was listed before, or is now
+    for game in describe_games(new, source):
+        if folder not in (source.path, game.folder):
+            continue
+        if game.problem:
+            console.print(
+                f"[yellow]{escape(str(game.folder))}: {escape(game.problem)}. Give it a name "
+                "of its own with `clipdump sources add <folder> --name <name>`.[/]"
+            )
+        elif game.joins:
+            others = ", ".join(map(str, game.joins))
+            console.print(
+                f"{escape(str(game.folder))} is part of {escape(game.name)}, together with "
+                f"{escape(others)}."
+            )
+        elif name is not None and game.folder == folder:
+            console.print(f"Its game is called {escape(game.name)}.")
 
 
 @sources_app.command("remove")

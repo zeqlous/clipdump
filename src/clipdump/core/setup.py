@@ -37,6 +37,7 @@ class FoundGame:
     problem: str = ""  # it needs another name...
     rival: Path | None = None  # ...because this folder has the same one
     suggestion: str = ""
+    joins: tuple[Path, ...] = ()  # other folders of the same game: their copies are kept together
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,10 +60,15 @@ def describe_games(layout: Layout, source: Source, known: Iterable[Path] = ()) -
     """The games that belong to one source folder."""
     before = {path_key(folder) for folder in known}
     games: list[FoundGame] = []
-    for folder in layout.game_folders():
+    folders = layout.game_folders()
+    by_name = layout.folders_by_name()
+    # A folder without clips does not count, unless it is on record: its drive may be unplugged.
+    real = {path_key(f) for f in (*folders, *(g.folder for g in layout.games))}
+    for folder in folders:
         if not folder.is_relative_to(source.path):
             continue
         found = layout.name_of(folder)
+        others = [] if found.problem else by_name.get(found.name.casefold(), [])
         games.append(
             FoundGame(
                 folder,
@@ -72,6 +78,7 @@ def describe_games(layout: Layout, source: Source, known: Iterable[Path] = ()) -
                 found.problem,
                 found.rival,
                 suggest_name(layout, folder) if found.problem else "",
+                tuple(f for f in others if f != folder and path_key(f) in real),
             )
         )
     return games

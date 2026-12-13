@@ -310,6 +310,30 @@ def test_the_folder_filter(qtbot: QtBot, ready: Session, library: Path) -> None:
     assert [r.key for r in page.games.rows] == [game]
 
 
+def test_a_game_with_two_folders_is_one_row(
+    qtbot: QtBot, ready: Session, library: Path, tmp_path: Path
+) -> None:
+    one, twin = (library / "Game One").resolve(), (tmp_path / "Old" / "Game One").resolve()
+    twin.mkdir(parents=True)
+    (twin / "old.mp4").write_bytes((library / "Game One" / "clip a.mp4").read_bytes())
+    save_layout(ready.layout.with_source(twin, Kind.GAME))
+    ready.reload()
+    page = open_page(qtbot, ready)
+    assert len(page.games.rows) == 3
+    key = folder_of(page, "Game One")
+    page.games.set_checked([key])
+    assert set(page.selection()) == {one, twin}
+    assert page.compress_button.text() == "Compress 1 game"
+    assert page.bar.note.text().startswith("3 clips not compressed yet")
+    for source in (twin, library.resolve()):  # both folders lead to it
+        page.folder.setCurrentIndex(page.folder.findData(str(source)))
+        assert key in [r.key for r in page.games.rows]
+    page.open_game(key)
+    assert len(page.clips.rows) == 3
+    page.clips.set_checked([twin / "old.mp4"])
+    assert page.selection() == (twin / "old.mp4",)
+
+
 def test_same_name_games_are_pointed_out(
     qtbot: QtBot, ready: Session, library: Path, tmp_path: Path
 ) -> None:
@@ -423,7 +447,7 @@ def test_a_long_list_scrolls_inside_its_table_and_a_single_game_takes_one_row(
     overview = ready.overview
     assert overview is not None
     (only,) = [g for g in overview.games if g.game == "Valorant"]
-    files = tuple(overview.files_of(only.folder))
+    files = tuple(overview.files_of(only))
     ready.set_overview(replace(overview, games=(only,), files=files))
     qtbot.wait(50)
     assert page.games.height() == HEADER + ROW

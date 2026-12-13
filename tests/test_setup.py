@@ -10,8 +10,18 @@ from types import SimpleNamespace
 import pytest
 
 from clipdump.core import setup
+from clipdump.core.analyze import FileAnalysis
 from clipdump.core.lock import LockError
-from clipdump.core.setup import check_output, no_output_yet, preview_add
+from clipdump.core.overview import FileState, FileStatus, LibraryOverview
+from clipdump.core.scan import VideoFile
+from clipdump.core.setup import (
+    check_output,
+    estimate_space,
+    no_output_yet,
+    preview_add,
+    suggest_output,
+    videos_folder,
+)
 from clipdump.core.sources import Kind, Source, SourcesError, load_layout, save_layout
 
 
@@ -138,3 +148,91 @@ def test_the_choice_is_recorded_under_the_lock(
 def test_a_folder_that_is_not_there_cannot_be_added(tmp_path: Path) -> None:
     with pytest.raises(SourcesError):
         preview_add(no_output_yet(), tmp_path / "missing", Kind.GAME)
+
+
+# --- Where the copies could go ----------------------------------------------------------------
+
+
+def test_the_library_is_suggested_in_videos_on_the_same_drive(tmp_path: Path) -> None:
+    clips = touch(tmp_path / "Captures", "Anno/a.mp4")
+    videos = tmp_path / "Videos"
+    videos.mkdir()
+    assert suggest_output([clips], videos=videos) == videos / "clipdump"
+    assert not (videos / "clipdump").exists()  # only a suggestion
+
+
+def test_a_folder_that_holds_something_else_gets_a_number(tmp_path: Path) -> None:
+    clips = touch(tmp_path / "Captures", "Anno/a.mp4")
+    videos = touch(tmp_path / "Videos", "clipdump/holiday.txt")
+    (videos / "clipdump 2").write_text("a file, not a folder")
+    assert suggest_output([clips], videos=videos) == videos / "clipdump 3"
+
+
+@pytest.mark.parametrize("contents", [(), (".clipdump/sources.json", "Anno/a.mp4")])
+def test_an_empty_folder_or_clipdumps_own_is_used(
+    tmp_path: Path, contents: tuple[str, ...]
+) -> None:
+    clips = touch(tmp_path / "Captures", "Anno/a.mp4")
+    videos = tmp_path / "Videos"
+    (videos / "clipdump").mkdir(parents=True)
+    touch(videos / "clipdump", *contents)
+    assert suggest_output([clips], videos=videos) == videos / "clipdump"
+
+
+def test_a_source_folder_is_never_suggested_as_the_output(tmp_path: Path) -> None:
+    videos = tmp_path / "Videos"
+    clips = touch(videos / "clipdump" / "Anno", "a.mp4")  # empty apart from the recordings
+    (videos / "clipdump" / ".clipdump").mkdir()
+    assert suggest_output([clips.parent], videos=videos) == videos / "clipdump 2"  # it is one
+    assert suggest_output([clips], videos=videos) == videos / "clipdump 2"  # inside it
+    assert suggest_output([videos.resolve()], videos=videos) == videos / "clipdump"  # around it
+
+
+@pytest.mark.parametrize("why", ["other drive", "no Videos folder"])
+def test_otherwise_the_top_of_the_clips_drive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    clips = touch(tmp_path / "Captures", "Anno/a.mp4")
+    videos = tmp_path / "Videos"
+    if why == "other drive":
+        videos.mkdir()
+        monkeypatch.setattr(setup, "on_other_drive", lambda folder, out: True)
+    # What is at the top of the real drive must not matter here, and is not looked at.
+    monkeypatch.setattr(setup, "_free_for_library", lambda out, sources: True)
+    assert suggest_output([clips], videos=videos) == Path(clips.anchor) / "clipdump"
+
+
+def test_the_videos_folder_is_a_full_path() -> None:
+    assert videos_folder().is_absolute()
+
+
+def test_space_before_a_scan_is_all_clips_at_the_best_quality_ratio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clips = touch(tmp_path / "Captures", "Anno/a.mp4", "Halo/b.mp4")
+    (clips / "Halo" / "b.mp4").write_bytes(b"x" * 999)
+    layout = preview_add(no_output_yet(), clips, Kind.COLLECTION).layout
+    monkeypatch.setattr(setup.shutil, "disk_usage", lambda path: SimpleNamespace(free=10_000))
+    found = estimate_space(tmp_path / "new library", layout)
+    assert (found.needed, found.free, found.at_most, found.short) == (780, 10_000, True, False)
+    monkeypatch.setattr(setup.shutil, "disk_usage", lambda path: SimpleNamespace(free=779))
+    assert estimate_space(tmp_path / "new library", layout).short
+
+
+def test_space_after_a_scan_counts_only_the_clips_still_to_do(tmp_path: Path) -> None:
+    video = VideoFile(tmp_path / "a.mp4", tmp_path, 100, 0)
+    files = tuple(
+        FileStatus(FileAnalysis(video, estimated_bytes=size), state)
+        for state, size in (
+            (FileState.TO_DO, 50),
+            (FileState.FAILED, 20),
+            (FileState.COMPRESSED, 1_000),
+            (FileState.SKIPPED, 2_000),
+            (FileState.UNREADABLE, None),
+        )
+    )
+    layout = no_output_yet()
+    overview = LibraryOverview(layout, layout.out_dir, files, ())
+    found = estimate_space(tmp_path, layout, overview)
+    assert (found.needed, found.at_most) == (70, False)
+    assert found.free is not None

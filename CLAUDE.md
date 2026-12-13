@@ -91,7 +91,10 @@ src/clipdump/
   core/cancel.py     CancelToken / Cancelled: stops ffmpeg like Ctrl+C (GUI Cancel button)
   core/overview.py   per-file and per-game state over all source folders (backs Overview, Compress
                      and Savings)
-  core/setup.py      what a choice of folders means, before it is saved (first start, add a folder)
+  core/setup.py      what a choice of folders means, before it is saved (first start, add a folder),
+                     the suggested output folder and the space the copies need
+  core/journey.py    the four steps (add, review, compress, free up): state, numbers, what is next
+                     (from the list, the last scan and the manifests; never scans)
   gui/app.py         `clipdump-gui` entry point; gui/__main__.py for `python -m clipdump.gui`
   gui/tasks.py       Task (QThread running a core call with a CancelToken), ConfirmBridge
   gui/session.py     what the pages share: output folder, source folders, last scan, selection;

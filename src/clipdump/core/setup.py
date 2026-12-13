@@ -1,22 +1,30 @@
 """What choosing folders would mean, before anything is written: which games a new source folder
 gives and where their copies go, and what to know about an output folder. Backs the GUI's
-Folders page. Quick: it looks at names, not into the clips. Only `finish` writes."""
+Folders page, and suggests where the compressed copies go and how much room they need.
+Quick: it looks at names and sizes, not into the clips. Only `finish` writes."""
 
 from __future__ import annotations
 
+import itertools
 import os
 import shutil
-from collections.abc import Iterable
+import sys
+import uuid
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from clipdump.core.lock import output_lock
+from clipdump.core.overview import WORK, LibraryOverview
 from clipdump.core.paths import VAULT_DIRNAME, path_key
+from clipdump.core.presets import get_preset
+from clipdump.core.scan import scan_layout
 from clipdump.core.sources import (
     Coverage,
     Kind,
     Layout,
     Source,
+    SourcesError,
     check_folder,
     count_clips,
     load_layout,
@@ -26,6 +34,8 @@ from clipdump.core.sources import (
 from clipdump.core.units import format_size
 
 LOW_SPACE = 20 * 2**30  # less than this free is worth a warning
+LIBRARY_NAME = "clipdump"
+_VIDEOS_ID = uuid.UUID("18989b1d-99b5-455b-841c-ab7c74e4ddfc")  # Windows' Videos folder
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +170,74 @@ def _with_names(layout: Layout, chosen: Layout) -> Layout:
         else:
             layout = layout.with_recorded(folders)
     return layout
+
+
+def videos_folder() -> Path:
+    """The user's Videos folder, wherever Windows has it (it can be moved, to OneDrive too)."""
+    if sys.platform == "win32":
+        import ctypes
+
+        folder_id = ctypes.create_string_buffer(_VIDEOS_ID.bytes_le, 16)
+        found = ctypes.c_wchar_p()
+        failed = ctypes.windll.shell32.SHGetKnownFolderPath(folder_id, 0, None, ctypes.byref(found))
+        path = found.value
+        ctypes.windll.ole32.CoTaskMemFree(found)
+        if not failed and path:
+            return Path(path)
+    return Path.home() / "Videos"
+
+
+def suggest_output(sources: Sequence[Path], *, videos: Path | None = None) -> Path:
+    """Where the copies could go: `clipdump` in the Videos folder if the first source folder is
+    on that drive, otherwise at the top of its drive, so that originals can be replaced later.
+    A folder of that name that holds something else gets a number. Creates nothing."""
+    first = Path(sources[0]).resolve()
+    videos = videos or videos_folder()
+    same = videos.is_dir() and not on_other_drive(first, videos)
+    base = videos if same else Path(first.anchor)
+    for number in itertools.count(1):
+        out = base / (LIBRARY_NAME if number == 1 else f"{LIBRARY_NAME} {number}")
+        if _free_for_library(out, sources):
+            return out
+    raise AssertionError("unreachable")
+
+
+def _free_for_library(out: Path, sources: Sequence[Path]) -> bool:
+    """Missing, empty or clipdump's already, and no source folder is it or lies inside it."""
+    ours = (out / VAULT_DIRNAME).is_dir()
+    if out.exists() and not ours and (not out.is_dir() or _has_other_files(out)):
+        return False
+    try:
+        for source in sources:
+            check_folder(out, Path(source))
+    except SourcesError:
+        return False
+    return True
+
+
+@dataclass(frozen=True, slots=True)
+class SpaceEstimate:
+    needed: int  # an estimate of what the copies still to make will take
+    free: int | None  # None: it cannot be told
+    at_most: bool  # nothing was scanned yet, so `needed` is the safe side ("up to")
+
+    @property
+    def short(self) -> bool:
+        """Worth a warning, never a stop: a full disk fails one file safely."""
+        return self.free is not None and self.needed > self.free
+
+
+def estimate_space(
+    out_dir: Path, layout: Layout, overview: LibraryOverview | None = None
+) -> SpaceEstimate:
+    """The room the copies need in `out_dir`. With a scan: its estimate for the clips still to
+    do. Without one: all clips of `layout` at the ratio of the best quality preset."""
+    if overview is None:
+        size = sum(video.size_bytes for video in scan_layout(layout))
+        needed = int(size * get_preset("quality").estimated_ratio)
+    else:
+        needed = sum(f.analysis.estimated_bytes or 0 for f in overview.files if f.state in WORK)
+    return SpaceEstimate(needed, _free_space(Path(out_dir).resolve()), overview is None)
 
 
 def finish(layout: Layout) -> None:

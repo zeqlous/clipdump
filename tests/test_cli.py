@@ -653,7 +653,8 @@ def test_merging_asks_even_if_no_copy_moves(
 def test_merge_needs_two_game_folders_and_a_free_name(tmp_path: Path) -> None:
     out, main, modded = merged_games(tmp_path)
     end = ("--name", "Valheim", "--out", out)
-    assert invoke("sources", "merge", main, main, *end).exit_code == 2
+    alone = invoke("sources", "merge", main, main, *end)
+    assert alone.exit_code == 2 and "at least two" in plain(alone)
     assert invoke("sources", "merge", main, tmp_path, *end).exit_code == 2  # no game folder
     other = tmp_path / "Hades"
     other.mkdir()

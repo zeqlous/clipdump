@@ -50,8 +50,9 @@ any dependency.**
 ## Layout
 ```
 src/clipdump/
-  cli.py             Typer app: scan, compress, sources, migrate, stats, trim, export, compile,
-                     replace, quarantine, purge, restore; Rich tables and progress
+  cli.py             Typer app: scan, compress, sources (add, remove, merge, separate), migrate,
+                     stats, trim, export, compile, replace, quarantine, purge, restore; Rich tables
+                     and progress
   core/paths.py      names of clipdump's own files and folders, video extensions, atomic JSON
   core/probe.py      ffprobe -> typed frozen dataclasses (parse is pure, run is a wrapper)
   core/presets.py    archive/balanced/quality, per-encoder ffmpeg flags, skip rule, estimate
@@ -235,6 +236,8 @@ clipdump compress [<path>...] --out <dir> --preset archive --dry-run   # no path
 clipdump sources --out <dir>
 clipdump sources add <folder> --out <dir> [--as game|collection] [--name <name>]
 clipdump sources remove <folder> --out <dir>
+clipdump sources merge <folder> <folder>... --name <name> --out <dir> [--dry-run]   # asks
+clipdump sources separate <folder> --out <dir> [--name <name>] [--dry-run]          # asks
 clipdump migrate --out <dir> [--dry-run] [--undo]   # output folders made by 0.4 or older
 clipdump stats --out <dir>
 clipdump trim <file> --start 1:02.5 --end 1:30 --out <new file> [--precise]
@@ -288,6 +291,11 @@ clipdump-gui                            # or: python -m clipdump.gui (needs .[gu
 - Export's size margin is 5% (`export.SIZE_MARGIN = 0.95`). At 3%, every H.264 encoder needed
   one retry on a 120 fps clip (x264 two-pass ran 2.7% over its bitrate target).
 - `compile --max-size` on mismatched clips encodes twice (normalise, then export).
+- Two clips replaced before their games were merged can want one place for their copies. The second
+  restore is refused, with the original still in quarantine, until the folders are separated
+  (`quarantine._place_is_taken` writes the message).
+- A game is grouped by its output name (`overview.summarize`, `stats.by_game`), never by folder; a
+  folder whose name has a problem stays alone. Vault snapshots stay per folder.
 - The quarantine confirmation gate is `quarantine.confirm_and_replace`; tests stand in for the
   terminal by patching `sys.stdin`/`builtins.input` (core) or `cli._is_interactive` (CLI).
 - No-overwrite is enforced by the rename itself (`outputs.move_new`); an `exists()` check before

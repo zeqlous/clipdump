@@ -417,3 +417,17 @@ def test_replace_covers_every_folder_of_the_chosen_game_and_no_other(
     for folder in (game.a, game.b):  # each original stays in its own folder, on its own drive
         assert len(load_manifest(folder)) == 1
     assert not (inner / QUARANTINE_DIRNAME).exists()
+
+
+@pytest.mark.slow
+def test_the_replacement_itself_is_not_named_as_the_holder(
+    game: Game, clips: tuple[Path, Path, Path]
+) -> None:
+    """clip.avi was replaced by clip.mkv, which has the modified time that all its copies have."""
+    record(clips[0], game.a / "clip.avi", 1)
+    save_layout(game.layout)
+    compress(game)
+    replace_in(game, "Rust")
+    record(game.a / "clip.mkv", game.out / "Rust" / "clip.mkv", 1)  # a copy made by hand
+    (result,) = restore(game.out, None)
+    assert not result.ok and "but another file is there" in result.detail

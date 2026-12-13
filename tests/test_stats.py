@@ -250,3 +250,25 @@ def test_the_savings_of_a_scan_add_up_the_folders_of_a_game(tmp_path: Path) -> N
         files.append(FileStatus(FileAnalysis(video), FileState.COMPRESSED, output_bytes=40))
     (only,) = savings_by_game(summarize(files), files)
     assert (only.savings.clips, only.savings.saved, len(only.folders)) == (2, 120, 2)
+
+
+def test_a_folder_without_a_usable_name_is_not_added_to_a_game(tmp_path: Path) -> None:
+    """`Valheim` is the name the user gave to another folder, so this one is not that game."""
+    named, rival = tmp_path / "Recordings", tmp_path / "Old" / "Valheim"
+    layout = Layout(tmp_path / "out")
+    for folder in (named, rival):
+        folder.mkdir(parents=True)
+        layout = layout.with_source(folder, Kind.GAME)
+    layout = layout.with_name(named, "Valheim")
+    rows = [
+        dataclasses.replace(game("Valheim", 1, size), folder=str(folder))
+        for size, folder in ((100, named), (30, rival))
+    ]
+    with Vault.open(default_vault_path(layout.out_dir)) as v:
+        v.add_snapshot(v.start_run(out_dir="o", preset="b", encoder="q", audio="all"), rows)
+        report = build_report(v, layout)
+    assert report is not None
+    assert [(g.folder, g.source_bytes) for g in report.games] == [
+        (str(named), 100),
+        (str(rival), 30),
+    ]

@@ -94,7 +94,7 @@ compress or replace. The same on the command line: `clipdump migrate --out <dir>
 Version 0.6 writes the list of your folders (`sources.json`) in a new format that 0.5 refuses. Before
 it does so for the first time, it keeps the old file as `sources.v2.json`. To go back:
 
-1. In 0.6, separate the games you merged (give each folder a name of its own), so their copies move
+1. In 0.6, separate the games you merged (`clipdump sources separate`), so their copies move
    back to their old folders. Finish or undo any interrupted move. Close clipdump.
 2. In `<output folder>\.clipdump`, rename `sources.json` to `sources.v3.json` and copy
    `sources.v2.json` to `sources.json`.
@@ -118,6 +118,20 @@ clipdump sources add D:\Captures --out E:\Compressed --as collection
 clipdump sources add "D:\Old\Minecraft" --out E:\Compressed --as game --name "Minecraft (old)"
 clipdump sources remove D:\Captures --out E:\Compressed     # deletes no clip and no copy
 ```
+
+Game folders with exactly the same name are one game and share one folder in the output folder. Other
+names can be put together, and taken apart again:
+
+```powershell
+clipdump sources merge "D:\Captures\Valheim" "D:\Old\Valheim modded" --name Valheim --out E:\Compressed --dry-run
+clipdump sources merge "D:\Captures\Valheim" "D:\Old\Valheim modded" --name Valheim --out E:\Compressed
+clipdump sources separate "D:\Old\Valheim modded" --out E:\Compressed
+```
+
+Both show which compressed copies move (only inside the output folder, never over another file) and
+ask first; `--dry-run` only shows it. `clipdump sources` suggests games that look like one. If two
+folders of a game have a different clip at the same path inside, the one with the finished copy keeps
+it and the other is not compressed until you rename it or separate the folders.
 
 ### Scan a library (read-only)
 
@@ -231,7 +245,7 @@ actually free the space:
 
 ```powershell
 clipdump replace --out E:\Compressed            # shows the plan, then asks
-clipdump replace --out E:\Compressed --game "Rocket League" --game Valorant
+clipdump replace --out E:\Compressed --game "Rocket League" --game Valorant   # all their folders
 clipdump quarantine --out E:\Compressed         # what is held, and the retention period
 clipdump quarantine --out E:\Compressed --retention-days 30
 clipdump purge --out E:\Compressed --dry-run    # what a purge would delete
@@ -253,6 +267,9 @@ clipdump restore --out E:\Compressed D:\Clips\Valorant\match.mp4
   Both moves are renames on the same drive: if the output folder or the quarantine is on
   another drive, the file is not offered (a copy could be cut off midway). If the second move
   fails, the first is undone.
+- **A restore never overwrites.** If you merged games after replacing, the compressed copy of another
+  clip can be where this clip's copy has to go. Then the original stays in quarantine, and the
+  message names that clip and the `sources separate` command that makes room.
 - **Retention is yours to set, and off by default.** With it off, quarantined originals are
   kept forever. With `--retention-days N`, any `compress`, `replace`, `quarantine` or `purge`
   run deletes originals that have been in quarantine longer than N days, and lists each one

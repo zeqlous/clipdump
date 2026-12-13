@@ -44,7 +44,7 @@ feedback.
 ## Stack
 Python 3.12, hatchling, src layout, Typer + Rich, pytest, ruff, pyright. Stdlib `sqlite3` for
 the vault. GUI: PySide6 (optional extra `gui`, also in `dev`), QtMultimedia for the preview,
-pytest-qt (dev only). Subprocess calls to ffmpeg/ffprobe only (no ffmpeg wrappers). **Ask before adding
+pytest-qt and pytest-timeout (dev only). Subprocess calls to ffmpeg/ffprobe only (no ffmpeg wrappers). **Ask before adding
 any dependency.**
 
 ## Layout
@@ -200,7 +200,12 @@ runner, so most logic is unit-tested without ffmpeg.
   `sources.json`, shared with the CLI.
 - Core errors are shown with `dialogs.show_error` (plain message, details folded away), never
   as tracebacks.
-- Tests: `QT_QPA_PLATFORM=offscreen`; dialogs are monkeypatched by `tests/gui/conftest.py`.
+- Tests: `QT_QPA_PLATFORM=offscreen`; `tests/gui/conftest.py` stubs every dialog entry point
+  (dialogs, folder_dialogs, confirm, file pickers: they record and answer "cancelled"; a test that
+  needs another answer overrides the stub) and makes any real modal (`QDialog.exec`, `QMessageBox`,
+  `QFileDialog`, ...) fail the test at once, naming it. New dialog functions go into that stub list.
+  stdin is a guard that raises, so `input()` never waits; patch it for a test that needs an answer.
+  Tests cannot hang: `faulthandler_timeout = 120` and pytest-timeout `timeout = 300` (thread method).
   Offscreen screenshots need `QT_QPA_FONTDIR=C:\Windows\Fonts` for text to render.
 
 ## How agent runs are sized (token and time budget)

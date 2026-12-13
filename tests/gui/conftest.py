@@ -1,7 +1,13 @@
 """Fixtures for GUI tests (pytest-qt, rendered offscreen; see tests/conftest.py).
 
-Settings go to a temporary INI file, never the user's registry. Every message box is
-replaced by a recorder, so a test never blocks on a dialog and can check what was shown.
+Settings go to a temporary INI file, never the user's registry. Every dialog entry point of
+the app (dialogs, folder_dialogs, confirm, the file pickers) is replaced by a recorder that
+answers "cancelled", so a test never blocks on a dialog and can check what was shown. A test
+that needs another answer overrides the stub with its own monkeypatch.
+
+Anything that would still open a real modal (QDialog.exec, QMessageBox, QFileDialog, ...) is a
+test failure at once: `no_real_modal` makes it raise, and also remembers it, so the test fails
+at its end even if a Qt slot or a worker thread swallowed the exception.
 """
 
 from __future__ import annotations
@@ -16,7 +22,17 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QColorDialog,
+    QDialog,
+    QFileDialog,
+    QFontDialog,
+    QInputDialog,
+    QMenu,
+    QMessageBox,
+    QWidget,
+)
 
 from clipdump.core import setup
 from clipdump.core.analyze import judge
@@ -25,8 +41,14 @@ from clipdump.core.presets import get_preset
 from clipdump.core.probe import MediaInfo, VideoStream
 from clipdump.core.scan import VideoFile
 from clipdump.core.sources import Kind, Layout, Source
-from clipdump.gui import dialogs, theme
+from clipdump.gui import confirm, dialogs, folder_dialogs, theme
 from clipdump.gui.session import Session
+
+# The real folder dialog functions, kept before the stubs below replace them: a test that runs the
+# real dialogs (and answers them through `Dialog.exec`) puts these back.
+REAL_FOLDER_DIALOGS = {
+    name: getattr(folder_dialogs, name) for name in dir(folder_dialogs) if name.startswith("ask_")
+}
 
 
 @dataclass
@@ -34,11 +56,68 @@ class Shown:
     """Every dialog a test caused: (kind, title, message)."""
 
     messages: list[tuple[str, str, str]] = field(default_factory=list)
+    calls: list[tuple[str, tuple[object, ...]]] = field(default_factory=list)
     errors: list[BaseException] = field(default_factory=list)
     yes_no_answer: bool = False
 
     def titles(self) -> list[str]:
         return [title for _kind, title, _message in self.messages]
+
+    def called(self, name: str) -> list[tuple[object, ...]]:
+        """The arguments (without the parent widget) of every call to the stub `name`."""
+        return [args for called, args in self.calls if called == name]
+
+
+# The ready-made modal dialogs: their static functions open one and wait for the answer.
+_STATIC_DIALOGS: dict[type, tuple[str, ...]] = {
+    QMessageBox: ("information", "warning", "critical", "question", "about", "aboutQt"),
+    QFileDialog: (
+        "getExistingDirectory", "getOpenFileName", "getOpenFileNames", "getSaveFileName",
+    ),
+    QInputDialog: ("getText", "getInt", "getDouble", "getItem", "getMultiLineText"),
+    QColorDialog: ("getColor",),
+    QFontDialog: ("getFont",),
+}  # fmt: skip
+
+
+class RealModalOpened(AssertionError):
+    """A test reached a dialog that blocks until a person answers it."""
+
+
+@pytest.fixture(autouse=True)
+def no_real_modal(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Make every Qt call that opens a blocking dialog fail the test, with the dialog named.
+
+    Raising alone is not enough: inside a slot or on a worker thread the exception may be
+    swallowed or only printed. So each attempt is also written to a list, which is checked
+    when the test ends.
+    """
+    attempts: list[str] = []
+
+    def refuse(what: str):
+        def blocked(*args: object, **_kwargs: object) -> None:
+            title = ""
+            if args and isinstance(args[0], QDialog):
+                title = f" {args[0].windowTitle()!r}"
+            for arg in args:
+                if isinstance(arg, str):
+                    title = title or f" {arg!r}"
+            message = (
+                f"a test opened a real modal dialog ({what}{title}) that nobody can answer; "
+                "stub it with monkeypatch (see tests/gui/conftest.py)"
+            )
+            attempts.append(message)
+            raise RealModalOpened(message)
+
+        return blocked
+
+    monkeypatch.setattr(QDialog, "exec", lambda self, *a, **k: refuse(type(self).__name__)(self))
+    monkeypatch.setattr(QMenu, "exec", lambda self, *a, **k: refuse("QMenu")(self))
+    for owner, names in _STATIC_DIALOGS.items():
+        for name in names:
+            monkeypatch.setattr(owner, name, refuse(f"{owner.__name__}.{name}"))
+    yield attempts
+    assert not attempts, "\n".join(attempts)
 
 
 @pytest.fixture(autouse=True)
@@ -60,6 +139,35 @@ def shown(monkeypatch: pytest.MonkeyPatch) -> Shown:
         record.messages.append(("question", title, question))
         return record.yes_no_answer
 
+    def recorded(name: str, answer: object):
+        def stub(_parent: object, *args: object, **_kwargs: object) -> object:
+            record.calls.append((name, args))
+            return answer
+
+        return stub
+
+    # Every other entry point answers "cancelled" (or does nothing).
+    monkeypatch.setattr(dialogs, "ask_folder", recorded("ask_folder", None))
+    monkeypatch.setattr(dialogs, "ask_open_clips", recorded("ask_open_clips", []))
+    monkeypatch.setattr(dialogs, "ask_save_path", recorded("ask_save_path", None))
+    monkeypatch.setattr(dialogs, "run", lambda dialog: record.calls.append(("run", (dialog,))))
+    monkeypatch.setattr(
+        dialogs, "open_folder", lambda path: record.calls.append(("open_folder", (path,)))
+    )
+    monkeypatch.setattr(
+        dialogs, "open_file", lambda path: record.calls.append(("open_file", (path,)))
+    )
+    monkeypatch.setattr(confirm, "ask_typed_confirmation", recorded("ask_typed_confirmation", None))
+    monkeypatch.setattr(folder_dialogs, "ask_add", recorded("ask_add", None))
+    monkeypatch.setattr(folder_dialogs, "ask_other_name", recorded("ask_other_name", None))
+    monkeypatch.setattr(folder_dialogs, "ask_rename", recorded("ask_rename", None))
+    monkeypatch.setattr(folder_dialogs, "ask_kind", recorded("ask_kind", None))
+    monkeypatch.setattr(folder_dialogs, "ask_moves", recorded("ask_moves", False))
+    monkeypatch.setattr(
+        folder_dialogs,
+        "ask_interrupted",
+        recorded("ask_interrupted", folder_dialogs.Interrupted.LATER),
+    )
     monkeypatch.setattr(dialogs, "show_error", error)
     monkeypatch.setattr(dialogs, "show_info", message("info"))
     monkeypatch.setattr(dialogs, "show_warning", message("warning"))

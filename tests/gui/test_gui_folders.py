@@ -43,7 +43,7 @@ from clipdump.gui.pages.add import AddClipsPage
 from clipdump.gui.pages.folders import FoldersPage
 from clipdump.gui.session import Session
 
-from .conftest import Shown
+from .conftest import REAL_FOLDER_DIALOGS, Shown
 from .support import cut_texts, make_names, press, settle, settle_steps, texts
 
 Answer = Callable[[QDialog], bool]
@@ -76,6 +76,9 @@ def answers(monkeypatch: pytest.MonkeyPatch, qtbot: QtBot) -> list[Answer]:
         return codes.Accepted if accepted else codes.Rejected
 
     monkeypatch.setattr(Dialog, "exec", run)
+    # These tests answer the real dialogs (the default stubs would cancel them).
+    for name, real in REAL_FOLDER_DIALOGS.items():
+        monkeypatch.setattr(folder_dialogs, name, real)
     return queue
 
 

@@ -72,9 +72,14 @@ folder, and it does not matter how you added the game:**
 | `D:\Captures\Rocket League\2026\win.mp4` | `D:\Compressed\Rocket League\2026\win.mp4` |
 
 So you can start with only `Rocket League`, add all of `Captures` later, and nothing is compressed
-twice. If two folders have the same name (say, a `Minecraft` folder on an old drive), clipdump
-asks for another name for the second one, for example `Minecraft (Old recordings)`. This only
-names the folder inside the output folder; your recordings keep their names.
+twice. If two folders have exactly the same name (say, a `Minecraft` folder on an old drive), they
+are one game, and their copies go into one folder. To keep them apart, give one of them another
+name, for example `Minecraft (Old recordings)`. This only names the folder inside the output folder;
+your recordings keep their names.
+
+If both folders have a clip at the same place (`Minecraft\2025\clip.mp4`), clipdump never mixes them
+up: a finished copy stays with the clip it was made from, and the other clip is reported as a
+conflict until you rename it or give its folder another name.
 
 ### Coming from version 0.4 or older?
 
@@ -83,6 +88,22 @@ update it once: it shows every compressed copy that would move, and moves them a
 inside the output folder. Nothing is compressed again, overwritten or deleted, and an interrupted
 update can be finished or undone. Until then you can look around and restore originals, but not
 compress or replace. The same on the command line: `clipdump migrate --out <dir>`.
+
+### Going back to 0.5
+
+Version 0.6 writes the list of your folders (`sources.json`) in a new format that 0.5 refuses. Before
+it does so for the first time, it keeps the old file as `sources.v2.json`. To go back:
+
+1. In 0.6, separate the games you merged (give each folder a name of its own), so their copies move
+   back to their old folders. Finish or undo any interrupted move. Close clipdump.
+2. In `<output folder>\.clipdump`, rename `sources.json` to `sources.v3.json` and copy
+   `sources.v2.json` to `sources.json`.
+3. Install 0.5. **Check the number of days for deleting held originals before you compress or replace
+   anything:** the old file brings back the setting from before the update.
+
+The list is then as it was before the update, so folders you added and names you changed since have
+to be entered again. No clip or copy is lost: a copy that 0.5 does not find at its place stays where
+it is, and the clip only counts as not compressed.
 
 ## The command line
 
@@ -319,6 +340,9 @@ source's timing.
 - Moving or renaming a source makes the vault forget it.
 - Changing a clip's modified time (or, on FAT32, a daylight-saving change) turns its existing
   copy into a conflict. Two different clips with the same modified time and length look alike.
+- If a game has folders on two drives and one is unplugged, its clips cannot be seen. A clip with
+  the same path in the other folder may then get the copy's place; the first one is reported as a
+  conflict when it is back.
 - Skipped files are not copied to the output folder.
 - Only the first video stream is kept, subtitle and data streams are dropped, and 10-bit sources
   become 8-bit.

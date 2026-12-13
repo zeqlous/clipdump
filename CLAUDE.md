@@ -56,10 +56,15 @@ src/clipdump/
   core/probe.py      ffprobe -> typed frozen dataclasses (parse is pure, run is a wrapper)
   core/presets.py    archive/balanced/quality, per-encoder ffmpeg flags, skip rule, estimate
   core/sources.py    the source folders (game or collection), which game a clip belongs to, output
-                     names, kind detection, <out>/.clipdump/sources.json (invariant 13)
+                     names and which folders share one, kind detection,
+                     <out>/.clipdump/sources.json and its copy sources.v2.json (invariant 13)
+  core/claims.py     who has an output path that several clips want: the one rule used by scan,
+                     batch, replace and migrate (invariant 13)
+  core/suggest.py    which games look like the same one under two names (from names only)
   core/scan.py       find the clips of the source folders, output path per clip
   core/migrate.py    move finished copies when their address changes: the update of old (0.4)
-                     output folders and edits of the source folders, with a journal (resume/undo)
+                     output folders and edits of the source folders (also merging and
+                     separating games), with a journal (resume/undo)
   core/lock.py       one run at a time per output folder / quarantine: an OS lock on
                      <out>/.clipdump/clipdump.lock (re-entrant per thread, LockError)
   core/volume.py     timestamp precision of a volume (FAT/exFAT get 2 s)
@@ -113,10 +118,10 @@ runner, so most logic is unit-tested without ffmpeg.
 2. Encodes write `<name>.partial`; only `commit_output` renames to the final name, only after
    verification passed, and never over an existing file. The only other thing that moves a
    finished output inside the output folder is a confirmed layout move (the one-time update, or
-   an edit of the source folders); it never overwrites, never leaves the output folder and never
-   touches a source. A final file counts as done only if its mtime_ns matches the source's (2 s
-   on FAT/exFAT output volumes) and its duration is within 0.5 s; any other existing file is a
-   conflict, never overwritten or deleted.
+   an edit of the source folders, including merging and separating games); it never overwrites,
+   never leaves the output folder and never touches a source. A final file counts as done only if
+   its mtime_ns matches the source's (2 s on FAT/exFAT output volumes) and its duration is within
+   0.5 s; any other existing file is a conflict, never overwritten or deleted.
 3. Failure or Ctrl+C removes the partial; one failed file never stops a batch.
 4. An explicit `--encoder` is never silently downgraded; only `auto` falls back.
 5. Output extension is always lowercase; non-MP4/MKV/MOV/M4V sources are written as `.mkv`.
@@ -133,8 +138,8 @@ runner, so most logic is unit-tested without ffmpeg.
    (`quarantine.confirm_and_replace` / `confirm_and_set_retention`), which checks the typed word
    itself and refuses when no callback is given.
 8. Replacement never deletes immediately: the original moves into an app-managed quarantine
-   folder inside its own game folder first. Auto-purge only happens if the user explicitly set a
-   retention period (days); with none set, nothing is ever auto-deleted. The period is set per
+   folder inside its own source game folder first. Auto-purge only happens if the user explicitly
+   set a retention period (days); with none set, nothing is ever auto-deleted. The period is set per
    output folder and applies only to originals replaced from that output folder. Purge runs when a
    clipdump command that works on the output folder runs (`compress`, `replace`, `quarantine`,
    `purge`; never `restore`), and it reports what it removed. Right before deleting an original
@@ -150,13 +155,18 @@ runner, so most logic is unit-tested without ffmpeg.
     unless the user explicitly gives you the path in that conversation.
 12. Every file clipdump writes carries the `clipdump` container tag (`outputs.tag_args`;
     MP4/MOV need `use_metadata_tags`). `compress` never re-encodes a tagged file or a path that
-    the manifest of any quarantine folder known for its game lists as a replacement.
-13. **An output path depends only on the clip: `<out>\<game folder name>\<path inside the game
-    folder>`.** It is the same whichever source folder the clip was reached through. Two different
-    source files never map to one output: game folders with the same name get different output
-    names chosen by the user, and clips that would still collide are reported as conflicts.
-    `sources.json` records the folders and names; it is never used to decide whether a clip is
-    done.
+    the manifest of any quarantine folder known for any folder of its game lists as a replacement.
+13. **An output path depends only on the clip: `<out>\<game>\<path inside its game folder>`.** It
+    is the same whichever source folder the clip was reached through. `<game>` is the game folder's
+    own name unless another name is on record for it. **Several game folders may share one `<game>`:
+    automatically only if their names are exactly the same (ignoring case) and no other name is on
+    record, otherwise only after the user confirmed the merge.** Two different source files never
+    share an output: **if clips in a game's folders have the same path inside, a finished copy stays
+    with the clip it belongs to, and every other one is reported as a conflict and never compressed
+    or replaced until the user renames one or separates the folders. Merging and separating move
+    finished copies only through the confirmed, journaled layout move (invariant 2).**
+    `sources.json` records the folders, names and merges; it is never used to decide whether a clip
+    is done.
 
 ## GUI rules
 - No business logic in `gui/`: pages collect choices, call `clipdump.core` and show results.
@@ -242,6 +252,11 @@ clipdump-gui                            # or: python -m clipdump.gui (needs .[gu
 - An output folder from 0.4 (a `library-root` marker, no `sources.json`) can be looked at and
   restored from, but compress, replace and purge stop until `migrate` (or the app) updated it.
   One from 0.1 has no marker: `migrate --root <old library root>`.
+- `sources.json` is version 3 since 0.6; 0.5 refuses it. Before the first save as version 3 the
+  version 2 file is copied to `<out>/.clipdump/sources.v2.json` (never overwritten; no copy, no
+  save). `sources.write_sources` is the only writer of the file. Going back: README.
+- A clip on an unplugged drive is not seen by `claims.py`: another folder's clip can take the path
+  they share. The returning clip is then blocked, or its restore refused, until they are separated.
 - Two different clips with the same mtime and a duration within 0.5 s still look alike to the
   resume check.
 - Touching a source's mtime turns its existing output into a conflict. FAT32 stores local

@@ -6,10 +6,12 @@ What compress, replace and the overview make of it is tested with real clips at 
 
 from __future__ import annotations
 
+import hashlib
 import os
 import random
 import shutil
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,10 +19,17 @@ import pytest
 from clipdump.core.batch import BatchOptions, Status, run_batch
 from clipdump.core.claims import Claims, Taken
 from clipdump.core.encoder import EncodeOptions
+from clipdump.core.migrate import apply, plan_edit
 from clipdump.core.overview import FileState, build_overview
-from clipdump.core.paths import path_key
+from clipdump.core.paths import QUARANTINE_DIRNAME, path_key
 from clipdump.core.presets import Encoder, get_preset
-from clipdump.core.quarantine import confirm_and_replace, plan_replace, restore
+from clipdump.core.quarantine import (
+    State,
+    confirm_and_replace,
+    load_manifest,
+    plan_replace,
+    restore,
+)
 from clipdump.core.scan import VideoFile, output_path, scan_layout
 from clipdump.core.sources import Kind, Layout, Source, load_layout, save_layout
 from clipdump.core.vault import CompressedOutput, Vault, default_vault_path
@@ -303,3 +312,108 @@ def test_a_replaced_clip_keeps_its_place_until_it_is_restored(
 
     (back,) = restore(game.out, None)
     assert back.ok and (game.out / "Rust" / "clip.mp4").read_bytes() == copy
+
+
+def two_different_clips_at_one_path(game: Game, clips: tuple[Path, Path, Path]) -> dict[Path, str]:
+    """A/clip.mp4 and B/clip.mp4, compressed while the two were separate games. Returns each
+    folder's original content."""
+    record(clips[0], game.a / "clip.mp4", 1)
+    record(clips[1], game.b / "clip.mp4", 2)
+    save_layout(game.layout.with_name(game.b, "Rust (B)"))
+    assert set(compress(game).values()) == {Status.COMPRESSED}
+    return {f: content(f / "clip.mp4") for f in (game.a, game.b)}
+
+
+def content(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def replace_in(game: Game, *names: str) -> None:
+    plan = plan_replace(game.out, records(game), games=names)
+    assert plan.candidates and not plan.skipped
+    assert all(r.ok for r in confirm_and_replace(plan, confirm=lambda r: r.word))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("b_first", [False, True], ids=["A first", "B first"])
+@pytest.mark.parametrize("replaced", ["A", "B", "AB"])
+def test_no_original_is_lost_by_merging_in_between(
+    game: Game, clips: tuple[Path, Path, Path], replaced: str, b_first: bool
+) -> None:
+    """Replace, merge, restore, for two clips that then want one place. Whoever finds it taken is
+    told to separate the folders; after doing that, everything is as it was."""
+    originals = two_different_clips_at_one_path(game, clips)
+    folders = {"A": game.a, "B": game.b}
+    replace_in(game, *[{"A": "Rust", "B": "Rust (B)"}[one] for one in replaced])
+    merge = load_layout(game.out).merged([game.a, game.b], "Rust")
+    apply(plan_edit(merge))
+
+    order = sorted(replaced, reverse=b_first)
+    for one in order:
+        folder = folders[one]
+        clip = folder / "clip.mp4"
+        (result,) = restore(game.out, [clip])
+        if not result.ok:
+            (held,) = load_manifest(folder)
+            assert held.state == State.REPLACED and content(clip) != originals[folder]
+            assert content(Path(held.quarantined)) == originals[folder]  # untouched
+            other = game.b if folder == game.a else game.a
+            assert f"the compressed copy of {other / 'clip.mp4'} is there" in result.detail
+            assert f'sources separate "{folder}"' in result.detail
+            assert held.quarantined in result.detail
+            apply(plan_edit(load_layout(game.out).separated(folder)))  # what it said
+            (result,) = restore(game.out, [clip])
+        assert result.ok, result.detail
+        assert content(clip) == originals[folder]
+    # One clip is compressed already or waits for its place; none is lost, and separating the
+    # folders makes both count again.
+    if len(load_layout(game.out).folders_called("Rust")) > 1:
+        apply(plan_edit(load_layout(game.out).separated(game.b)))
+    assert {f: content(f / "clip.mp4") for f in folders.values()} == originals
+    assert set(compress(game).values()) == {Status.RESUMED}
+    assert len(list(game.out.rglob("*.mp4"))) == 2
+
+
+@pytest.mark.slow
+def test_a_place_taken_by_an_unknown_file_says_so(
+    game: Game, clips: tuple[Path, Path, Path]
+) -> None:
+    """No other folder shares the game, so separating would not help."""
+    record(clips[0], game.a / "clip.mp4", 1)
+    save_layout(game.layout.without_source(game.b))
+    compress(game)
+    replace_in(game, "rust")
+    put(game.out / "Rust" / "clip.mp4", 9, b"mine")
+    (result,) = restore(game.out, None)
+    assert not result.ok and "another file is there. Move or rename that file" in result.detail
+    assert (game.out / "Rust" / "clip.mp4").read_bytes() == b"mine"
+
+    # Off the list, the recorded place is all that is known: a name of its own is the way out.
+    save_layout(replace(load_layout(game.out), sources=(), games=()))
+    (result,) = restore(game.out, [game.a / "clip.mp4"])
+    assert "not found" in result.detail  # its quarantine is not known any more
+    save_layout(load_layout(game.out).with_source(game.b, Kind.GAME))
+    save_layout(replace(load_layout(game.out), old_homes=(game.a,)))
+    (result,) = restore(game.out, None)
+    assert not result.ok and "sources add" in result.detail
+
+
+@pytest.mark.slow
+def test_replace_covers_every_folder_of_the_chosen_game_and_no_other(
+    game: Game, clips: tuple[Path, Path, Path]
+) -> None:
+    inner = game.a / "Halo"  # a game of its own inside a folder of Rust
+    record(clips[0], game.a / "a.mp4", 1)
+    record(clips[1], game.b / "b.mp4", 2)
+    record(clips[2], inner / "c.mp4", 3)
+    save_layout(game.layout.with_source(inner, Kind.GAME))
+    compress(game)
+    everything = plan_replace(game.out, records(game))
+    rust = plan_replace(game.out, records(game), games=["rust"])
+    assert {c.source.name for c in everything.candidates} == {"a.mp4", "b.mp4", "c.mp4"}
+    assert {c.source.name for c in rust.candidates} == {"a.mp4", "b.mp4"}
+    assert everything.limited_to(["RUST"]).candidates == rust.candidates
+    assert all(r.ok for r in confirm_and_replace(rust, confirm=lambda r: r.word))
+    for folder in (game.a, game.b):  # each original stays in its own folder, on its own drive
+        assert len(load_manifest(folder)) == 1
+    assert not (inner / QUARANTINE_DIRNAME).exists()

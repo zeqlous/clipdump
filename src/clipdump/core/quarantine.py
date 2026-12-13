@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from clipdump.core.cancel import CancelToken, check
-from clipdump.core.claims import Claims, Taken
+from clipdump.core.claims import Claims, Taken, slot
 from clipdump.core.lock import LOCK_FILENAME, folder_lock
 from clipdump.core.outputs import is_clipdump_output, move_new
 from clipdump.core.paths import (
@@ -282,11 +282,11 @@ class ReplacePlan:
         """What the source folders shrink by once the quarantined originals are purged."""
         return self.source_bytes - self.output_bytes
 
-    def limited_to(self, homes: Iterable[Path]) -> ReplacePlan:
-        """The part of the plan for these game folders."""
-        wanted = {path_key(home) for home in homes}
+    def limited_to(self, games: Iterable[str]) -> ReplacePlan:
+        """The part of the plan for these games (output names), with every folder they have."""
+        wanted = {name.casefold() for name in games}
         return replace(
-            self, candidates=tuple(c for c in self.candidates if path_key(c.home) in wanted)
+            self, candidates=tuple(c for c in self.candidates if c.game.casefold() in wanted)
         )
 
 
@@ -306,6 +306,13 @@ def _not_the_same_clip(source: Path, output: Path) -> str | None:
     if not is_clipdump_output(out):
         return "the output does not carry clipdump's tag, so it is not the file that was verified"
     return None
+
+
+def _game_name(layout: Layout, clip: Path) -> str | None:
+    """The output name (casefolded) of the game a clip belongs to, if it has a usable one."""
+    folder = layout.game_folder(clip.parent)
+    name = None if folder is None else layout.name_of(folder)
+    return None if name is None or name.problem else name.name.casefold()
 
 
 def _check_record(record: CompressedOutput, layout: Layout, claims: Claims) -> Candidate | str:
@@ -383,7 +390,7 @@ def plan_replace(
     out_dir: Path | str,
     records: Iterable[CompressedOutput],
     *,
-    only: Iterable[Path] | None = None,
+    games: Iterable[str] | None = None,
     on_record: Callable[[int, int], None] | None = None,
     cancel: CancelToken | None = None,
 ) -> ReplacePlan:
@@ -395,13 +402,14 @@ def plan_replace(
     other clip has a better claim to that output (see `claims.py`); both are on one drive; and
     neither the quarantine slot nor the replacement path is taken.
 
-    `only` limits the plan to these files and folders (such as some game folders). Checking
-    runs ffprobe on every copy: `on_record` gets how many of how many are done.
+    `games` limits the plan to the games with these output names, each with every folder it has.
+    By name and not by folder, because a game folder can contain another game. Checking runs
+    ffprobe on every copy: `on_record` gets how many of how many are done.
     """
     layout = _layout(out_dir)
     if layout.needs_update:
         raise QuarantineError(UPDATE_FIRST)
-    wanted = None if only is None else [Path(p).resolve() for p in only]
+    wanted = None if games is None else {name.casefold() for name in games}
     already = replacements(layout.quarantine_homes())
     claims = Claims(layout, taken(layout, already.values()))
     candidates: list[Candidate] = []
@@ -416,7 +424,7 @@ def plan_replace(
         if key in seen:
             continue
         seen.add(key)
-        if wanted is not None and not any(record.source.is_relative_to(w) for w in wanted):
+        if wanted is not None and _game_name(layout, record.source) not in wanted:
             continue
         if key in already:
             continue  # this path is itself a replacement (or being replaced)
@@ -726,7 +734,7 @@ def _restore_from(
             if wanted is not None and entry.state == State.PURGED:
                 results.append(MoveResult(Path(entry.original), False, "the original was purged"))
             continue
-        result = _restore_one(entry, _copy_address(entry, layout), moment)
+        result = _restore_one(entry, layout, moment)
         if result.entry is not None:
             entries[index] = result.entry
             save_manifest(home, entries)
@@ -757,7 +765,41 @@ def _copy_address(entry: Entry, layout: Layout) -> Path:
     return layout.place_of(original) or recorded
 
 
-def _restore_one(entry: Entry, output: Path, now: datetime) -> MoveResult:
+def _place_is_taken(entry: Entry, output: Path, layout: Layout) -> str:
+    """Why an original cannot be restored while another file has its copy's place, and what the
+    user can do. clipdump cannot decide it: that file may be the only copy of another clip."""
+    original = Path(entry.original)
+    folder = layout.game_folder(original.parent)
+    name = None if folder is None else layout.name_of(folder)
+    holder, way_out = "another file", "Move or rename that file"
+    if layout.legacy_root is None and _replaced_from(entry, layout.out_dir):
+        if folder is None or name is None or name.problem:
+            way_out = (
+                "Give its game folder a name that no other game has (`clipdump sources add "
+                f'<game folder> --as game --name <name> --out "{layout.out_dir}"`)'
+            )
+        else:
+            claims = Claims(layout)
+            # Not the replacement of this very entry: it may have another extension.
+            others = [r for r in claims.rivals(original) if slot(r) != slot(original)]
+            owners = claims.owners(output, others)
+            if owners:
+                holder = f"the compressed copy of {owners[0]}"
+            if len(layout.folders_called(name.name)) > 1:
+                way_out = (
+                    "Give its game folder a place of its own, by separating it from the other "
+                    f'folders of {name.name} (`clipdump sources separate "{folder}" --out '
+                    f'"{layout.out_dir}"`, or a new name for it on the Folders page)'
+                )
+    return (
+        f"not restored: its compressed copy has to go to {output}, but {holder} is there. "
+        f"{way_out}, then restore again. Nothing was changed: the original is safe in "
+        f"quarantine at {entry.quarantined}"
+    )
+
+
+def _restore_one(entry: Entry, layout: Layout, now: datetime) -> MoveResult:
+    output = _copy_address(entry, layout)
     original, quarantined = Path(entry.original), Path(entry.quarantined)
     replacement = Path(entry.replacement)
     restored = replace(entry, state=State.RESTORED, restored_at=_stamp(now))
@@ -782,9 +824,7 @@ def _restore_one(entry: Entry, output: Path, now: datetime) -> MoveResult:
             move_new(replacement, output)
             moved_aside = True
         except FileExistsError:
-            return MoveResult(
-                original, False, f"not restored: cannot move the replacement aside, {output} exists"
-            )
+            return MoveResult(original, False, _place_is_taken(entry, output, layout))
         except OSError as exc:
             return MoveResult(original, False, f"not restored: cannot move the replacement ({exc})")
     elif original.exists():

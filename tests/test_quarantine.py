@@ -440,7 +440,7 @@ def test_restore_never_overwrites_an_occupied_output_path(lib: Library) -> None:
     lib.output("a.mp4").write_bytes(b"something new")
     (result,) = restore(lib.out, [lib.source("a.mp4")])
     assert not result.ok
-    assert "exists" in result.detail
+    assert "another file is there" in result.detail
     assert lib.output("a.mp4").read_bytes() == b"something new"
     assert lib.quarantined("a.mp4").read_bytes() == lib.originals["a.mp4"]
 
@@ -885,7 +885,7 @@ def test_one_confirmation_covers_every_game_and_each_keeps_its_own_originals(
 
 
 def test_a_plan_can_be_limited_to_some_games(two: TwoGames) -> None:
-    plan = plan_replace(two.out, two.records(), only=[two.other])
+    plan = plan_replace(two.out, two.records(), games=["other"])
     assert [c.source.name for c in plan.candidates] == ["c.mp4"]
 
 

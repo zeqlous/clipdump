@@ -95,6 +95,7 @@ from clipdump.core.sources import (
     Detection,
     Kind,
     Layout,
+    NameTaken,
     Scope,
     SourcesError,
     check_folder,
@@ -103,6 +104,7 @@ from clipdump.core.sources import (
     suggest_name,
 )
 from clipdump.core.stats import StatsError, StatsReport, build_report, savings_of_report
+from clipdump.core.suggest import suggestions
 from clipdump.core.trim import trim
 from clipdump.core.units import (
     format_bitrate,
@@ -991,25 +993,47 @@ def sources_command(
     table = Table(title="Games", header_style="bold")
     table.add_column("Game", overflow="fold")
     table.add_column("Clips", justify="right")
-    table.add_column("Folder", overflow="fold")
+    table.add_column("Folders", overflow="fold")
     counts: dict[Path, int] = {}
     for video in scan_layout(layout):
         counts[video.game_folder] = counts.get(video.game_folder, 0) + 1
     flagged: list[str] = []
+    games: dict[str, list[Path]] = {}  # output name -> its folders; one line per game
     for folder in layout.game_folders():
         found = layout.name_of(folder)
-        name = escape(found.name)
         if found.problem and not layout.needs_update:
-            name = f"[yellow]{name} (needs a name)[/]"
+            name = f"[yellow]{escape(found.name)} (needs a name)[/]"
+            table.add_row(name, str(counts.get(folder, 0)), escape(str(folder)))
             flagged.append(
                 f"{folder}: {found.problem}. Nothing of it is compressed until it has a name of "
                 f'its own: clipdump sources add "{folder}" --name '
                 f'"{suggest_name(layout, folder)}" --out "{out}"'
             )
-        table.add_row(name, str(counts.get(folder, 0)), escape(str(folder)))
+        else:
+            games.setdefault(found.name, []).append(folder)
+    for name, folders in games.items():
+        clips = sum(counts.get(folder, 0) for folder in folders)
+        table.add_row(escape(name), str(clips), escape("\n".join(map(str, folders))))
     console.print(table)
     for line in flagged:
         console.print(f"[yellow]{escape(line)}[/]")
+    if not layout.needs_update:
+        _print_suggestions(console, layout, out)
+
+
+def _print_suggestions(console: Console, layout: Layout, out: Path) -> None:
+    for found in suggestions(layout):
+        folders = [f for f in found.folders if layout.game_folder(f) == f and f.is_dir()]
+        if len(folders) < 2:
+            continue  # the other one is on a drive that is not connected
+        sure = "look like one game" if found.likely else "may be one game"
+        console.print(f"These {sure}: {escape(', '.join(map(str, folders)))}")
+        console.print(f"  [dim]{escape(_merge_command(folders, found.name, out))}[/]")
+
+
+def _merge_command(folders: list[Path], name: str, out: Path) -> str:
+    quoted = " ".join(f'"{folder}"' for folder in folders)
+    return f'clipdump sources merge {quoted} --name "{name}" --out "{out}"'
 
 
 @sources_app.command("add")
@@ -1049,6 +1073,12 @@ def sources_add(
             if target != folder:
                 _fail(f"{folder} is part of the game {target}; add --as game to split it off")
             new = new.with_name(folder, name)
+    except NameTaken as exc:
+        command = _merge_command([exc.rival, folder], name or "", out)
+        _fail(
+            f"{exc}. Choose another name or, if both are one game, add {folder} without --name "
+            f"and then merge them: {command}"
+        )
     except SourcesError as exc:
         _fail(str(exc))
     _apply_edit(console, new)
@@ -1086,6 +1116,79 @@ def sources_remove(
     console.print(f"Removed {escape(str(folder))} from the list. No file was deleted.")
 
 
+MoveDryRun = Annotated[bool, typer.Option("--dry-run", help="Only show what would move.")]
+
+
+@sources_app.command("merge")
+def sources_merge(
+    folders: Annotated[
+        list[Path],
+        typer.Argument(
+            exists=True, file_okay=False, resolve_path=True, help="Two or more game folders."
+        ),
+    ],
+    out: SourcesOut,
+    name: Annotated[str, typer.Option("--name", help="The game's name in the output folder.")],
+    dry_run: MoveDryRun = False,
+) -> None:
+    """Let several game folders be one game, with one folder in the output folder. Asks first.
+
+    Their compressed copies move together, inside the output folder only. Originals are not
+    touched, and `sources separate` takes a folder out again.
+    """
+    console = Console()
+    if len(set(folders)) < 2:
+        _fail("name at least two game folders to merge")
+    try:
+        layout = load_layout(out)
+        _stop_if_old(layout, out)
+        new = layout.merged(folders, name)
+    except SourcesError as exc:
+        _fail(str(exc))
+    console.print(f"[bold]{escape(name)}[/] gets the clips of:")
+    for folder in new.folders_called(name):
+        console.print(f"  {escape(str(folder))}")
+    _apply_edit(console, new, question="Merge them?", dry_run=dry_run)
+    if not dry_run:
+        console.print(f"[green]They are one game now: {escape(name)}.[/]")
+
+
+@sources_app.command("separate")
+def sources_separate(
+    folder: Annotated[
+        Path,
+        typer.Argument(
+            exists=True, file_okay=False, resolve_path=True, help="A folder of a merged game."
+        ),
+    ],
+    out: SourcesOut,
+    name: Annotated[
+        str | None,
+        typer.Option("--name", help="Its new name in the output folder. Default: a free one."),
+    ] = None,
+    dry_run: MoveDryRun = False,
+) -> None:
+    """Make one folder of a merged game a game of its own again. Asks first.
+
+    The compressed copies of its clips move to its own folder, inside the output folder only.
+    """
+    console = Console()
+    try:
+        layout = load_layout(out)
+        _stop_if_old(layout, out)
+        new = layout.separated(folder, name)
+    except SourcesError as exc:
+        _fail(str(exc))
+    old_name, new_name = layout.name_of(folder).name, new.name_of(folder).name
+    console.print(
+        f"{escape(str(folder))} leaves {escape(old_name)} and is called "
+        f"[bold]{escape(new_name)}[/]."
+    )
+    _apply_edit(console, new, question="Separate it?", dry_run=dry_run)
+    if not dry_run:
+        console.print(f"[green]It is a game of its own now: {escape(new_name)}.[/]")
+
+
 def _stop_if_old(layout: Layout, out: Path) -> None:
     if layout.needs_update:
         _fail(
@@ -1103,6 +1206,10 @@ def _print_moves(console: Console, plan: MovePlan, limit: int = 20) -> None:
         console.print(f"  [yellow]stays:[/] {escape(str(left.path))} ({escape(left.reason)})")
 
 
+def _copies(count: int) -> str:
+    return "1 compressed copy gets" if count == 1 else f"{count} compressed copies get"
+
+
 def _confirm_moves(console: Console, question: str) -> None:
     """Moves are renames inside the output folder and can be undone, so a plain yes is enough.
     (Replace and purge ask for a typed word: invariant 7.)"""
@@ -1117,14 +1224,24 @@ def _confirm_moves(console: Console, question: str) -> None:
         raise typer.Exit(1)
 
 
-def _apply_edit(console: Console, new: Layout) -> None:
-    """Record changed source folders; copies whose place changes move along, after a yes."""
+def _apply_edit(
+    console: Console, new: Layout, *, question: str | None = None, dry_run: bool = False
+) -> None:
+    """Record changed source folders; copies whose place changes move along, after a yes. With a
+    `question` (merging and separating) it asks even if no copy moves (invariant 13)."""
     try:
         plan = plan_edit(new)
         if plan.moves:
-            console.print(f"{len(plan.moves)} compressed copies get another place:")
+            console.print(f"{_copies(len(plan.moves))} another place:")
+        elif question is not None:
+            console.print("No compressed copy has to move.")
+        if plan.moves or question is not None:
             _print_moves(console, plan)
-            _confirm_moves(console, "Move them?")
+        if dry_run:
+            console.print("Dry run: nothing was changed.")
+            return
+        if plan.moves or question is not None:
+            _confirm_moves(console, question or "Move them?")
         _report_moves(console, apply(plan))
     except (MigrationError, LockError, SourcesError) as exc:
         _fail(str(exc))
@@ -1653,24 +1770,25 @@ def replace_cmd(
     """
     console = Console()
     layout = _layout_for(out)
-    only = None if not game else _game_folders(layout, game)
+    if game:
+        _check_games(layout, game)
     vault_path = vault_file or default_vault_path(out)
     if not vault_path.is_file():
         _fail(f"no vault at {vault_path}: nothing is recorded as compressed")
     with _locked(out, "replace"):
-        _replace(console, out, vault_path, only)
+        _replace(console, out, vault_path, game or None)
 
 
-def _game_folders(layout: Layout, names: list[str]) -> list[Path]:
-    folders = {layout.name_of(f).name.casefold(): f for f in layout.game_folders()}
+def _check_games(layout: Layout, names: list[str]) -> None:
+    """Exits if one of these is not the name of a game."""
+    found = [layout.name_of(folder) for folder in layout.game_folders()]
+    known = list(dict.fromkeys(name.name for name in found if not name.problem))
     for name in names:
-        if name.casefold() not in folders:
-            known = ", ".join(layout.name_of(f).name for f in folders.values())
-            _fail(f"no game named {name!r} (games: {known})")
-    return [folders[name.casefold()] for name in names]
+        if name.casefold() not in {k.casefold() for k in known}:
+            _fail(f"no game named {name!r} (games: {', '.join(known)})")
 
 
-def _replace(console: Console, out: Path, vault_path: Path, only: list[Path] | None) -> None:
+def _replace(console: Console, out: Path, vault_path: Path, games: list[str] | None) -> None:
     _auto_purge(console, out, vault_path)
     try:
         with Vault.open(vault_path) as vault:
@@ -1679,7 +1797,7 @@ def _replace(console: Console, out: Path, vault_path: Path, only: list[Path] | N
         _fail(str(exc))
     try:
         with console.status("Checking outputs against their originals..."):
-            plan = plan_replace(out, records, only=only)
+            plan = plan_replace(out, records, games=games)
     except QuarantineError as exc:
         _fail(str(exc))
 
@@ -1688,8 +1806,12 @@ def _replace(console: Console, out: Path, vault_path: Path, only: list[Path] | N
     if not plan.candidates:
         console.print("Nothing to replace.")
         return
-    games = list(dict.fromkeys(c.game for c in plan.candidates))
-    console.print(f"[bold]Games:[/] {escape(', '.join(games))}")
+    homes = {c.home: c.game for c in plan.candidates}
+    console.print(f"[bold]Games:[/] {escape(', '.join(dict.fromkeys(homes.values())))}")
+    if len(homes) > len(set(homes.values())):  # a game with several folders
+        for home in homes:
+            count = sum(1 for c in plan.candidates if c.home == home)
+            console.print(f"  {count} original(s) in {escape(str(home))}")
     console.print(f"[bold]Quarantine:[/] the {QUARANTINE_DIRNAME} folder inside each game folder")
     console.print(f"[bold]Retention:[/] {_retention_text(load_retention(out))}")
     console.print(

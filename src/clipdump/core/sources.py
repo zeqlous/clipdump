@@ -59,6 +59,14 @@ class SourcesError(Exception):
     """The folders cannot be used as asked, or their record is damaged. Nothing was changed."""
 
 
+class NameTaken(SourcesError):
+    """Another game has that name. The two can be merged, if the user wants that."""
+
+    def __init__(self, message: str, rival: Path) -> None:
+        super().__init__(message)
+        self.rival = rival
+
+
 class Kind(StrEnum):
     GAME = "game"  # clips inside, at any depth, all belong to this one game
     COLLECTION = "collection"  # a folder of game folders
@@ -283,6 +291,20 @@ class Layout:
             (folder, other) for other in others
         )  # fmt: skip
 
+    def separated(self, folder: Path, name: str | None = None) -> Layout:
+        """Take one folder out of the game it shares with others. `name` is its new output name;
+        without one it gets a free name, its own if it can. Only for a separation the user
+        confirmed. Raises SourcesError if it shares nothing, or if the name cannot be used."""
+        if self.game_folder(folder) != folder:
+            raise SourcesError(f"{folder} is not a game folder of your source folders")
+        now = self.name_of(folder)
+        if now.problem or not self._without(self.folders_called(now.name), [folder]):
+            raise SourcesError(f"{folder} shares its game with no other folder")
+        name = name or suggest_name(self, folder)
+        if _same(now.name, name):
+            raise SourcesError(f"the other folders keep the name {now.name}; give it another one")
+        return self.with_name(folder, name)
+
     def merged(self, folders: Iterable[Path], name: str) -> Layout:
         """Let the games of these folders share the output name `name`, with every folder they
         have already. Only for a merge the user confirmed. With one folder, it renames its whole
@@ -314,7 +336,7 @@ class Layout:
             f for f in self._same_name(name) if _has_clips(f, loose_only=self._is_loose_game(f))
         ]
         for other in self._without(users, folders):
-            raise SourcesError(f"{name!r} is already used for {other}")
+            raise NameTaken(f"{name!r} is already used for {other}", other)
         keys = {path_key(f) for f in folders}
         others = tuple(g for g in self.games if path_key(g.folder) not in keys)
         return replace(self, games=(*others, *(Game(f, name) for f in folders)))

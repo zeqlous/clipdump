@@ -582,3 +582,33 @@ def test_without_the_copy_the_version_2_list_is_not_replaced(
     with pytest.raises(SourcesError, match="could not save"):
         save_layout(load_layout(out))
     assert sources_path(out).read_bytes() == before and not backup_path(out).exists()
+
+
+# --- Separating -------------------------------------------------------------------------------
+
+
+def test_separating_gives_one_folder_a_free_name(tmp_path: Path) -> None:
+    folders = [tmp_path / name for name in ("A/Anno", "B/Anno", "C/Anno modded")]
+    layout = Layout(tmp_path / "out")
+    for folder in folders:
+        folder.mkdir(parents=True)
+        (folder / "a.mp4").write_bytes(b"x")
+        layout = layout.with_source(folder, Kind.GAME)
+    a, b, modded = folders
+    together = layout.merged(folders, "Anno")
+
+    assert together.separated(modded).name_of(modded).name == "Anno modded"  # its own again
+    apart = together.separated(b)
+    assert apart.name_of(b).name == "Anno (B)" and apart.folders_called("Anno") == [a, modded]
+    assert {frozenset(pair) for pair in apart.kept_apart} == {
+        frozenset((b, a)),
+        frozenset((b, modded)),
+    }
+    assert together.separated(b, "Old").name_of(b).name == "Old"
+
+    with pytest.raises(SourcesError, match="keep the name"):
+        together.separated(b, "ANNO")
+    with pytest.raises(SourcesError, match="shares its game with no other"):
+        apart.separated(b)
+    with pytest.raises(SourcesError, match="not a game folder"):
+        together.separated(tmp_path)

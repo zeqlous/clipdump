@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from collections.abc import Callable
@@ -577,6 +578,117 @@ def test_sources_list_add_name_and_remove(tmp_path: Path, clip_hevc_low: Path) -
     assert removed.exit_code == 0 and "No file was deleted" in plain(removed)
     assert invoke("sources", "remove", twin, "--out", out).exit_code == 2
     assert (twin / "clip.mp4").is_file()
+
+
+def merged_games(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """`Valheim` and `Valheim modded`, compressed as two games. The files are placeholders: a
+    copy's modified time says whose it is."""
+    out, main, modded = tmp_path / "out", tmp_path / "A" / "Valheim", tmp_path / "Valheim modded"
+    for number, path in enumerate((main / "a.mp4", modded / "b.mp4"), start=1):
+        copy = out / path.parent.name / path.name
+        for file in (path, copy):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"x")
+            os.utime(file, (1_700_000_000 + number, 1_700_000_000 + number))
+        assert invoke("sources", "add", path.parent, "--out", out, "--as", "game").exit_code == 0
+    return out, main, modded
+
+
+def copies_in(out: Path) -> set[str]:
+    return {p.relative_to(out).as_posix() for p in out.rglob("*.mp4")}
+
+
+def test_merge_and_separate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from clipdump import cli
+
+    out, main, modded = merged_games(tmp_path)
+    before, recorded = copies_in(out), sources_path(out).read_bytes()
+    suggested = plain(invoke("sources", "--out", out))
+    assert "may be one game" in suggested and "sources merge" in suggested
+
+    merge = ["sources", "merge", str(main), str(modded), "--name", "Valheim", "--out", str(out)]
+    preview = invoke(*merge, "--dry-run")
+    assert preview.exit_code == 0 and "Dry run: nothing was changed" in plain(preview)
+    assert str(Path("Valheim modded", "b.mp4")) in plain(preview)
+    refused = invoke(*merge)  # nobody to ask
+    assert refused.exit_code == 2 and "in a terminal" in plain(refused)
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    assert runner.invoke(app, merge, input="n\n").exit_code == 1
+    assert copies_in(out) == before and sources_path(out).read_bytes() == recorded
+
+    done = runner.invoke(app, merge, input="y\n", env={"COLUMNS": "200"})
+    assert done.exit_code == 0, plain(done)
+    assert copies_in(out) == {"Valheim/a.mp4", "Valheim/b.mp4"}
+    listed = plain(invoke("sources", "--out", out))
+    rows = [line for line in listed.splitlines() if "│ Valheim" in line]
+    assert len(rows) == 1 and "│     2 │" in rows[0]  # one line with the clips of both
+    assert str(main) in listed and str(modded) in listed and "one game" not in listed
+
+    split = ["sources", "separate", str(modded), "--out", str(out)]
+    assert invoke(*split, "--dry-run").exit_code == 0 and len(copies_in(out)) == 2
+    assert load_layout(out).folders_called("Valheim") == [main.resolve(), modded.resolve()]
+    done = runner.invoke(app, split, input="y\n", env={"COLUMNS": "200"})
+    assert done.exit_code == 0 and copies_in(out) == before, plain(done)
+    again = invoke(*split)
+    assert again.exit_code == 2 and "shares its game with no other folder" in plain(again)
+    assert "one game" not in plain(invoke("sources", "--out", out))  # it was the user's choice
+
+
+def test_merging_asks_even_if_no_copy_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump import cli
+
+    out, main, modded = merged_games(tmp_path)
+    shutil.rmtree(out / "Valheim modded")
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    args = ["sources", "merge", str(main), str(modded), "--name", "Valheim", "--out", str(out)]
+    assert runner.invoke(app, args, input="\n").exit_code == 1
+    assert len(load_layout(out).folders_called("Valheim")) == 1
+    assert runner.invoke(app, args, input="y\n").exit_code == 0
+    assert len(load_layout(out).folders_called("Valheim")) == 2
+
+
+def test_merge_needs_two_game_folders_and_a_free_name(tmp_path: Path) -> None:
+    out, main, modded = merged_games(tmp_path)
+    end = ("--name", "Valheim", "--out", out)
+    assert invoke("sources", "merge", main, main, *end).exit_code == 2
+    assert invoke("sources", "merge", main, tmp_path, *end).exit_code == 2  # no game folder
+    other = tmp_path / "Hades"
+    other.mkdir()
+    (other / "c.mp4").write_bytes(b"x")
+    assert invoke("sources", "add", other, "--out", out, "--as", "game").exit_code == 0
+    taken = invoke("sources", "merge", main, modded, "--name", "Hades", "--out", out)
+    assert taken.exit_code == 2 and "already used" in plain(taken)
+    named = invoke("sources", "add", other, "--out", out, "--name", "Valheim")
+    text = " ".join(plain(named).replace("│", " ").split())
+    assert named.exit_code == 2 and "sources merge" in text
+    assert load_layout(out).name_of(other.resolve()).name == "Hades"
+
+
+@pytest.mark.slow
+def test_replace_game_covers_every_folder_of_a_merged_game(
+    tmp_path: Path, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipdump import cli
+
+    out = tmp_path / "out"
+    folders = [tmp_path / name for name in ("A/Valheim", "B/Valheim", "C/Hades")]
+    for number, folder in enumerate(folders):
+        folder.mkdir(parents=True)
+        shutil.copy2(clip_single_audio, folder / f"{number}.mp4")
+        added = invoke("sources", "add", folder, "--out", out, "--as", "game")
+        assert added.exit_code == 0, plain(added)
+    assert invoke("compress", "--out", out, *FAST).exit_code == 0
+    assert invoke("replace", "--out", out, "--game", "Nope").exit_code == 2
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    args = ["replace", "--out", str(out), "--game", "valheim"]
+    result = runner.invoke(app, args, input="replace\n", env={"COLUMNS": "200"})
+    text = plain(result)
+    assert result.exit_code == 0 and "2 of 2 replaced" in text, text
+    assert all(f"1 original(s) in {folder.resolve()}" in text for folder in folders[:2])
+    held = [(folder / ".clipdump-quarantine").is_dir() for folder in folders]
+    assert held == [True, True, False]
 
 
 @pytest.mark.slow

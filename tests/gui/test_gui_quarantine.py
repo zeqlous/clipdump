@@ -378,7 +378,7 @@ def test_every_game_is_offered_and_only_ticked_ones_are_replaced(
 ) -> None:
     root, _out, page = two_games
     assert page.replace_button.text() == "Replace 3 originals..."
-    page.games.set_checked([root / "Valorant"])
+    page.games.set_checked(["Valorant"])
     assert page.bar.summary.text().startswith("1 original in 1 game, ")
     answers.word = "replace"
     press(page, "Replace 1 original...")
@@ -387,7 +387,7 @@ def test_every_game_is_offered_and_only_ticked_ones_are_replaced(
     assert len(q.load_manifest(root / "Valorant")) == 1
     assert not q.quarantine_root(root / "Anno").exists()
     assert page.games.checked() == []  # the user had unticked Anno 1800: it stays so
-    assert [row.key for row in page.games.rows] == [root / "Anno"]
+    assert [row.key for row in page.games.rows] == ["Anno"]
 
 
 @pytest.mark.slow
@@ -395,7 +395,7 @@ def test_an_open_game_lists_its_clips_and_replaces_only_them(
     qtbot: QtBot, two_games: tuple[Path, Path, QuarantinePage], answers: Answers
 ) -> None:
     root, _out, page = two_games
-    page.games.opened.emit(root / "Anno")
+    page.games.opened.emit("Anno")
     assert page.title_label.text() == "Anno"
     assert sorted(row.cells[0].text for row in page.clips.rows) == ["a.mp4", "b.mp4"]
     answers.word = "replace"

@@ -187,7 +187,7 @@ class QuarantinePage(Page):
         super().__init__(session)
         self.state: QuarantineState | None = None
         self.plan: ReplacePlan | None = None
-        self.game: Path | None = None  # the game whose clips are listed; None: the list of games
+        self.game: str | None = None  # the game whose clips are listed; None: the list of games
         self.bridge = ConfirmBridge(self._ask)
         self._stale = True  # the plan has to be worked out again
         self._looking: Task | None = None
@@ -447,22 +447,22 @@ class QuarantinePage(Page):
         left_out = before - set(self.games.checked())
         self.plan = plan if isinstance(plan, ReplacePlan) else None
         self._show_ready()
-        homes = {c.home for c in self.plan.candidates} if self.plan is not None else set()
+        games = {c.game for c in self.plan.candidates} if self.plan is not None else set()
         # Everything is ticked at first; what the user unticked stays that way.
-        self.games.set_checked(homes if first else homes - left_out)
+        self.games.set_checked(games if first else games - left_out)
         self._show_view()
 
     def _show_ready(self) -> None:
         plan, looking = self.plan, self._looking is not None
         candidates = plan.candidates if plan is not None else ()
         if not looking and not self._stale:  # while checking, the old list stays
-            by_game: dict[Path, list[Candidate]] = {}
+            by_game: dict[str, list[Candidate]] = {}
             for c in candidates:
-                by_game.setdefault(c.home, []).append(c)
-            self.games.set_rows(_game_row(home, found) for home, found in by_game.items())
+                by_game.setdefault(c.game, []).append(c)
+            self.games.set_rows(_game_row(game, found) for game, found in by_game.items())
             if self.game not in by_game:
                 self.game = None
-            self.clips.set_rows(_clip_row(c) for c in by_game.get(self.game or Path(), []))
+            self.clips.set_rows(_clip_row(c) for c in by_game.get(self.game or "", []))
         label = "Ready to replace" + (f" {len(candidates):,}" if plan is not None else "")
         self.view.set_label("ready", label)
         skipped = plan.skipped if plan is not None else ()
@@ -489,8 +489,8 @@ class QuarantinePage(Page):
         )
         self._show_actions()
 
-    def _open_game(self, home: object) -> None:
-        self.game = Path(str(home))
+    def _open_game(self, game: object) -> None:
+        self.game = str(game)
         self._show_ready()
         self._show_view()
 
@@ -533,8 +533,8 @@ class QuarantinePage(Page):
         """What the Replace button is about: the open game, else the ticked games."""
         if self.plan is None:
             return None
-        homes = [self.game] if self.game is not None else self.games.checked()
-        return self.plan.limited_to(Path(str(home)) for home in homes)
+        games = [self.game] if self.game is not None else self.games.checked()
+        return self.plan.limited_to(str(game) for game in games)
 
     def replace(self) -> None:
         out, plan = self.session.out_dir, self.chosen()
@@ -738,7 +738,7 @@ class QuarantinePage(Page):
         ready = self.view.value == "ready"
         inside = ready and self.game is not None
         self.back.setVisible(inside)
-        self.title_label.setText(self.game.name if inside and self.game else self.title)
+        self.title_label.setText(self.game if inside and self.game else self.title)
         self.purpose_label.setText(
             "Originals that can be swapped for their compressed copies." if inside else PURPOSE
         )
@@ -783,7 +783,7 @@ class QuarantinePage(Page):
             else:
                 self.bar.say("Nothing selected", "Tick the originals you want back")
         elif files and plan is not None:
-            games = len({c.home for c in plan.candidates})
+            games = len({c.game for c in plan.candidates})
             self.bar.say(
                 f"{plural(files, 'original')} in {plural(games, 'game')}, "
                 f"{format_size(plan.source_bytes)}",
@@ -800,12 +800,12 @@ def _bytes(count: int) -> Cell:
     return Cell(format_size(count), count)
 
 
-def _game_row(home: Path, found: Sequence[Candidate]) -> Row:
+def _game_row(game: str, found: Sequence[Candidate]) -> Row:
     before, after = sum(c.source_bytes for c in found), sum(c.output_bytes for c in found)
     return Row(
-        home,
+        game,
         (
-            Cell(home.name, tip=str(home)),
+            Cell(game, tip="\n".join(dict.fromkeys(str(c.home) for c in found))),
             Cell(f"{len(found):,}", len(found)),
             _bytes(before),
             _bytes(after),
@@ -831,9 +831,10 @@ def _day(when: datetime) -> date:
     return when.astimezone().date()
 
 
-def _game_of(entry: Entry, layout: Layout) -> Path:
+def _game_of(entry: Entry, layout: Layout) -> str:
     folder = Path(entry.original).parent
-    return layout.game_folder(folder) or folder
+    game = layout.game_folder(folder)
+    return folder.name if game is None else layout.name_of(game).name
 
 
 def _held_row(entry: Entry, layout: Layout, deleted: datetime | None) -> Row:
@@ -844,7 +845,7 @@ def _held_row(entry: Entry, layout: Layout, deleted: datetime | None) -> Row:
         entry.id,
         (
             Cell(name, tip=f"{entry.original}\nHeld at {entry.quarantined}"),
-            Cell(_game_of(entry, layout).name),
+            Cell(_game_of(entry, layout)),
             _bytes(entry.original_bytes),
             Cell(_day(entry.replaced_time).isoformat(), entry.replaced_at),
             Cell(_day(deleted).isoformat() if deleted is not None else "never"),

@@ -50,6 +50,7 @@ from clipdump.core.quarantine import (
 )
 from clipdump.core.scan import output_path, scan_layout
 from clipdump.core.sources import (
+    Game,
     Kind,
     Layout,
     Source,
@@ -944,3 +945,16 @@ def test_opening_a_0_5_folder_with_two_folders_of_one_name_moves_nothing(shared:
     assert [s.folders for s in suggestions(layout)] == [(shared.a, shared.b)]
     apply(plan)
     assert shared.copies() == APART and len(shared.done()) == 5
+
+
+def test_copies_from_a_folder_that_scans_skip_now_still_move(tmp_path: Path) -> None:
+    """0.5 compressed what was in `replay_cache`. Merging the game must not leave that behind."""
+    out, folder = (tmp_path / "out").resolve(), (tmp_path / "Valheim modded").resolve()
+    for file in (folder / "replay_cache" / "a.mp4", out / folder.name / "replay_cache" / "a.mp4"):
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"x")
+        os.utime(file, (1_700_000_000, 1_700_000_000))
+    old = Layout(out, (Source(folder, Kind.GAME),), (Game(folder, folder.name),))
+    save_layout(old)
+    (move,) = plan_edit(old.merged([folder], "Valheim")).moves
+    assert move.new == Path("Valheim", "replay_cache", "a.mp4")

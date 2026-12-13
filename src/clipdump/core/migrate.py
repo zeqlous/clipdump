@@ -40,7 +40,7 @@ from clipdump.core.claims import Claims, slot
 from clipdump.core.lock import output_lock
 from clipdump.core.outputs import OUTPUT_TAG, move_new
 from clipdump.core.paths import (
-    SKIP_DIRS,
+    SYSTEM_DIRS,
     is_video,
     output_filename,
     path_key,
@@ -310,8 +310,10 @@ def _record_again(out: Path, before: dict[str, Any]) -> None:
 
 
 def _videos(out: Path) -> Iterator[Path]:
+    """Every video in the output folder. Also in folders that a scan skips only since 0.6: 0.5
+    may have made copies there, and they have to move along with their game."""
     for dirpath, dirnames, filenames in os.walk(out):
-        dirnames[:] = sorted(d for d in dirnames if d.lower() not in SKIP_DIRS)
+        dirnames[:] = sorted(d for d in dirnames if d.lower() not in SYSTEM_DIRS)
         for name in sorted(filenames):
             if is_video(name):
                 yield Path(dirpath, name).relative_to(out)

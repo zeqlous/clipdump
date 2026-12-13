@@ -169,6 +169,17 @@ def test_the_output_folder_and_quarantines_are_never_scanned(tmp_path: Path) -> 
     assert inside.game_folders() == [root / "G"]
 
 
+def test_the_buffer_of_a_recorder_is_not_a_game(tmp_path: Path) -> None:
+    """Radeon ReLive keeps unfinished footage in `replay_cache`, beside the game folders."""
+    root = touch(
+        tmp_path / "C", "Anno 1800/a.mp4", "Anno 1800/replay_cache/b.mp4", "Replay_Cache/c.mp4"
+    )
+    listed = layout(tmp_path, (root, Kind.COLLECTION))
+    assert list(outputs(listed)) == [root / "Anno 1800" / "a.mp4"]
+    assert listed.game_folders() == [root / "Anno 1800"]
+    assert [name for name, _ in detect_kind(root).folders] == ["Anno 1800"]
+
+
 def test_a_source_folder_that_is_not_there_is_no_error(tmp_path: Path, captures: Path) -> None:
     both = layout(tmp_path, (tmp_path / "unplugged", Kind.COLLECTION), (captures, Kind.COLLECTION))
     assert len(outputs(both)) == 4

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import shutil
 import subprocess
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -129,6 +130,19 @@ def test_a_game_with_two_folders_is_one_row(
     assert page.bar.summary.text().startswith("3 clips from 1 game")
     ready.select((twin / "old.mp4",))  # one clip of the second folder
     assert page.selection() == (twin / "old.mp4",) and page.games.checked() == [key]
+
+
+@pytest.mark.slow
+def test_ticking_a_collections_loose_clips_compresses_only_those(
+    qtbot: QtBot, ready: Session, library: Path, out: Path
+) -> None:
+    shutil.copy2(library / "Game One" / "clip a.mp4", library / "loose.mp4")
+    ready.set_overview(build_overview(out, get_preset("balanced")))
+    page = open_page(qtbot, ready)
+    page.games.set_checked([library.resolve()])
+    assert page.bar.summary.text().startswith("1 clip from 1 game")
+    run(qtbot, page, dry_run=False)
+    assert copies(out) == [f"{library.name}/loose.mp4"]
 
 
 def test_every_quality_shows_what_it_would_save(qtbot: QtBot, ready: Session) -> None:

@@ -475,6 +475,24 @@ def test_only_limits_the_run_and_keeps_output_paths(library: Path, tmp_path: Pat
     assert run_batch(library, out, dry, only=[]).results == []
 
 
+def test_a_collections_loose_clips_are_chosen_without_its_games(
+    library: Path, tmp_path: Path, clip_single_audio: Path
+) -> None:
+    """The collection is the game folder of its loose clips, and also holds every other game."""
+    loose = library / "loose.mp4"
+    shutil.copy2(clip_single_audio, loose)
+    out = tmp_path / "out"
+    dry = dataclasses.replace(OPTIONS, dry_run=True)
+    assert list(statuses(run_batch(library, out, dry, only=[library]))) == [
+        "Clips Library/loose.mp4"
+    ]
+    both = run_batch(library, out, dry, only=[library, library / "Game One" / "clip b.mp4"])
+    assert sorted(statuses(both)) == ["Clips Library/loose.mp4", "Game One/clip b.mp4"]
+
+    loose.unlink()  # gone since the scan: the game must not turn into "everything below"
+    assert run_batch(library, out, dry, only=[library]).results == []
+
+
 def test_a_run_on_part_of_a_game_takes_no_snapshot(tmp_path: Path, clip_hevc_low: Path) -> None:
     src = one_clip_tree(tmp_path, clip_hevc_low)
     one_clip_tree(tmp_path, clip_hevc_low, "another.mp4")

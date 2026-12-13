@@ -39,7 +39,7 @@ from clipdump.core.presets import estimate_output_size, skip_reason
 from clipdump.core.probe import MediaInfo, ProbeError, parse_probe_output, run_ffprobe
 from clipdump.core.quarantine import QuarantineError, replacements, taken
 from clipdump.core.scan import VideoFile, output_path, scan_layout
-from clipdump.core.sources import Kind, Scope, SourcesError, resolve_scope, save_layout
+from clipdump.core.sources import Kind, Layout, Scope, SourcesError, resolve_scope, save_layout
 from clipdump.core.vault import (
     Fingerprint,
     GameSnapshot,
@@ -529,7 +529,7 @@ def run_batch(
             raise BatchError(str(exc)) from exc
         files = scan_layout(layout, scope.targets, taken=taken(layout, entries.values()))
         if only is not None:
-            files = select_files(files, only)
+            files = select_files(files, only, layout)
         replaced = {key: e.original_bytes for key, e in entries.items()}
         if files and not options.dry_run:
             # On record before the first file is written, so these games keep their names.
@@ -593,14 +593,23 @@ def complete_games(files: Iterable[VideoFile], everything: Iterable[VideoFile]) 
     return touched - {v.game_folder for v in everything if v.path not in chosen}
 
 
-def select_files(files: list[VideoFile], only: Collection[Path]) -> list[VideoFile]:
-    """The files that are, or are inside, one of the paths in `only` (order kept)."""
-    wanted = [Path(p).resolve() for p in only]
-    return [
-        video
-        for video in files
-        if any(video.path.resolve() == w or video.path.resolve().is_relative_to(w) for w in wanted)
-    ]
+def select_files(files: list[VideoFile], only: Collection[Path], layout: Layout) -> list[VideoFile]:
+    """The clips named in `only`, and every clip of the game folders named in it (order kept).
+
+    A game folder stands for its own clips, not for all that lies below it: a collection with
+    loose clips is a game folder itself, and the other games are inside it. That is decided by
+    the layout and not by the clips found, so a game whose clips are gone selects nothing. Any
+    other folder stands for everything inside it.
+    """
+    wanted = {Path(p).resolve() for p in only}
+    games = {w for w in wanted if layout.game_folder(w) == w}
+    below = wanted - games
+
+    def chosen(video: VideoFile) -> bool:
+        path = video.path.resolve()
+        return video.game_folder in games or any(path.is_relative_to(w) for w in below)
+
+    return [video for video in files if chosen(video)]
 
 
 def _record(session: VaultSession, result: FileResult, options: BatchOptions) -> None:

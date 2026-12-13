@@ -24,6 +24,10 @@ holds that game's clips from every source folder, wherever they were recorded.
 
 - Folders with exactly the same name (ignoring case) belong together. Similar names are suggested,
   and merged only when the user confirms.
+- A wrong suggestion is worse than a missing one. A longer title is another game (`Deep Rock
+  Galactic Survivor`); only a label at the end (`Valheim modded`) is worth a "Maybe". A suggested
+  name never starts with a tag such as `(X)` or `[PC]`.
+- A recorder's temporary folder (Radeon ReLive's `replay_cache`) is not a game.
 - Two different clips that would get the same place are shown as a conflict, never overwritten.
 - The app continues the library; it does not ask which one to open. The folder is shown and changed
   in the configuration. The command line can still work on any folder.

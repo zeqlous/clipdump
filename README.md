@@ -129,7 +129,8 @@ clipdump sources separate "D:\Old\Valheim modded" --out E:\Compressed
 ```
 
 Both show which compressed copies move (only inside the output folder, never over another file) and
-ask first; `--dry-run` only shows it. `clipdump sources` suggests games that look like one. If two
+ask first; `--dry-run` only shows it. `clipdump sources` suggests games that look like one
+(less certain ones under "Maybe"), with the command to merge them. If two
 folders of a game have a different clip at the same path inside, the one with the finished copy keeps
 it and the other is not compressed until you rename it or separate the folders.
 

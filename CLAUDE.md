@@ -267,6 +267,11 @@ clipdump-gui                            # or: python -m clipdump.gui (needs .[gu
 - `scan` does not use the vault's probe cache yet.
 - Vault schema changes go in a new `MIGRATIONS` entry; never edit a released one.
 - Skipped files are not copied to the output folder.
+- A scan skips `paths.SKIP_DIRS`, which includes ReLive's `replay_cache`. A layout move only skips
+  `SYSTEM_DIRS`: 0.5 may have made copies from such a folder. NVIDIA's buffer folder is not known.
+- `suggest.py` goes by names only: a label it does not know (`_LABELS`, `sources.looks_like_part`)
+  counts as another title, so that pair is not suggested.
+- The CLI prints text through `cli.escape`, never Rich's own: that one loses a backslash before `[`.
 - Subtitle/data streams dropped; only the first video stream is mapped; 10-bit sources are
   converted to 8-bit.
 - VFR sources are converted to constant rate on QSV only (`encoder.cfr_rate`); encode and

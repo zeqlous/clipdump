@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from clipdump.core.sources import Kind, Layout, Source
+from clipdump.core.sources import Game, Kind, Layout, Source
 from clipdump.core.suggest import Alike, alike, suggestions
 
 
@@ -20,8 +21,13 @@ from clipdump.core.suggest import Alike, alike, suggestions
         ("Half-Life", "HalfLife", Alike.LIKELY),
         ("Assassin's Creed", "Assassins Creed", Alike.LIKELY),
         ("Valheim", "Valheim modded", Alike.MAYBE),
-        ("The Witcher 3", "Witcher 3", Alike.MAYBE),
         ("Rust", "Rust (Old recordings)", Alike.MAYBE),
+        ("Rust", "[PC] Rust (Steam)", Alike.MAYBE),
+        ("Tekken 8", "Tekken 8 highlights", Alike.MAYBE),
+        ("The Witcher 3", "Witcher 3", Alike.NO),  # extra words only count at the end
+        ("(X) The Forest", "Sons Of The Forest", Alike.NO),
+        ("Deep Rock Galactic", "Deep Rock Galactic Survivor", Alike.NO),  # another title
+        ("Deep Rock Galactic", "Deep Rock Galactic Survivor (Old)", Alike.NO),
         ("Hades", "Hades II", Alike.NO),
         ("Hades", "Hades 2", Alike.NO),
         ("Hades2", "Hades", Alike.NO),
@@ -70,6 +76,33 @@ def test_keeping_them_separate_is_remembered(tmp_path: Path) -> None:
     once = layout.with_kept_apart([(a, c), (b, a)])
     assert [s.folders for s in suggestions(once)] == [(b, c)]
     assert suggestions(once.with_kept_apart([(c, b)])) == []
+
+
+@pytest.mark.parametrize(
+    ("folders", "name", "likely"),
+    [
+        (("(X) Apex Legends", "Old/(X) Apex-Legends"), "Apex Legends", True),
+        (("[PC] [2024] Valheim", "Valheim modded"), "Valheim", False),
+        (("(X) Rust", "(X) Rust (Old recordings)"), "Rust", False),
+        (("(PC)", "[PC]"), "(PC)", True),  # nothing but a tag
+    ],
+)
+def test_a_suggested_name_never_starts_with_a_tag(
+    tmp_path: Path, folders: tuple[str, ...], name: str, likely: bool
+) -> None:
+    layout, _ = library(tmp_path, *folders)
+    (found,) = suggestions(layout)
+    assert (found.name, found.likely) == (name, likely)
+
+
+def test_a_name_that_another_game_has_is_not_suggested(tmp_path: Path) -> None:
+    """A folder that is no longer listed still has the name, so the next best one is offered."""
+    layout, (tagged, old) = library(tmp_path, "(X) Apex Legends", "Old/Apex Legends")
+    layout = layout.named([old], "Apex Legends (Old)")
+    gone = Game(tmp_path.resolve() / "Gone" / "Apex Legends", "Apex Legends")
+    layout = replace(layout, games=(*layout.games, gone))
+    (found,) = suggestions(layout)
+    assert (found.folders, found.name) == ((tagged, old), "Apex Legends (Old)")
 
 
 def test_kept_apart_also_counts_through_a_third_folder(tmp_path: Path) -> None:

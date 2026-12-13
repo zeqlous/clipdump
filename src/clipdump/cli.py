@@ -9,6 +9,7 @@ Exit codes: 0 success, 1 some files failed or conflicted, 2 bad arguments or set
 from __future__ import annotations
 
 import contextlib
+import re
 import sys
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -18,7 +19,7 @@ from typing import Annotated, NoReturn
 
 import typer
 from rich.console import Console
-from rich.markup import escape
+from rich.markup import escape as rich_escape
 from rich.progress import (
     BarColumn,
     MofNCompleteColumn,
@@ -172,6 +173,13 @@ app = typer.Typer(
 
 
 # --- Formatting helpers (pure) --------------------------------------------------------------
+
+
+def escape(text: str) -> str:
+    """Text for a Rich markup string, printed exactly as it is. Rich's own `escape` leaves a
+    bracket that is no tag alone, and printing then drops a backslash right before it:
+    `D:\\Clips\\[PC] Rust` came out as `D:\\Clips[PC] Rust`."""
+    return re.sub(r"\\\[(?![a-z#/@][^\[]*?\])", r"\\\\[", rich_escape(text))
 
 
 def _file_label(video: VideoFile) -> str:
@@ -1023,13 +1031,20 @@ def sources_command(
 
 
 def _print_suggestions(console: Console, layout: Layout, out: Path) -> None:
+    """The likely ones, then the others under a heading of their own. Long lines are left to the
+    terminal to break: a command with line breaks in it cannot be copied."""
+    maybe = False
     for found in suggestions(layout):
         folders = [f for f in found.folders if layout.game_folder(f) == f and f.is_dir()]
         if len(folders) < 2:
             continue  # the other one is on a drive that is not connected
-        sure = "look like one game" if found.likely else "may be one game"
-        console.print(f"These {sure}: {escape(', '.join(map(str, folders)))}")
-        console.print(f"  [dim]{escape(_merge_command(folders, found.name, out))}[/]")
+        if not found.likely and not maybe:
+            maybe = True
+            console.print("\n[bold]Maybe[/] (merge these only if you know they are one game)")
+        start = "These look like one game: " if found.likely else ""
+        console.print(f"{start}{escape(', '.join(map(str, folders)))}", soft_wrap=True)
+        command = escape(_merge_command(folders, found.name, out))
+        console.print(f"  [dim]{command}[/]", soft_wrap=True)
 
 
 def _merge_command(folders: list[Path], name: str, out: Path) -> str:
@@ -1151,7 +1166,14 @@ def sources_merge(
     try:
         layout = load_layout(out)
         _stop_if_old(layout, out)
-        new = layout.merged(folders, name)
+        try:
+            new = layout.merged(folders, name)
+        except NameTaken as exc:
+            if layout.game_folder(exc.rival) == exc.rival:
+                what = "If it is the same game, name that folder in the merge too"
+            else:
+                what = "It is not in your source folders any more, but still has the name"
+            _fail(f"{exc}, which is not one of the folders to merge. {what}, or use another name")
     except SourcesError as exc:
         _fail(str(exc))
     console.print(f"[bold]{escape(name)}[/] gets the clips of:")

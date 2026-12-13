@@ -12,11 +12,13 @@ from pathlib import Path
 from typing import Protocol
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from clipdump import __version__
 from clipdump.cli import (
     app,
+    escape,
     format_bitrate,
     format_change,
     format_duration,
@@ -29,7 +31,16 @@ from clipdump.core.hwdetect import detect_encoders
 from clipdump.core.presets import Encoder
 from clipdump.core.probe import probe
 from clipdump.core.scan import output_path, scan_layout
-from clipdump.core.sources import load_layout, marker_path, sources_path
+from clipdump.core.sources import (
+    Game,
+    Kind,
+    Layout,
+    Source,
+    load_layout,
+    marker_path,
+    save_layout,
+    sources_path,
+)
 
 Held = Callable[..., AbstractContextManager[None]]  # the `held_elsewhere` fixture
 runner = CliRunner()
@@ -71,6 +82,20 @@ def tree_with(tmp_path: Path, clip: Path, name: str = "clip.mp4") -> Path:
 
 
 # --- Formatting helpers -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "D:\\Clips\\[PC] Rust",
+        "D:\\[pc] Rust\\[2024]\\a",
+        "[bold]x[/]",
+        "a\\[b",
+        "\\\\nas\\[X]\\[x]",
+    ],
+)
+def test_escaped_text_is_printed_exactly(text: str) -> None:
+    assert Text.from_markup(f"[dim]{escape(text)}[/]").plain == text
 
 
 @pytest.mark.parametrize(
@@ -605,7 +630,7 @@ def test_merge_and_separate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     out, main, modded = merged_games(tmp_path)
     before, recorded = copies_in(out), sources_path(out).read_bytes()
     suggested = plain(invoke("sources", "--out", out))
-    assert "may be one game" in suggested and "sources merge" in suggested
+    assert "Maybe" in suggested and "sources merge" in suggested
 
     merge = ["sources", "merge", str(main), str(modded), "--name", "Valheim", "--out", str(out)]
     preview = invoke(*merge, "--dry-run")
@@ -623,7 +648,7 @@ def test_merge_and_separate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     listed = plain(invoke("sources", "--out", out))
     rows = [line for line in listed.splitlines() if "│ Valheim" in line]
     assert len(rows) == 1 and "│     2 │" in rows[0]  # one line with the clips of both
-    assert str(main) in listed and str(modded) in listed and "one game" not in listed
+    assert str(main) in listed and str(modded) in listed and "sources merge" not in listed
 
     split = ["sources", "separate", str(modded), "--out", str(out)]
     assert invoke(*split, "--dry-run").exit_code == 0 and len(copies_in(out)) == 2
@@ -632,7 +657,97 @@ def test_merge_and_separate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert done.exit_code == 0 and copies_in(out) == before, plain(done)
     again = invoke(*split)
     assert again.exit_code == 2 and "shares its game with no other folder" in plain(again)
-    assert "one game" not in plain(invoke("sources", "--out", out))  # it was the user's choice
+    assert "sources merge" not in plain(invoke("sources", "--out", out))  # it was the user's choice
+
+
+def library_with(out: Path, names: dict[str, str | None]) -> dict[str, Path]:
+    """Game folders with a placeholder clip each, listed and (unless None) with a name on record."""
+    root = out.parent
+    folders = {name: (root / name).resolve() for name in names}
+    for folder in folders.values():
+        folder.mkdir(parents=True)
+        (folder / "a.mp4").write_bytes(b"x")
+    games = [Game(folders[name], output) for name, output in names.items() if output]
+    sources = [Source(folder, Kind.GAME) for folder in folders.values()]
+    save_layout(Layout(out.resolve(), tuple(sources), tuple(games)))
+    return folders
+
+
+def test_every_merge_command_that_sources_prints_works(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    names = {
+        "New/(X) Apex Legends": None,
+        "Old/Apex Legends": "Apex Legends",
+        "New/RL": "Rocket League",  # the next one needs a name
+        "Old/Rocket League": None,
+        "New/Hades": "Hades (New)",
+        "Old/Hades": "Hades",
+        "New/[PC] Half-Life": None,
+        "Old/Half Life": None,
+        "Older/HalfLife": None,
+        "New/(X) Valheim": None,
+        "Old/Valheim modded": None,
+        "New/Rust": None,
+        "Old/Rust (Old recordings)": None,
+        "New/(X) The Forest": None,
+        "New/Sons Of The Forest": None,
+        "New/Deep Rock Galactic": None,
+        "New/Deep Rock Galactic Survivor": None,
+    }
+    library_with(out, names)
+    # As narrow as a terminal gets: a command must still be one line, or it cannot be copied.
+    listed = runner.invoke(app, ["sources", "--out", str(out)], env={"COLUMNS": "60"})
+    likely, _, maybe = plain(listed).partition("\nMaybe")
+    commands = {
+        part: [line.strip() for line in text.splitlines() if "clipdump sources merge" in line]
+        for part, text in (("likely", likely), ("maybe", maybe))
+    }
+    merged_as = {
+        part: [re.findall(r'--name "(.*?)"', line)[0] for line in lines]
+        for part, lines in commands.items()
+    }
+    assert sorted(merged_as["likely"]) == ["Apex Legends", "Hades", "HalfLife", "Rocket League"]
+    assert sorted(merged_as["maybe"]) == ["Rust", "Valheim"]
+    for command in commands["likely"] + commands["maybe"]:
+        args = [quoted or bare for quoted, bare in re.findall(r'"([^"]*)"|(\S+)', command)]
+        result = invoke(*args[1:], "--dry-run")
+        assert result.exit_code == 0, f"{command}\n{plain(result)}"
+        assert "Dry run: nothing was changed" in plain(result)
+
+
+@pytest.mark.parametrize("tagged", [None, "Apex Legends", "(X) Apex Legends"])
+@pytest.mark.parametrize("main", [None, "Apex Legends", "Apex Legends (Old)"])
+def test_merging_into_the_name_of_one_of_the_folders(
+    tmp_path: Path, tagged: str | None, main: str | None
+) -> None:
+    out = tmp_path / "out"
+    names = {"New/(X) Apex Legends": tagged, "Old/Apex Legends": main}
+    for order in (1, -1):
+        shutil.rmtree(tmp_path / "New", ignore_errors=True)
+        shutil.rmtree(tmp_path / "Old", ignore_errors=True)
+        folders = list(library_with(out, names).values())[::order]
+        merge = ("sources", "merge", *folders, "--name", "Apex Legends", "--out", out)
+        result = invoke(*merge, "--dry-run")
+        assert result.exit_code == 0, plain(result)
+
+
+def test_a_refused_merge_says_that_another_folder_has_the_name(tmp_path: Path) -> None:
+    """Folders with the same name are easy to mix up, so the message says it is not one of them."""
+    out = tmp_path / "out"
+    names = {"New/(X) Apex Legends": None, "Old/Apex Legends": "Apex Legends (Old)"}
+    tagged, old, third = library_with(out, {**names, "Third/Apex Legends": None}).values()
+    merge = ("sources", "merge", tagged, old, "--name", "Apex Legends", "--out", out, "--dry-run")
+
+    def refusal() -> str:
+        result = invoke(*merge)
+        assert result.exit_code == 2 and str(third) in plain(result)
+        return " ".join(plain(result).replace("│", " ").split())
+
+    assert "not one of the folders to merge. If it is the same game" in refusal()
+    assert invoke(*merge[:4], third, *merge[4:]).exit_code == 0
+    layout = load_layout(out).with_recorded([third]).without_source(third)
+    save_layout(layout)
+    assert "not in your source folders any more" in refusal()
 
 
 def test_merging_asks_even_if_no_copy_moves(

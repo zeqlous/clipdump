@@ -13,9 +13,28 @@ They should not need to know what a codec or a bitrate is, or ever open a termin
 Calm and clear. It says where things stand, what it is about to do and what happened, in plain
 words. It never surprises: nothing starts, moves or disappears unless the user asked for it.
 
+It is a workflow, not a set of features. A clip's journey has four steps: add clips, review the
+library, compress, free up space. The app always shows where the user is, what each step's state is
+and what comes next. Editing clips is a separate tool; folders and settings are configuration.
+
+## One library
+
+The app has **one main output folder**, the library. In it, every game title has one folder that
+holds that game's clips from every source folder, wherever they were recorded.
+
+- Folders with exactly the same name (ignoring case) belong together. Similar names are suggested,
+  and merged only when the user confirms.
+- Two different clips that would get the same place are shown as a conflict, never overwritten.
+- The app continues the library; it does not ask which one to open. The folder is shown and changed
+  in the configuration. The command line can still work on any folder.
+- It is suggested on the same drive as the clips, never in the program's own folder, with the free
+  space next to the space the copies need.
+
+(Author's decisions for v0.6, 2026-12-12. Not built yet: `docs/ux/v0.6-proposal.md`.)
+
 ## UX principles
 
-1. **Opens to a start screen and never scans on its own.** Recent libraries are one click away;
+1. **Continues where the user left off, and never scans on its own.** Start points to the next step;
    the last scan is shown with its date, and scanning happens when asked.
 2. **Nothing cramped or cut off.** Every label, button and table cell fits at the smallest window
    size, in light and dark.
@@ -24,7 +43,8 @@ words. It never surprises: nothing starts, moves or disappears unless the user a
 4. **Guide, don't leave them guessing.** Show the length of the selection, how good it will look
    at a size limit and how long still looks good; say what is missing before something can start.
 5. **Smooth preview.** Playing and dragging through a clip must not stutter. Where it may (very
-   long recordings), say so and offer a precise way that works (typed times).
+   long recordings), say so and offer a precise way that works (typed times). The player looks like
+   any other: one timeline and one row of controls, with rarer actions in a menu and on keys.
 6. **Safe by default.** Originals are only read, unless the user opts in and confirms it that
    time. New files never overwrite existing ones.
 7. **Neutral examples.** Examples name varied games; none of them stands for "a game".

@@ -87,7 +87,7 @@ Files are never deleted or replaced unless the user opts in. When they do:
 | 0.5.0 | Usability: source folders (output paths depend on the clip), one-time update of old output folders, a redesigned app | `docs/history/v0.5-*`, `docs/ux/` |
 | 0.5.1 | Polish: smooth preview, start screen that never scans unasked, quality hint for size caps, playback controls and timeline zoom, theme setting | `docs/v0.5.1-decisions.md`, `docs/product.md` |
 
-Open leftovers from these versions (those not already under v0.6):
+Open leftovers from these versions (those not already under v0.7):
 - MPEG-TS with a start offset fails SSIM measurement, and an MKV with `-output_ts_offset` fails
   the duration check. Both fail safe.
 - Cross-drive `replace`: copy to `.partial` on the library's drive, verify its hash, rename into
@@ -97,15 +97,28 @@ Open leftovers from these versions (those not already under v0.6):
 - The preview steps by one frame's duration, so on VFR clips a step can land between frames.
 - Savings estimates: balanced AMF and QSV ratios are not measured yet.
 
-## Next: v0.6, packaging and encoder choice
+## Next: v0.6, one library and a clear workflow
 
-The plan was written as `docs/v0.5-plan.md` and keeps that name. Recommended scope:
+Design: `docs/ux/v0.6-proposal.md` (waiting for the author's approval). From the author's test of 0.5.1
+on a real library:
+1. Navigation as four numbered steps (add clips, review library, compress, free up space); Start
+   continues with the next one.
+2. One main output folder with one folder per game title. Several game folders can be one game:
+   exact same names automatically, similar ones when the user confirms.
+3. A standard play bar, and an overview strip for the zoomed timeline.
+4. Preview rendering: measure today's way, OpenGL and Qt Quick; the best becomes the default, with a
+   fallback.
+
+## Then: v0.7, packaging and encoder choice
+
+The plan is `docs/v0.7-plan.md` (written for v0.5, moved twice). Recommended scope:
 1. Windows `.exe` with PyInstaller, with and without ffmpeg included.
 2. Config file with the encoder order, and savings estimates per encoder.
 3. Exact frame step on VFR clips from a table of real timestamps.
 4. Scan uses the vault's probe cache.
 
-Cross-drive `replace` comes after that and needs its own design review. The v0.4 review
+Cross-drive `replace` comes after that and needs its own design review. With one main output folder
+(v0.6) it matters more: originals on any other drive cannot be replaced without it. The v0.4 review
 leftovers are ranked in section 7 of the plan; v0.5 fixed M3 and L2 and eased M7.
 
 Further candidates:

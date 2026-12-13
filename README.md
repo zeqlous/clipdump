@@ -13,16 +13,22 @@ built for big libraries: hundreds of GB, dozens of games, recordings of an hour.
 
 ## The app
 
+The sidebar shows the four steps a library goes through, each with where it stands. Then come
+the tools, then the configuration.
+
 | Page | What it is for |
 | --- | --- |
-| **Start** | The output folders used before (where their clips come from, when last opened): open one, or remove it from the list. Or set up a new one. |
-| **Overview** | Every game with its size, how much is compressed and what can still be saved. Click rows to select games, then *Compress 3 games*. Open a game (double click or Enter) to see its clips. |
-| **Compress** | The chosen games, how much each quality would save, and *Start compressing*. *Preview* shows the plan without writing anything. *Cancel* keeps finished copies and removes the unfinished one. |
+| **Start** | Continue where you left off: the next step with its button, the four steps, what was saved, and where your library is. |
+| **1 Add clips** | Say where your recordings are. The first time also: where the compressed copies go, with a suggestion and the room they need. |
+| **2 Review library** | Every game with its size, how much is compressed and what can still be saved, and anything that needs a look. Click rows to select games, then *Compress 3 games*. Open a game (double click or Enter) to see its clips. |
+| **3 Compress** | The chosen games, how much each quality would save, and *Start compressing*. *Preview* shows the plan without writing anything. *Cancel* keeps finished copies and removes the unfinished one. |
+| **4 Free up space** | Optional. Swap originals for their compressed copies, game by game. Originals are set aside in quarantine first; get them back with *Restore*, or let clipdump delete them after a number of days you choose. |
 | **Edit clips** | Cut a clip (without quality loss, or at the exact frame), make it small enough to share, or join several. `I` and `O` mark the start and end, `Space` plays, `P` plays the marked part, `Home` jumps to the start, the arrow keys step (`Shift` 1 s, `Ctrl` 5 s), and the timeline zooms for long recordings. When sharing, it says how good the clip will look at the size limit. Always makes a new file. |
-| **Quarantine** | Swap originals for their compressed copies, game by game. Originals are set aside first; get them back with *Restore*, or let clipdump delete them after a number of days you choose. |
 | **Savings** | What you saved, what is already free on your disk, and what you can still save: per game, per run and over time. |
-| **Folders** | Your game folders and collections, and the output folder. |
+| **Folders** | Your game folders and collections, the output folder, and the output folders used before. |
 | **Settings** | Theme: System, Light or Dark. |
+
+`Ctrl+0` opens Start, `Ctrl+1` to `Ctrl+4` the steps, `Ctrl+5` to `Ctrl+8` the other pages.
 
 The app has the same core and the same safety rules as
 the command line, and both can work on the same output folder (not at the same moment).
@@ -47,14 +53,16 @@ Without the app (no PySide6): `pip install -e .`
 
 ## First start
 
-The app opens on its start screen: the output folders you used before, and **Add folders for a
-new setup**. It never scans by itself; opening a folder shows what the last scan found. A new setup
-asks two things:
+The app opens on **Start**, and it never scans by itself. The first time, **Add clips** asks two
+things:
 
 1. **Where are your clips?** Pick the folder your recorder saves to. clipdump looks inside and says
    what it found: a *game folder* or a *collection*. If it is not sure, it asks.
-2. **Where should compressed copies go?** Pick an empty folder, or one you used with clipdump
-   before. On the same drive as your clips, if you may want to replace originals later.
+2. **Your library:** where the compressed copies go. clipdump suggests `clipdump` in your Videos
+   folder, or at the top of the drive your clips are on, and shows the free space next to what the
+   copies need. *Change...* picks another folder.
+
+*Scan my clips* then shows where everything stands.
 
 ### Game folders and collections
 

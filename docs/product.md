@@ -35,7 +35,8 @@ holds that game's clips from every source folder, wherever they were recorded.
 - It is suggested on the same drive as the clips, never in the program's own folder, with the free
   space next to the space the copies need.
 
-(Author's decisions for v0.6, 2026-12-12. Not built yet: `docs/ux/v0.6-proposal.md`.)
+(Author's decisions for v0.6, 2026-12-12; `docs/ux/v0.6-proposal.md`. The steps and the one
+library are built; merging in the app is not yet.)
 
 ## UX principles
 

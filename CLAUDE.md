@@ -100,6 +100,9 @@ src/clipdump/
   gui/session.py     what the pages share: output folder, source folders, last scan, selection;
                      QSettings persistence
   gui/main_window.py the sidebar, shortcuts and which page opens first
+  gui/sidebar.py     the sidebar buttons; the four steps have a badge and a status line
+  gui/steps.py       the four steps in words (sidebar, Start, the "next" cards); pure
+  gui/journey_task.py reads `core.journey` in the background for the sidebar and pages
   gui/theme.py       colors (light/dark, following Windows unless Settings says), fonts and the one style sheet
   gui/controls.py    building blocks: text, buttons, cards, tiles, segments, notices
   gui/table.py       the one table: whole-row ticks, sorting, columns that are never cut
@@ -109,8 +112,9 @@ src/clipdump/
   gui/folder_dialogs.py  add a folder, same name, rename, update, interrupted move
   gui/confirm.py     the typed-word dialog for replace/purge (invariant 7)
   gui/player.py      QtMultimedia preview: video view, zoomable timeline, skip/step, in/out marks
-  gui/pages/         start, overview, compress, edit, quarantine, savings, folders, settings (one
-                     Page each; the shared frame with the action bar is in base.py)
+  gui/pages/         start, add, overview (step 2), compress, quarantine (step 4), edit, savings,
+                     folders, settings (one Page each; the shared frame with the action bar and the
+                     "next" card is in base.py, what add and folders share in folder_base.py)
 tests/               conftest.py generates fixture clips with ffmpeg (testsrc2 + sine)
 tests/gui/           pytest-qt tests (offscreen); conftest records dialogs instead of showing them
 ```
@@ -186,6 +190,8 @@ runner, so most logic is unit-tested without ffmpeg.
   size, light and dark, and `test_gui_layout.py` walks every page state at the default size. Add new
   pages, states and dialogs. Drop-downs come from `controls.combo` only. Zeros are shown as `0`.
 - After anything that changes files, emit `session.library_changed`; every page listens to it.
+- The app has one library (`session.out_dir`). Pages ask the window for another page through
+  `step_wanted`; the steps' states come from `session.steps`, never worked out in a page.
 - The app never scans on its own: not at launch and not when a page or a folder is opened. A scan
   runs when the user asks (Scan now, finishing a setup), and a list already on screen is brought up
   to date after a run that changed files.

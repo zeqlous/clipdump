@@ -206,7 +206,8 @@ def clear_layout(layout: QLayout) -> None:
 def button(
     label: str, on_click: Callable[[], object] | None = None, *, kind: str = "", tip: str = ""
 ) -> QPushButton:
-    """`kind`: "primary" (one per page), "link", or "" for an outlined button."""
+    """`kind`: "primary" (one per page), "link", "compact" (outlined with little padding, for a
+    group of small buttons), or "" for an outlined button."""
     widget = QPushButton(label)
     widget.setProperty("kind", kind)
     widget.setFont(theme.font("strong" if kind == "primary" else "body"))

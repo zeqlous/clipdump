@@ -298,7 +298,7 @@ def _taken(name: str, rival: Path) -> GameName:
 
 
 def suggest_name(layout: Layout, folder: Path) -> str:
-    """A free name for a game folder whose own name is taken: `Apex Legends (Old recordings)`."""
+    """A free name for a game folder whose own name is taken: `Anno 1800 (Old recordings)`."""
     base = folder.name if not name_problem(folder.name) else "Clips"
     parent = re.sub(r'[<>:"/\\|?*]', "", folder.parent.name or folder.drive).strip(" .")
     options = [base, f"{base} ({parent})"] if parent else [base]

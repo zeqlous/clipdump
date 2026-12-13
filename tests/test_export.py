@@ -14,10 +14,12 @@ from clipdump.core.encoder import partial_path
 from clipdump.core.export import (
     Codec,
     ExportPlan,
+    Quality,
     build_export_commands,
     export,
     next_bitrate,
     plan_export,
+    quality_hint,
     scaled_size,
 )
 from clipdump.core.job import JobError, JobFailed
@@ -71,6 +73,44 @@ def plan(**overrides: object) -> ExportPlan:
     }
     base.update(overrides)
     return ExportPlan(**base)  # type: ignore[arg-type]
+
+
+# --- Quality hint -----------------------------------------------------------------------------
+
+
+def hint_for(seconds: float, info: MediaInfo | None = None, codec: Codec = Codec.H264):
+    info = info or make_info(duration=600.0)
+    made = plan_export(info, 10 * MB, 0.0, seconds, codec)
+    return quality_hint(info, made, 10 * MB, codec)
+
+
+def test_a_longer_part_never_gets_a_better_quality_hint() -> None:
+    order = [Quality.GOOD, Quality.FAIR, Quality.POOR]
+    for fps in (30, 60, 120):
+        info = make_info(fps=fps, duration=600.0)
+        grades = [order.index(hint_for(s, info).quality) for s in range(5, 90)]
+        assert grades == sorted(grades)
+        assert {Quality.GOOD, Quality.POOR} <= {order[g] for g in grades}
+
+
+@pytest.mark.parametrize("codec", [Codec.H264, Codec.HEVC])
+@pytest.mark.parametrize("tracks", [0, 1])
+def test_the_longest_good_length_is_where_good_ends(codec: Codec, tracks: int) -> None:
+    info = make_info(tracks=tracks, duration=600.0)
+    longest = hint_for(5.0, info, codec).longest_good
+    assert hint_for(longest - 0.1, info, codec).quality is Quality.GOOD
+    assert hint_for(longest + 0.1, info, codec).quality is not Quality.GOOD
+
+
+def test_hevc_stays_good_for_longer() -> None:
+    assert hint_for(5.0, codec=Codec.HEVC).longest_good > hint_for(5.0).longest_good
+
+
+def test_at_the_sources_own_bitrate_the_quality_is_good() -> None:
+    low = make_info(bit_rate=1_500_000, duration=600.0)
+    hint = hint_for(5.0, low)
+    assert hint.quality is Quality.GOOD
+    assert hint_for(hint.longest_good - 0.1, low).quality is Quality.GOOD
 
 
 # --- Planning ---------------------------------------------------------------------------------

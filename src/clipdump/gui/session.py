@@ -1,18 +1,25 @@
 """What the pages share: the output folder with its source folders, the last scan, what was
 selected to be compressed, and the remembered choices.
 
-Settings (QSettings) only remember the last output folder and choices to pre-fill: preset,
-encoder, audio. The source folders live in the output folder's `sources.json`, shared with the
-CLI. Nothing stored here changes what counts as verified or done; that is always decided by the
-core from the files on disk.
+Settings (QSettings) only remember the output folders used lately, the last one, and choices to
+pre-fill: preset, encoder, audio, theme. The source folders live in the output folder's
+`sources.json`, shared with the CLI. Nothing stored here changes what counts as verified or done;
+that is always decided by the core from the files on disk.
+
+The last scan of each output folder is also kept (core/overview_cache.py), in the app's own data
+folder, so it can be shown again without scanning.
 """
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSettings, Signal
+from PySide6.QtCore import QObject, QSettings, QStandardPaths, Signal
 
+from clipdump.core import overview_cache
 from clipdump.core.overview import LibraryOverview
 from clipdump.core.presets import DEFAULT_PRESET, PRESETS, get_preset
 from clipdump.core.setup import no_output_yet
@@ -21,6 +28,22 @@ from clipdump.core.vault import default_vault_path
 
 ORGANIZATION = "clipdump"
 APPLICATION = "clipdump-gui"
+MOST_RECENT = 8
+RECENT_KEY = "recent/outputs"
+
+
+@dataclass(frozen=True, slots=True)
+class Recent:
+    out: Path
+    opened: datetime | None
+
+
+def _cache_dir(settings: QSettings) -> Path:
+    """Beside the settings file if there is one (tests), else the app's local data folder."""
+    if settings.format() == QSettings.Format.IniFormat:
+        return Path(settings.fileName()).parent / "scans"
+    location = QStandardPaths.StandardLocation.GenericDataLocation
+    return Path(QStandardPaths.writableLocation(location)) / ORGANIZATION / "scans"
 
 
 class Session(QObject):
@@ -37,7 +60,10 @@ class Session(QObject):
         self.layout_error: SourcesError | None = None  # sources.json could not be read
         # Game folders and single clips chosen on the Overview page, for the Compress page.
         self.selection: tuple[Path, ...] = ()
+        self.cache_dir = _cache_dir(self.settings)
         self.reload()
+        self._note_recent()
+        self.overview = self._saved_scan()
 
     # --- Folders ---
 
@@ -62,6 +88,10 @@ class Session(QObject):
             self.selection = ()
             self.set_overview(None)  # a scan of other folders no longer applies
         self.reload()
+        if self.ready and out_dir is not None:
+            self._write_recent([Recent(out_dir, datetime.now().astimezone()), *self.recent()])
+        if changed:
+            self.set_overview(self._saved_scan())
 
     def reload(self) -> None:
         """Read the source folders again (they changed, or may have: the CLI shares them)."""
@@ -73,15 +103,77 @@ class Session(QObject):
             self.layout, self.layout_error = no_output_yet(), exc
         self.folders_changed.emit()
 
+    # --- Output folders used lately ---
+
+    def recent(self) -> list[Recent]:
+        """Newest first."""
+        try:
+            stored = json.loads(str(self.settings.value(RECENT_KEY, "[]")))
+            return [
+                Recent(Path(out), datetime.fromisoformat(when) if when else None)
+                for out, when in stored
+            ]
+        except (ValueError, TypeError):
+            return []
+
+    def _write_recent(self, entries: list[Recent]) -> None:
+        kept: dict[Path, Recent] = {}
+        for entry in entries:
+            kept.setdefault(entry.out, entry)
+        stored = [
+            [str(e.out), e.opened.isoformat() if e.opened else ""]
+            for e in list(kept.values())[:MOST_RECENT]
+        ]
+        self.settings.setValue(RECENT_KEY, json.dumps(stored))
+
+    def _note_recent(self) -> None:
+        """The folder remembered by an older version belongs in the list too."""
+        out = self.out_dir
+        if out is not None and self.ready and all(e.out != out for e in self.recent()):
+            self._write_recent([*self.recent(), Recent(out, None)])
+
+    def forget(self, out: Path) -> None:
+        """Take an output folder off the list. No file of it is touched."""
+        self._write_recent([e for e in self.recent() if e.out != out])
+        overview_cache.cache_path(self.cache_dir, out).unlink(missing_ok=True)
+        if out == self.out_dir:
+            self.set_out_dir(None)
+
     # --- The last scan ---
 
     def set_overview(self, overview: LibraryOverview | None) -> None:
         self.overview = overview
         self.overview_changed.emit()
 
+    def scanned(self, overview: LibraryOverview) -> None:
+        """A scan finished: show it, and keep it for next time."""
+        try:
+            path = overview_cache.cache_path(self.cache_dir, overview.out_dir)
+            overview_cache.save(path, overview)
+        except OSError:
+            pass  # only costs showing it without a scan next time
+        self.set_overview(overview)
+
+    def _saved_scan(self) -> LibraryOverview | None:
+        out = self.out_dir
+        if out is None or not self.ready:
+            return None
+        path = overview_cache.cache_path(self.cache_dir, out)
+        return overview_cache.load(path, self.layout, get_preset(self.preset_name))
+
     def select(self, targets: tuple[Path, ...]) -> None:
         self.selection = targets
         self.selection_changed.emit()
+
+    # --- Settings ---
+
+    @property
+    def theme(self) -> str:
+        mode = self.choice("theme", "system")
+        return mode if mode in ("system", "light", "dark") else "system"
+
+    def set_theme(self, mode: str) -> None:
+        self.remember("theme", mode)
 
     # --- Remembered choices ---
 

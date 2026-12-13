@@ -137,15 +137,15 @@ def test_games_a_run_did_not_look_at_keep_their_last_numbers(tmp_path: Path) -> 
 
 def test_old_snapshots_are_read_under_todays_game_folders(tmp_path: Path) -> None:
     """v0.4 with one game as its library root counted each subfolder as a game of its own."""
-    apex, gone = tmp_path / "Apex Legends", tmp_path / "Captures" / "Gone"
-    (apex / "2025").mkdir(parents=True)
+    anno, gone = tmp_path / "Anno 1800", tmp_path / "Captures" / "Gone"
+    (anno / "2025").mkdir(parents=True)
     gone.parent.mkdir()
-    old = Snapshot(1, T0, str(apex), (game("2025", 2, 200), game("Apex Legends", 1, 50)))
+    old = Snapshot(1, T0, str(anno), (game("2025", 2, 200), game("Anno 1800", 1, 50)))
     other = Snapshot(2, T0, str(gone.parent), (game("Gone", 1, 999),))
-    layout = Layout(tmp_path / "out").with_source(apex, Kind.GAME)
-    layout = layout.with_source(gone.parent, Kind.COLLECTION).with_name(apex, "Apex")
+    layout = Layout(tmp_path / "out").with_source(anno, Kind.GAME)
+    layout = layout.with_source(gone.parent, Kind.COLLECTION).with_name(anno, "Anno")
     first, second = place([old, other], layout)
-    assert [(g.game, g.files, g.source_bytes) for g in first.games] == [("Apex", 3, 250)]
+    assert [(g.game, g.files, g.source_bytes) for g in first.games] == [("Anno", 3, 250)]
     assert second.games == ()  # deleted since, while its source folder is still there
 
 

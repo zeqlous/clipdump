@@ -51,7 +51,7 @@ class Preset:
 
 
 # CPU and NVENC are starting values; SSIM verification catches too-aggressive picks.
-# QSV and AMF are calibrated on real 120 fps H.264 and 60 fps HEVC Apex Legends clips
+# QSV and AMF are calibrated on real 120 fps H.264 and 60 fps HEVC gameplay clips
 # (Dec 2026): each is the highest number that clears its preset's SSIM threshold on a 36 Mbps
 # excerpt and two full clips. Worst-segment SSIM / output size vs source, across the three:
 #   QSV quality 25: 0.966-0.971 / 0.47-0.83x   balanced 26: 0.962-0.968 / 0.40-0.72x

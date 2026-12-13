@@ -5,6 +5,8 @@ gameplay clips. Author: zeqlous (amateur SWE; learning project, so keep code rea
 explain non-obvious decisions in 2-3 sentences when you report back).
 
 Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
+**Read docs/product.md in every run**: who the app is for and the UX principles from the author's
+feedback.
 
 ## Scope
 - **v0.1 (done):** core library + CLI for batch HEVC compression with verification.
@@ -15,6 +17,8 @@ Read ROADMAP.md for the decisions made so far and the v0.2 / v0.3 / v0.4 plan.
 - **v0.4 (done, 0.4.0):** PySide6 GUI (`clipdump-gui`).
 - **v0.5 (done, 0.5.0):** usability; source folders, output paths that depend on the clip, a
   redesigned app (design in `docs/ux/`).
+- **v0.5.1 (done, 0.5.1):** polish: preview stutter fixed, start screen, quality hint, playback
+  controls, Settings page (`docs/v0.5.1-decisions.md`).
 - **v0.6 (next):** `docs/v0.5-plan.md` (.exe packaging, encoder order, VFR frame step, scan probe
   cache; cross-drive replace later; ranked review leftovers).
 - The record of each finished version (decisions, run log, reviews) is in `docs/history/`. While a
@@ -58,6 +62,7 @@ src/clipdump/
                      <out>/.clipdump/clipdump.lock (re-entrant per thread, LockError)
   core/volume.py     timestamp precision of a volume (FAT/exFAT get 2 s)
   core/analyze.py    probe a library + estimate savings (backs `scan`)
+  core/overview_cache.py  the last scan, saved to be shown again without scanning (display only)
   core/hwdetect.py   list encoders, then real test-encode each hardware encoder
   core/encoder.py    build command, parse `-progress pipe:1`, run, .partial handling
   core/verify.py     duration, audio count, decode, frame count, 3-segment SSIM
@@ -68,7 +73,7 @@ src/clipdump/
   core/units.py      parse times (`1:02.5`) and sizes (`10MB`, `8MiB`)
   core/job.py        shared by trim/export/compile: output checks, hooks, basic verify
   core/trim.py       keyframe-snapped lossless cut or --precise re-encode
-  core/export.py     size-capped export: plan, two-pass/capped VBR, retries, SSIM report
+  core/export.py     size-capped export: plan, quality hint, two-pass/capped VBR, retries, SSIM
   core/compile.py    join clips: concat copy when they match, else normalised re-encode
   core/quarantine.py replace/restore/purge, manifest + retention in .clipdump-quarantine,
                      ConfirmRequest + the confirmation callback (confirm_and_replace;
@@ -84,7 +89,7 @@ src/clipdump/
   gui/session.py     what the pages share: output folder, source folders, last scan, selection;
                      QSettings persistence
   gui/main_window.py the sidebar, shortcuts and which page opens first
-  gui/theme.py       colors (light/dark, following Windows), fonts and the one style sheet
+  gui/theme.py       colors (light/dark, following Windows unless Settings says), fonts and the one style sheet
   gui/controls.py    building blocks: text, buttons, cards, tiles, segments, notices
   gui/table.py       the one table: whole-row ticks, sorting, columns that are never cut
   gui/charts.py      bars and the line chart, painted with QPainter
@@ -92,9 +97,9 @@ src/clipdump/
   gui/dialogs.py     the Dialog frame, error/info dialogs (`describe` maps core errors to words)
   gui/folder_dialogs.py  add a folder, same name, rename, update, interrupted move
   gui/confirm.py     the typed-word dialog for replace/purge (invariant 7)
-  gui/player.py      QtMultimedia preview with timeline, frame step, in/out marks
-  gui/pages/         overview, compress, edit, quarantine, savings, folders (one Page each; the
-                     shared frame with the action bar is in base.py)
+  gui/player.py      QtMultimedia preview: video view, zoomable timeline, skip/step, in/out marks
+  gui/pages/         start, overview, compress, edit, quarantine, savings, folders, settings (one
+                     Page each; the shared frame with the action bar is in base.py)
 tests/               conftest.py generates fixture clips with ffmpeg (testsrc2 + sine)
 tests/gui/           pytest-qt tests (offscreen); conftest records dialogs instead of showing them
 ```
@@ -165,9 +170,12 @@ runner, so most logic is unit-tested without ffmpeg.
   size, light and dark, and `test_gui_layout.py` walks every page state at the default size. Add new
   pages, states and dialogs. Drop-downs come from `controls.combo` only. Zeros are shown as `0`.
 - After anything that changes files, emit `session.library_changed`; every page listens to it.
-- QSettings stores only the last output folder and choices (preset, encoder, ...), never anything
-  that changes what counts as verified. The source folders live in `sources.json`, shared with the
-  CLI.
+- The app never scans on its own: not at launch and not when a page or a folder is opened. A scan
+  runs when the user asks (Scan now, finishing a setup), and a list already on screen is brought up
+  to date after a run that changed files.
+- QSettings stores only the recent output folders, the last one and choices (preset, encoder,
+  theme, ...), never anything that changes what counts as verified. The source folders live in
+  `sources.json`, shared with the CLI.
 - Core errors are shown with `dialogs.show_error` (plain message, details folded away), never
   as tracebacks.
 - Tests: `QT_QPA_PLATFORM=offscreen`; dialogs are monkeypatched by `tests/gui/conftest.py`.
@@ -187,6 +195,9 @@ runner, so most logic is unit-tested without ffmpeg.
 - Read only the files the current phase needs.
 
 ## Workflow rules for the agent
+- When the author gives product feedback, update docs/product.md in the same run.
+- Examples use neutral, varied game names (README, docs, UI text, tooltips, tests). No single game
+  stands for "a game"; a test uses a real file's name only if it needs that file.
 - Work on a git branch per feature (`git switch -c v0.2-vault`). Never commit to `main`
   directly. Commit small, logical steps with clear messages.
 - Before every commit run, and fix until clean:
@@ -275,6 +286,8 @@ clipdump-gui                            # or: python -m clipdump.gui (needs .[gu
   through `cancel.stop_process`, which ends the whole process tree.
 - The lock file stays behind, empty, after a run; its existence means nothing (see `lock.py`).
 - GUI preview: QMediaPlayer cannot step decoded frames; frame step seeks by 1/fps.
+- GUI preview draws through `QGraphicsVideoItem`. Don't go back to `QVideoWidget`: it showed about
+  100 of a 120 fps clip's frames a second (measurements in `docs/v0.5.1-decisions.md`).
 - Qt stores StrEnum values in combo boxes as plain `str`: store `.value`, convert back.
 - CI note: Typer forces colored output on GitHub Actions, so CLI tests that read help text
   strip ANSI codes first (`plain()` helper in tests/test_cli.py).

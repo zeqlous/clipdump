@@ -68,8 +68,8 @@ def outputs(layout: Layout) -> dict[Path, str]:
 def captures(tmp_path: Path) -> Path:
     return touch(
         tmp_path / "Captures",
-        "Apex Legends/a.mp4",
-        "Apex Legends/2025/b.MP4",
+        "Anno 1800/a.mp4",
+        "Anno 1800/2025/b.MP4",
         "Valorant/c.avi",
         "loose.mp4",
     )
@@ -78,9 +78,9 @@ def captures(tmp_path: Path) -> Path:
 def test_a_clip_maps_to_the_same_path_through_its_game_folder_and_its_collection(
     tmp_path: Path, captures: Path
 ) -> None:
-    apex = captures / "Apex Legends"
-    alone = outputs(layout(tmp_path, (apex, Kind.GAME)))
-    assert set(alone.values()) == {"Apex Legends/a.mp4", "Apex Legends/2025/b.mp4"}
+    anno = captures / "Anno 1800"
+    alone = outputs(layout(tmp_path, (anno, Kind.GAME)))
+    assert set(alone.values()) == {"Anno 1800/a.mp4", "Anno 1800/2025/b.mp4"}
     whole = outputs(layout(tmp_path, (captures, Kind.COLLECTION)))
     assert set(whole.values()) == {
         *alone.values(),
@@ -93,13 +93,13 @@ def test_a_clip_maps_to_the_same_path_through_its_game_folder_and_its_collection
 def test_the_order_of_adding_folders_never_matters(tmp_path: Path, captures: Path) -> None:
     folders = [
         (captures, Kind.COLLECTION),
-        (captures / "Apex Legends", Kind.GAME),
+        (captures / "Anno 1800", Kind.GAME),
         (captures / "Valorant", Kind.GAME),
         (tmp_path.resolve(), Kind.COLLECTION),  # the folder above all of them
     ]
     results = [outputs(layout(tmp_path, *order)) for order in itertools.permutations(folders)]
     assert all(result == results[0] for result in results)
-    assert results[0][captures / "Apex Legends" / "a.mp4"] == "Apex Legends/a.mp4"
+    assert results[0][captures / "Anno 1800" / "a.mp4"] == "Anno 1800/a.mp4"
 
 
 def test_adding_the_folder_above_never_fails_or_moves_anything(
@@ -107,7 +107,7 @@ def test_adding_the_folder_above_never_fails_or_moves_anything(
 ) -> None:
     """The author's case. In v0.4: "outside this output folder's library root"."""
     out = tmp_path / "out"
-    first = resolve_scope(out, captures / "Apex Legends")
+    first = resolve_scope(out, captures / "Anno 1800")
     save_layout(first.layout)
     second = resolve_scope(out, captures, kind=Kind.COLLECTION)
     assert [s.path for s in second.added] == [captures]
@@ -149,8 +149,8 @@ def test_random_trees_keep_every_promise(tmp_path: Path) -> None:
 def test_coverage_says_how_a_folder_relates_to_the_list(tmp_path: Path, captures: Path) -> None:
     listed = layout(tmp_path, (captures, Kind.COLLECTION))
     assert listed.coverage(captures) is Coverage.LISTED
-    assert listed.coverage(captures / "Apex Legends") is Coverage.GAME
-    assert listed.coverage(captures / "Apex Legends" / "2025") is Coverage.INSIDE
+    assert listed.coverage(captures / "Anno 1800") is Coverage.GAME
+    assert listed.coverage(captures / "Anno 1800" / "2025") is Coverage.INSIDE
     assert listed.coverage(tmp_path.resolve()) is Coverage.NEW
 
 
@@ -171,15 +171,15 @@ def test_a_source_folder_that_is_not_there_is_no_error(tmp_path: Path, captures:
 # --- Names: two clips never share an output path ----------------------------------------------
 
 
-def two_apex(tmp_path: Path) -> tuple[Path, Path]:
+def two_anno(tmp_path: Path) -> tuple[Path, Path]:
     return (
-        touch(tmp_path / "Captures" / "Apex Legends", "a.mp4"),
-        touch(tmp_path / "Old recordings" / "apex legends", "a.mp4"),  # case does not matter
+        touch(tmp_path / "Captures" / "Anno 1800", "a.mp4"),
+        touch(tmp_path / "Old recordings" / "anno 1800", "a.mp4"),  # case does not matter
     )
 
 
 def test_a_second_game_folder_with_the_same_name_is_flagged_not_merged(tmp_path: Path) -> None:
-    first, second = two_apex(tmp_path)
+    first, second = two_anno(tmp_path)
     for order in ((first, second), (second, first)):
         both = layout(tmp_path, *((p, Kind.GAME) for p in order))
         assert not both.name_of(order[0]).problem
@@ -194,7 +194,7 @@ def test_a_second_game_folder_with_the_same_name_is_flagged_not_merged(tmp_path:
 def test_a_name_on_record_stays_with_its_folder(tmp_path: Path) -> None:
     """The folder whose copies exist keeps the name, wherever it stands in the list, and even
     after it was taken off the list."""
-    first, second = two_apex(tmp_path)
+    first, second = two_anno(tmp_path)
     recorded = layout(tmp_path, (second, Kind.GAME)).with_recorded([second])
     reordered = Layout(
         recorded.out_dir, (Source(first, Kind.GAME), *recorded.sources), recorded.games
@@ -204,41 +204,41 @@ def test_a_name_on_record_stays_with_its_folder(tmp_path: Path) -> None:
 
 
 def test_a_flagged_game_gets_a_name_of_its_own(tmp_path: Path) -> None:
-    first, second = two_apex(tmp_path)
+    first, second = two_anno(tmp_path)
     both = layout(tmp_path, (first, Kind.GAME), (second, Kind.GAME))
     with pytest.raises(SourcesError, match="already used"):
-        both.with_name(second, "APEX Legends")
+        both.with_name(second, "ANNO 1800")
     name = suggest_name(both, second)
-    assert name == "apex legends (Old recordings)"
+    assert name == "anno 1800 (Old recordings)"
     fixed = both.with_name(second, name)
     assert outputs(fixed) == {
-        first / "a.mp4": "Apex Legends/a.mp4",
-        second / "a.mp4": "apex legends (Old recordings)/a.mp4",
+        first / "a.mp4": "Anno 1800/a.mp4",
+        second / "a.mp4": "anno 1800 (Old recordings)/a.mp4",
     }
 
 
 def test_a_chosen_name_can_never_be_one_that_is_in_use(tmp_path: Path, captures: Path) -> None:
     """In any case, and also when the other game has the name by choice, not by its folder."""
-    apex, valorant = captures / "Apex Legends", captures / "Valorant"
+    anno, valorant = captures / "Anno 1800", captures / "Valorant"
     listed = layout(tmp_path, (captures, Kind.COLLECTION))
     with pytest.raises(SourcesError, match="already used"):
-        listed.with_name(valorant, "apex LEGENDS")
-    chosen = listed.with_name(apex, "Shooter")
+        listed.with_name(valorant, "anno 1800")
+    chosen = listed.with_name(anno, "Shooter")
     for taken in ("Shooter", "SHOOTER"):
         with pytest.raises(SourcesError, match="already used"):
             chosen.with_name(valorant, taken)
-    assert chosen.with_name(apex, "SHOOTER").name_of(apex).name == "SHOOTER"  # its own
+    assert chosen.with_name(anno, "SHOOTER").name_of(anno).name == "SHOOTER"  # its own
 
 
 def test_a_collection_called_like_one_of_its_games(tmp_path: Path) -> None:
-    root = touch(tmp_path / "Apex", "loose.mp4", "Apex/a.mp4")
+    root = touch(tmp_path / "Anno", "loose.mp4", "Anno/a.mp4")
     listed = layout(tmp_path, (root, Kind.COLLECTION))
-    assert listed.name_of(root / "Apex").rival == root
-    assert list(outputs(listed).values()) == ["Apex/loose.mp4"]
+    assert listed.name_of(root / "Anno").rival == root
+    assert list(outputs(listed).values()) == ["Anno/loose.mp4"]
 
 
 def test_an_empty_folder_takes_no_name(tmp_path: Path) -> None:
-    first, second = two_apex(tmp_path)
+    first, second = two_anno(tmp_path)
     (first / "a.mp4").unlink()
     both = layout(tmp_path, (first, Kind.GAME), (second, Kind.GAME))
     assert not both.name_of(second).problem
@@ -283,7 +283,7 @@ def test_compress_writes_nothing_for_a_flagged_game(
 ) -> None:
     import shutil
 
-    first, second = two_apex(tmp_path)
+    first, second = two_anno(tmp_path)
     for folder in (first, second):
         shutil.copy2(clip_single_audio, folder / "a.mp4")
     out = tmp_path / "out"
@@ -296,37 +296,37 @@ def test_compress_writes_nothing_for_a_flagged_game(
     assert {p: p.stat().st_mtime_ns for p in out.rglob("*.mp4")} == before
 
     recorded = load_layout(out)
-    save_layout(recorded.with_name(second, "Old Apex"))
+    save_layout(recorded.with_name(second, "Old Anno"))
     (done,) = run_batch(second, out, OPTIONS).results
     assert done.status is Status.COMPRESSED
-    assert done.output == (out / "Old Apex" / "a.mp4").resolve()
+    assert done.output == (out / "Old Anno" / "a.mp4").resolve()
 
 
 # --- Detecting the kind -----------------------------------------------------------------------
 
 
-def detect(tmp_path: Path, *names: str, folder: str = "Apex Legends") -> tuple[Kind, bool]:
+def detect(tmp_path: Path, *names: str, folder: str = "Anno 1800") -> tuple[Kind, bool]:
     found = detect_kind(touch(tmp_path / folder, *names))
     return found.kind, found.sure
 
 
 def test_detection_when_it_is_clear(tmp_path: Path) -> None:
     assert detect(tmp_path / "1", "a.mp4", "notes.txt", "pictures/x.png") == (Kind.GAME, True)
-    assert detect(tmp_path / "2", "Apex/a.mp4", "Halo/2025/b.mp4") == (Kind.COLLECTION, True)
+    assert detect(tmp_path / "2", "Anno/a.mp4", "Halo/2025/b.mp4") == (Kind.COLLECTION, True)
 
 
 def test_detection_when_it_should_ask(tmp_path: Path) -> None:
-    assert detect(tmp_path / "1", "Apex/a.mp4") == (Kind.COLLECTION, False)
+    assert detect(tmp_path / "1", "Anno/a.mp4") == (Kind.COLLECTION, False)
     assert detect(tmp_path / "2", "a.mp4", "Halo/b.mp4") == (Kind.COLLECTION, False)
     assert detect(tmp_path / "3", "a.mp4", "2025/b.mp4", "Highlights/c.mp4") == (Kind.GAME, False)
     assert detect(tmp_path / "4", "2024/b.mp4", "2025/c.mp4") == (Kind.GAME, False)
-    (tmp_path / "5" / "Apex Legends").mkdir(parents=True)
+    (tmp_path / "5" / "Anno 1800").mkdir(parents=True)
     assert detect(tmp_path / "5") == (Kind.GAME, False)
 
 
 def test_detection_uses_the_game_name_in_file_names(tmp_path: Path) -> None:
     """ReLive and ShadowPlay start file names with the game's name."""
-    ranked = ("Ranked/Apex Legends_replay_1.mp4", "Fun/Apex Legends_replay_2.mp4")
+    ranked = ("Ranked/Anno 1800_replay_1.mp4", "Fun/Anno 1800_replay_2.mp4")
     assert detect(tmp_path / "1", *ranked) == (Kind.GAME, False)
     games = ("2048/2048_replay.mp4", "1942/1942_replay.mp4")  # games that look like years
     assert detect(tmp_path / "2", *games, folder="Captures") == (Kind.COLLECTION, True)
@@ -372,18 +372,18 @@ def test_folders_that_cannot_be_source_folders(tmp_path: Path) -> None:
 
 
 def test_a_single_file_adds_the_folder_it_is_in(tmp_path: Path, captures: Path) -> None:
-    scope = resolve_scope(tmp_path / "out", captures / "Apex Legends" / "a.mp4")
-    assert scope.added == (Source(captures / "Apex Legends", Kind.GAME),)
-    again = resolve_scope(tmp_path / "out", [captures, captures / "Apex Legends" / "a.mp4"])
+    scope = resolve_scope(tmp_path / "out", captures / "Anno 1800" / "a.mp4")
+    assert scope.added == (Source(captures / "Anno 1800", Kind.GAME),)
+    again = resolve_scope(tmp_path / "out", [captures, captures / "Anno 1800" / "a.mp4"])
     assert [s.path for s in again.added] == [captures]
 
 
 def test_a_listed_folder_is_not_added_again(tmp_path: Path, captures: Path) -> None:
     """Naming part of a listed folder, or the folder itself, only limits the run."""
-    apex = touch(tmp_path / "Own", "2025/a.mp4", "2026/b.mp4")  # looks like a collection
-    recorded = layout(tmp_path, (captures, Kind.COLLECTION), (apex, Kind.GAME))
+    anno = touch(tmp_path / "Own", "2025/a.mp4", "2026/b.mp4")  # looks like a collection
+    recorded = layout(tmp_path, (captures, Kind.COLLECTION), (anno, Kind.GAME))
     save_layout(recorded)
-    for target in (captures, captures / "Valorant", apex, apex / "2025"):
+    for target in (captures, captures / "Valorant", anno, anno / "2025"):
         scope = resolve_scope(recorded.out_dir, target)
         assert scope.added == () and scope.layout == recorded, target
         assert scope.targets == (target,)

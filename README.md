@@ -15,14 +15,16 @@ built for big libraries: hundreds of GB, dozens of games, recordings of an hour.
 
 | Page | What it is for |
 | --- | --- |
+| **Start** | The output folders used before (where their clips come from, when last opened): open one, or remove it from the list. Or set up a new one. |
 | **Overview** | Every game with its size, how much is compressed and what can still be saved. Click rows to select games, then *Compress 3 games*. Open a game (double click or Enter) to see its clips. |
 | **Compress** | The chosen games, how much each quality would save, and *Start compressing*. *Preview* shows the plan without writing anything. *Cancel* keeps finished copies and removes the unfinished one. |
-| **Edit clips** | Cut a clip (without quality loss, or at the exact frame), make it small enough to share, or join several. `I` and `O` mark the start and end, `Space` plays, the arrow keys step. Always makes a new file. |
+| **Edit clips** | Cut a clip (without quality loss, or at the exact frame), make it small enough to share, or join several. `I` and `O` mark the start and end, `Space` plays, `P` plays the marked part, `Home` jumps to the start, the arrow keys step (`Shift` 1 s, `Ctrl` 5 s), and the timeline zooms for long recordings. When sharing, it says how good the clip will look at the size limit. Always makes a new file. |
 | **Quarantine** | Swap originals for their compressed copies, game by game. Originals are set aside first; get them back with *Restore*, or let clipdump delete them after a number of days you choose. |
 | **Savings** | What you saved, what is already free on your disk, and what you can still save: per game, per run and over time. |
 | **Folders** | Your game folders and collections, and the output folder. |
+| **Settings** | Theme: System, Light or Dark. |
 
-The app follows Windows' light or dark setting. It has the same core and the same safety rules as
+The app has the same core and the same safety rules as
 the command line, and both can work on the same output folder (not at the same moment).
 
 ## Install
@@ -45,7 +47,9 @@ Without the app (no PySide6): `pip install -e .`
 
 ## First start
 
-The app asks two things:
+The app opens on its start screen: the output folders you used before, and **Add folders for a
+new setup**. It never scans by itself; opening a folder shows what the last scan found. A new setup
+asks two things:
 
 1. **Where are your clips?** Pick the folder your recorder saves to. clipdump looks inside and says
    what it found: a *game folder* or a *collection*. If it is not sure, it asks.
@@ -56,7 +60,7 @@ The app asks two things:
 
 | | What it is | Example |
 | --- | --- | --- |
-| **Game folder** | One game. Its clips are inside, also in subfolders. | `D:\Captures\Apex Legends` |
+| **Game folder** | One game. Its clips are inside, also in subfolders. | `D:\Captures\Rocket League` |
 | **Collection** | A folder of game folders. Each folder inside is its own game. | `D:\Captures` |
 
 You can add as many of both as you like, in any order. **Every game has one folder in the output
@@ -64,12 +68,12 @@ folder, and it does not matter how you added the game:**
 
 | Clip | Compressed copy |
 | --- | --- |
-| `D:\Captures\Apex Legends\clip.mp4` | `D:\Compressed\Apex Legends\clip.mp4` |
-| `D:\Captures\Apex Legends\2026\win.mp4` | `D:\Compressed\Apex Legends\2026\win.mp4` |
+| `D:\Captures\Rocket League\clip.mp4` | `D:\Compressed\Rocket League\clip.mp4` |
+| `D:\Captures\Rocket League\2026\win.mp4` | `D:\Compressed\Rocket League\2026\win.mp4` |
 
-So you can start with only `Apex Legends`, add all of `Captures` later, and nothing is compressed
-twice. If two folders have the same name (say, an `Apex Legends` folder on an old drive), clipdump
-asks for another name for the second one, for example `Apex Legends (Old recordings)`. This only
+So you can start with only `Rocket League`, add all of `Captures` later, and nothing is compressed
+twice. If two folders have the same name (say, a `Minecraft` folder on an old drive), clipdump
+asks for another name for the second one, for example `Minecraft (Old recordings)`. This only
 names the folder inside the output folder; your recordings keep their names.
 
 ### Coming from version 0.4 or older?
@@ -90,7 +94,7 @@ or change the list:
 ```powershell
 clipdump sources --out E:\Compressed
 clipdump sources add D:\Captures --out E:\Compressed --as collection
-clipdump sources add "D:\Old\Apex Legends" --out E:\Compressed --as game --name "Apex Legends (old)"
+clipdump sources add "D:\Old\Minecraft" --out E:\Compressed --as game --name "Minecraft (old)"
 clipdump sources remove D:\Captures --out E:\Compressed     # deletes no clip and no copy
 ```
 
@@ -111,7 +115,7 @@ Estimates are rough; the real result depends on the content.
 clipdump compress D:\Clips --out E:\Compressed --dry-run      # preview the plan
 clipdump compress D:\Clips --out E:\Compressed                # do it
 clipdump compress --out E:\Compressed                         # every folder on the list
-clipdump compress "D:\Clips\Apex Legends" --out E:\Compressed --preset archive --encoder qsv
+clipdump compress "D:\Clips\Hades" --out E:\Compressed --preset archive --encoder qsv
 ```
 
 | Option | Meaning | Default |
@@ -149,8 +153,8 @@ clipdump stats --out E:\Compressed --game valorant  # one game; see --help for m
 ### Trim
 
 ```powershell
-clipdump trim D:\Clips\Apex\match.mp4 --start 1:02.5 --end 1:30 --out D:\Share\clutch.mp4
-clipdump trim D:\Clips\Apex\match.mp4 --start 62.5 --end 90 --out clutch.mkv --precise
+clipdump trim D:\Clips\Valorant\match.mp4 --start 1:02.5 --end 1:30 --out D:\Share\clutch.mp4
+clipdump trim D:\Clips\Valorant\match.mp4 --start 62.5 --end 90 --out clutch.mkv --precise
 ```
 
 Cuts a time range into a **new** file; the clip itself is never changed. Times are seconds
@@ -206,12 +210,12 @@ actually free the space:
 
 ```powershell
 clipdump replace --out E:\Compressed            # shows the plan, then asks
-clipdump replace --out E:\Compressed --game "Apex Legends" --game Valorant
+clipdump replace --out E:\Compressed --game "Rocket League" --game Valorant
 clipdump quarantine --out E:\Compressed         # what is held, and the retention period
 clipdump quarantine --out E:\Compressed --retention-days 30
 clipdump purge --out E:\Compressed --dry-run    # what a purge would delete
 clipdump restore --out E:\Compressed --all      # undo every replacement
-clipdump restore --out E:\Compressed D:\Clips\Apex\match.mp4
+clipdump restore --out E:\Compressed D:\Clips\Valorant\match.mp4
 ```
 
 - **`replace` asks every time.** It lists how many originals can be replaced, their size and
@@ -255,7 +259,7 @@ clipdump restore --out E:\Compressed D:\Clips\Apex\match.mp4
 | `balanced` | 24 | 27 | 26 | 30 | 10 Mbps | 0.95 | Good quality, big saving |
 | `quality` | 20 | 23 | 25 | 29 | 14 Mbps | 0.96 | Near-transparent, smaller saving |
 
-QSV and AMF values are calibrated on real 120 fps Apex Legends recordings; CPU and NVENC values
+QSV and AMF values are calibrated on real 120 fps gameplay recordings; CPU and NVENC values
 are starting points. Verification tells you if a preset is too aggressive. If you have both
 encoders, prefer QSV (`--encoder qsv`): on that footage it gave smaller files than AMF at the
 same quality. **Min SSIM** is the
@@ -263,7 +267,7 @@ verification bar for that preset (smaller presets accept a little more loss);
 `--ssim-threshold` overrides it for one run.
 
 High-motion, high-frame-rate footage (120 fps shooters, for example) scores lower than calm
-footage at the same file size: on real Apex Legends clips, QSV `balanced` scored about 0.96–0.97.
+footage at the same file size: on real gameplay clips, QSV `balanced` scored about 0.96–0.97.
 
 ## How it keeps your clips safe
 

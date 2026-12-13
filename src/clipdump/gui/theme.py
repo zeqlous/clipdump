@@ -2,8 +2,8 @@
 light and dark. No page sets a color, a font size or a margin of its own.
 
 One Qt style (Fusion) on every PC plus our palette and stylesheet, so contrast can be promised.
-The palette follows Windows' light/dark setting, also while the app runs: `install` listens for
-the change and applies the other theme.
+The theme is light, dark, or "system" (the default): then the palette follows Windows'
+light/dark setting, also while the app runs. `set_mode` changes it at any time.
 
 Widgets pick their look with dynamic properties (`role="title"`, `tone="warn"`) that the
 stylesheet matches, and painted widgets ask `color(token)` while painting. Both follow a theme
@@ -83,6 +83,12 @@ TYPE: Mapping[str, tuple[int, int]] = {
 }
 
 _current: Mapping[str, str] = LIGHT
+_mode = "system"
+_SCHEMES = {
+    "system": Qt.ColorScheme.Unknown,
+    "light": Qt.ColorScheme.Light,
+    "dark": Qt.ColorScheme.Dark,
+}
 
 
 class _Signals(QObject):
@@ -109,13 +115,32 @@ def font(role: str = "body") -> QFont:
     return result
 
 
-def install(app: QApplication) -> None:
-    """Style the app, and keep following Windows' light/dark setting."""
+def install(app: QApplication, mode: str = "system") -> None:
+    """Style the app. In "system" mode it keeps following Windows' light/dark setting."""
     app.setStyle("Fusion")
     app.setFont(font())
+
+    def windows_changed(scheme: Qt.ColorScheme) -> None:
+        if _mode == "system":
+            apply(app, dark=scheme == Qt.ColorScheme.Dark)
+
+    if not app.property("followsWindows"):  # connect once, however often it is installed
+        app.setProperty("followsWindows", True)
+        app.styleHints().colorSchemeChanged.connect(windows_changed)
+    set_mode(app, mode)
+
+
+def set_mode(app: QApplication, mode: str) -> None:
+    """Show "light", "dark" or "system" from now on."""
+    global _mode
+    _mode = mode if mode in _SCHEMES else "system"
     hints = app.styleHints()
-    apply(app, dark=hints.colorScheme() == Qt.ColorScheme.Dark)
-    hints.colorSchemeChanged.connect(lambda scheme: apply(app, dark=scheme == Qt.ColorScheme.Dark))
+    # Qt 6.8 and later: also gives the window's title bar the same colors.
+    tell_qt = getattr(hints, "setColorScheme", None)
+    if tell_qt is not None:
+        tell_qt(_SCHEMES[_mode])
+    system_dark = hints.colorScheme() == Qt.ColorScheme.Dark
+    apply(app, dark=_mode == "dark" or (_mode == "system" and system_dark))
 
 
 def apply(app: QApplication, *, dark: bool) -> None:
@@ -189,7 +214,7 @@ def stylesheet(t: Mapping[str, str], name: str) -> str:
     QFrame[look="well"] {{ background: {t["page"]}; border: 0; border-radius: 6px; }}
     QFrame[look="bar"] {{ background: {t["surface"]}; border: 0;
         border-top: 1px solid {t["border"]}; }}
-    QFrame[look="screen"] {{ background: #000000; border: 0; }}
+    QFrame[look="screen"], QGraphicsView[look="screen"] {{ background: #000000; border: 0; }}
     QFrame[look="rule"] {{ background: {t["border"]}; border: 0; }}
     QFrame[look="segments"] {{ background: {t["sunken"]}; border: 0; border-radius: 8px; }}
 
@@ -209,6 +234,8 @@ def stylesheet(t: Mapping[str, str], name: str) -> str:
     QPushButton[kind="link"]:hover {{ text-decoration: underline; }}
     QPushButton[kind="link"]:focus {{ border: 2px solid {t["accent"]}; padding: 0 2px; }}
     QPushButton[kind="link"]:disabled {{ color: {t["disabled"]}; }}
+    QPushButton[kind="compact"] {{ padding: 1px 8px; }}
+    QPushButton[kind="compact"]:focus {{ padding: 0 7px; }}
     QPushButton[kind="segment"] {{ border: 1px solid transparent; border-radius: 5px;
         background: transparent; padding: 1px 13px; min-height: 24px; }}
     QPushButton[kind="segment"]:hover {{ background: {t["hover"]}; }}

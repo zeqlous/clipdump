@@ -117,14 +117,14 @@ class Old:
 def game(tmp_path: Path, compressed: tuple[Path, Path]) -> Old:
     """The author's case: the library root was one game. It even holds a folder of its own
     name, so one copy's new path is another copy's old path."""
-    return Old(tmp_path, compressed, "Captures/Apex", *MOVED)
+    return Old(tmp_path, compressed, "Captures/Anno", *MOVED)
 
 
 MOVED = {
-    "a.mp4": "Apex/a.mp4",
-    "b.mp4": "Apex/b.mp4",
-    "2025/c.mp4": "Apex/2025/c.mp4",
-    "Apex/a.mp4": "Apex/Apex/a.mp4",
+    "a.mp4": "Anno/a.mp4",
+    "b.mp4": "Anno/b.mp4",
+    "2025/c.mp4": "Anno/2025/c.mp4",
+    "Anno/a.mp4": "Anno/Anno/a.mp4",
 }
 
 
@@ -172,12 +172,12 @@ def test_planning_changes_nothing_and_explains_itself(game: Old) -> None:
 def test_a_collection_only_moves_its_loose_clips(
     tmp_path: Path, compressed: tuple[Path, Path]
 ) -> None:
-    old = Old(tmp_path, compressed, "Captures", "Apex/a.mp4", "Halo/b.mp4", "loose.mp4")
+    old = Old(tmp_path, compressed, "Captures", "Anno/a.mp4", "Halo/b.mp4", "loose.mp4")
     plan = plan_update(old.out, Kind.COLLECTION)
     assert [(m.old.as_posix(), m.new.as_posix()) for m in plan.moves] == [
         ("loose.mp4", "Captures/loose.mp4")
     ]
-    assert {g.output for g in plan.layout.games} == {"Apex", "Halo", "Captures"}
+    assert {g.output for g in plan.layout.games} == {"Anno", "Halo", "Captures"}
 
 
 def test_only_files_made_by_clipdump_move(game: Old, clip_hevc_low: Path) -> None:
@@ -196,23 +196,23 @@ def test_only_files_made_by_clipdump_move(game: Old, clip_hevc_low: Path) -> Non
 
 
 def test_an_occupied_target_is_never_overwritten(game: Old) -> None:
-    blocker = game.out / "Apex" / "Apex" / "a.mp4"
+    blocker = game.out / "Anno" / "Anno" / "a.mp4"
     blocker.parent.mkdir(parents=True)
     blocker.write_bytes(b"something else")
     before = game.copies()
     plan = plan_update(game.out, Kind.GAME)
-    # Apex/a.mp4 cannot move, so the file that wanted its place stays too.
-    assert {x.path.as_posix() for x in plan.left} >= {"Apex/a.mp4", "a.mp4"}
+    # Anno/a.mp4 cannot move, so the file that wanted its place stays too.
+    assert {x.path.as_posix() for x in plan.left} >= {"Anno/a.mp4", "a.mp4"}
     apply(plan)
     after = game.copies()
     assert blocker.read_bytes() == b"something else"
-    assert after["a.mp4"] == before["a.mp4"] and after["Apex/a.mp4"] == before["Apex/a.mp4"]
-    assert after["Apex/b.mp4"] == before["b.mp4"]
+    assert after["a.mp4"] == before["a.mp4"] and after["Anno/a.mp4"] == before["Anno/a.mp4"]
+    assert after["Anno/b.mp4"] == before["b.mp4"]
 
 
 def test_a_target_that_appears_after_the_plan_is_not_overwritten(game: Old) -> None:
     plan = plan_update(game.out, Kind.GAME)
-    late = game.out / "Apex" / "b.mp4"
+    late = game.out / "Anno" / "b.mp4"
     late.write_bytes(b"late")
     report = apply(plan)
     assert late.read_bytes() == b"late" and (game.out / "b.mp4").is_file()
@@ -322,7 +322,7 @@ def test_originals_replaced_before_the_update_can_be_restored_after_it(game: Old
     (restored,) = restore(game.out, None)
     assert restored.ok, restored.detail
     assert (game.root / "b.mp4").read_bytes() == original
-    assert (game.out / "Apex" / "b.mp4").stat().st_size == size  # not at its old path
+    assert (game.out / "Anno" / "b.mp4").stat().st_size == size  # not at its old path
     assert not old_output.exists()
 
 
@@ -478,18 +478,18 @@ def test_without_a_journal_nothing_moves(game: Old, monkeypatch: pytest.MonkeyPa
 def test_resume_does_not_mistake_one_file_for_another(
     game: Old, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Apex/a.mp4 moved away and a.mp4 took its place; then the first one was deleted. The file
-    now at Apex/a.mp4 is another clip's copy and must stay where it is."""
+    """Anno/a.mp4 moved away and a.mp4 took its place; then the first one was deleted. The file
+    now at Anno/a.mp4 is another clip's copy and must stay where it is."""
     before = game.copies()
     plan = plan_update(game.out, Kind.GAME)
     with monkeypatch.context() as patched:
         crash_after(patched, 4)
         with pytest.raises(Crash):
             apply(plan)
-    (game.out / "Apex" / "Apex" / "a.mp4").unlink()
+    (game.out / "Anno" / "Anno" / "a.mp4").unlink()
     report = resume(game.out)
-    assert [p.path.as_posix() for p in report.problems] == ["Apex/a.mp4"]
-    assert game.copies()["Apex/a.mp4"] == before["a.mp4"]
+    assert [p.path.as_posix() for p in report.problems] == ["Anno/a.mp4"]
+    assert game.copies()["Anno/a.mp4"] == before["a.mp4"]
 
 
 @pytest.mark.parametrize("bad", ["", "{}", "[]", "up", "absolute"])
@@ -562,7 +562,7 @@ def test_splitting_a_game_off_and_joining_it_again(new: Old) -> None:
     before = new.copies()
     split = load_layout(new.out).with_source(new.root / "2025", Kind.GAME)
     assert apply(plan_edit(split)).moved == 1
-    assert "2025/c.mp4" in new.copies() and "Apex/2025/c.mp4" not in new.copies()
+    assert "2025/c.mp4" in new.copies() and "Anno/2025/c.mp4" not in new.copies()
     assert run_batch(None, new.out, OPTIONS).count(Status.RESUMED) == 4
     joined = load_layout(new.out).without_source(new.root / "2025")
     assert apply(plan_edit(joined)).moved == 1
@@ -570,14 +570,14 @@ def test_splitting_a_game_off_and_joining_it_again(new: Old) -> None:
 
 
 def test_changing_the_kind_and_the_name(new: Old) -> None:
-    """As a collection, the folder Apex inside Apex is a game too: same name, so it is flagged
+    """As a collection, the folder Anno inside Anno is a game too: same name, so it is flagged
     and its copy stays until it has a name."""
     changed = load_layout(new.out).with_source(new.root, Kind.COLLECTION)
     plan = plan_edit(changed)
     assert {m.new.as_posix() for m in plan.moves} == {"2025/c.mp4"}
-    assert [x.path.as_posix() for x in plan.left] == ["Apex/Apex/a.mp4"]
+    assert [x.path.as_posix() for x in plan.left] == ["Anno/Anno/a.mp4"]
     assert "already called" in plan.left[0].reason
-    named = plan_edit(changed.with_name(new.root / "Apex", "Inner"))
+    named = plan_edit(changed.with_name(new.root / "Anno", "Inner"))
     assert apply(named).moved == 2
     assert "Inner/a.mp4" in new.copies()
     assert run_batch(None, new.out, OPTIONS).count(Status.RESUMED) == 4
@@ -596,7 +596,7 @@ def test_a_plan_made_for_other_folders_is_refused(new: Old) -> None:
 @pytest.mark.parametrize("undo", [False, True], ids=["resume", "rollback"])
 def test_a_crash_during_an_edit(new: Old, monkeypatch: pytest.MonkeyPatch, undo: bool) -> None:
     before, recorded = new.copies(), load_layout(new.out)
-    plan = plan_edit(recorded.with_name(new.root, "Apex Legends"))
+    plan = plan_edit(recorded.with_name(new.root, "Anno 1800"))
     with monkeypatch.context() as patched:
         crash_after(patched, 2)
         with pytest.raises(Crash):
@@ -606,7 +606,7 @@ def test_a_crash_during_an_edit(new: Old, monkeypatch: pytest.MonkeyPatch, undo:
         assert new.copies() == before and load_layout(new.out) == recorded
     else:
         resume(new.out)
-        assert {p.split("/")[0] for p in new.copies()} == {"Apex Legends"}
+        assert {p.split("/")[0] for p in new.copies()} == {"Anno 1800"}
     assert run_batch(None, new.out, OPTIONS).count(Status.RESUMED) == 4
 
 
@@ -617,9 +617,9 @@ def test_replace_works_after_a_move(new: Old) -> None:
         shutil.copyfile(new.root / "a.mp4", new.root / "fresh.mp4")
         run_batch(None, new.out, OPTIONS, vault=vault)
         records = vault.compressed_outputs()
-    apply(plan_edit(load_layout(new.out).with_name(new.root, "Apex Legends")))
+    apply(plan_edit(load_layout(new.out).with_name(new.root, "Anno 1800")))
     plan = plan_replace(new.out, records)
-    assert [c.output for c in plan.candidates] == [new.out / "Apex Legends" / "fresh.mp4"]
+    assert [c.output for c in plan.candidates] == [new.out / "Anno 1800" / "fresh.mp4"]
     (done,) = confirm_and_replace(plan, confirm=lambda r: r.word)
     assert done.ok
 

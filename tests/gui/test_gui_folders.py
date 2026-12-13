@@ -105,7 +105,7 @@ def test_first_start(
     answers: list[Answer],
     shown: Shown,
 ) -> None:
-    captures = make_names(tmp_path / "Captures", "Apex/a.mp4", "Apex/b.mp4", "Halo/c.mp4")
+    captures = make_names(tmp_path / "Captures", "Anno/a.mp4", "Anno/b.mp4", "Halo/c.mp4")
     out = (tmp_path / "out").resolve()
     page = open_page(qtbot, session)
     assert "Welcome to clipdump" in texts(page)
@@ -114,8 +114,8 @@ def test_first_start(
     def check(dialog: QDialog) -> bool:
         assert isinstance(dialog, AddFolderDialog)
         assert dialog.kinds.kind is Kind.COLLECTION
-        assert [dialog.table.shown(str(captures / g)) for g in ("Apex", "Halo")] == [
-            ["Apex", "2", "Apex\\"],
+        assert [dialog.table.shown(str(captures / g)) for g in ("Anno", "Halo")] == [
+            ["Anno", "2", "Anno\\"],
             ["Halo", "1", "Halo\\"],
         ]
         assert dialog.add_button.text() == "Add 2 games"
@@ -139,31 +139,34 @@ def test_first_start(
     assert shown.messages == []
 
 
-def test_the_window_opens_on_folders_until_the_setup_is_done(
+def test_a_new_setup_from_the_start_screen_ends_with_a_scan(
     qtbot: QtBot, session: Session, tmp_path: Path
 ) -> None:
     window = MainWindow(session)
     qtbot.addWidget(window)
+    assert window.current_page is window.start
+    press(window.start, "Add folders for a new setup...")
     assert window.current_page is window.folders
-    assert [b.text() for b in window.nav][-1] == "Folders"
     setup = window.folders.setup
     assert setup is not None
-    setup.layout = no_output_yet().with_source(make_names(tmp_path / "Apex", "a.mp4"), Kind.GAME)
+    setup.layout = no_output_yet().with_source(make_names(tmp_path / "Anno", "a.mp4"), Kind.GAME)
     window.folders._use_output(tmp_path / "out")
     window.folders.finish_setup()
-    assert window.current_page is window.pages[0] and window.nav[0].isChecked()
+    assert window.current_page is window.overview and window.nav[0].isChecked()
+    settle(qtbot, window.overview)  # "Scan my clips" asked for it
+    assert session.overview is not None and len(session.recent()) == 1
     window.close()
 
     again = MainWindow(session)
     qtbot.addWidget(again)
-    assert again.current_page is again.pages[0]
+    assert again.current_page is again.start and not again.overview.busy
     again.close()
 
 
 def test_choosing_a_used_output_folder_brings_its_list(
     qtbot: QtBot, session: Session, tmp_path: Path, pick: Callable[[Path | None], None]
 ) -> None:
-    captures = make_names(tmp_path / "Captures", "Apex/a.mp4")
+    captures = make_names(tmp_path / "Captures", "Anno/a.mp4")
     out = (tmp_path / "out").resolve()
     save_layout(load_layout(out).with_source(captures, Kind.COLLECTION))
     page = open_page(qtbot, session)
@@ -178,10 +181,10 @@ def test_choosing_a_used_output_folder_brings_its_list(
 
 @pytest.fixture
 def ready(session: Session, tmp_path: Path) -> Session:
-    """Set up with one game folder, `Captures/Apex`."""
-    captures = make_names(tmp_path / "Captures", "Apex/a.mp4", "Halo/b.mp4", "Doom/c.mp4")
+    """Set up with one game folder, `Captures/Anno`."""
+    captures = make_names(tmp_path / "Captures", "Anno/a.mp4", "Halo/b.mp4", "Doom/c.mp4")
     out = (tmp_path / "out").resolve()
-    save_layout(load_layout(out).with_source(captures / "Apex", Kind.GAME))
+    save_layout(load_layout(out).with_source(captures / "Anno", Kind.GAME))
     session.set_out_dir(out)
     return session
 
@@ -189,14 +192,14 @@ def ready(session: Session, tmp_path: Path) -> Session:
 def test_adding_the_folder_above_a_game_is_no_error_and_moves_nothing(
     qtbot: QtBot, ready: Session, tmp_path: Path, answers: list[Answer], shown: Shown
 ) -> None:
-    """The bug that started v0.5: Apex Legends first, then Captures."""
+    """The bug that started v0.5: Anno 1800 first, then Captures."""
     captures = (tmp_path / "Captures").resolve()
     page = open_page(qtbot, ready)
 
     def check(dialog: QDialog) -> bool:
         assert isinstance(dialog, AddFolderDialog)
         assert dialog.add_button.text() == "Add 2 games"
-        assert "Apex is already in your list" in dialog.note.text()
+        assert "Anno is already in your list" in dialog.note.text()
         return True
 
     answers.append(check)
@@ -205,10 +208,10 @@ def test_adding_the_folder_above_a_game_is_no_error_and_moves_nothing(
     assert shown.messages == []
     layout = ready.layout
     assert layout.sources == (
-        Source(captures / "Apex", Kind.GAME),
+        Source(captures / "Anno", Kind.GAME),
         Source(captures, Kind.COLLECTION),
     )
-    assert layout.name_of(captures / "Apex").name == "Apex"
+    assert layout.name_of(captures / "Anno").name == "Anno"
     assert load_layout(layout.out_dir) == layout
 
 
@@ -236,17 +239,17 @@ def test_an_unsure_folder_is_shown_as_a_question(
 def test_a_same_name_folder_needs_another_name(
     qtbot: QtBot, ready: Session, tmp_path: Path, answers: list[Answer]
 ) -> None:
-    second = make_names(tmp_path / "Old" / "Apex", "a.mp4")
+    second = make_names(tmp_path / "Old" / "Anno", "a.mp4")
     page = open_page(qtbot, ready)
 
     def name_it(dialog: QDialog) -> bool:
         assert isinstance(dialog, NameDialog)
-        assert "Two folders are called Apex" in texts(dialog)
-        assert dialog.edit.text() == "Apex (Old)" and dialog.use_button.isEnabled()
-        for taken in ("Apex", "apex", "", "a:b"):
+        assert "Two folders are called Anno" in texts(dialog)
+        assert dialog.edit.text() == "Anno (Old)" and dialog.use_button.isEnabled()
+        for taken in ("Anno", "anno", "", "a:b"):
             dialog.edit.setText(taken)
             assert not dialog.use_button.isEnabled() and dialog.problem.text(), taken
-        dialog.edit.setText("Apex 2019")
+        dialog.edit.setText("Anno 2019")
         return True
 
     answers += [accept, refuse]
@@ -257,32 +260,32 @@ def test_a_same_name_folder_needs_another_name(
     answers += [accept, name_it]
     page.add(second)
     settle(qtbot, page)
-    assert ready.layout.name_of(second).name == "Apex 2019"
-    assert "Apex 2019" in texts(page)
+    assert ready.layout.name_of(second).name == "Anno 2019"
+    assert "Anno 2019" in texts(page)
 
 
 def test_a_game_left_without_a_name_is_marked(
     qtbot: QtBot, ready: Session, tmp_path: Path, answers: list[Answer]
 ) -> None:
-    old = make_names(tmp_path / "Old", "Apex/a.mp4", "Tekken/b.mp4")
+    old = make_names(tmp_path / "Old", "Anno/a.mp4", "Tekken/b.mp4")
     page = open_page(qtbot, ready)
     answers += [accept, refuse]  # add the collection, "Not now" for the name
     page.add(old)
     settle(qtbot, page)
     assert ready.layout.sources[-1] == Source(old, Kind.COLLECTION)
-    assert "Apex needs a name" in texts(page)
+    assert "Anno needs a name" in texts(page)
     answers.append(accept)
     press(page, "Choose a name...")
     settle(qtbot, page)
-    assert "Apex needs a name" not in texts(page)
-    assert ready.layout.name_of(old / "Apex").name == "Apex (Old)"
+    assert "Anno needs a name" not in texts(page)
+    assert ready.layout.name_of(old / "Anno").name == "Anno (Old)"
 
 
 def test_folders_that_cannot_be_added_say_why(
     qtbot: QtBot, ready: Session, tmp_path: Path, shown: Shown
 ) -> None:
     page = open_page(qtbot, ready)
-    page.add(tmp_path / "Captures" / "Apex")
+    page.add(tmp_path / "Captures" / "Anno")
     assert shown.titles() == ["Already in your list"]
     page.add(ready.layout.out_dir)
     assert "must be different" in shown.messages[-1][2]
@@ -297,7 +300,7 @@ def test_the_clip_folder_cannot_be_the_output_folder(
 ) -> None:
     page = open_page(qtbot, ready)
     out = ready.out_dir
-    pick(tmp_path / "Captures" / "Apex")
+    pick(tmp_path / "Captures" / "Anno")
     press(page, "Change...")
     (kind, title, message) = shown.messages[0]
     assert kind == "error" and title == "Could not do that"
@@ -346,13 +349,13 @@ def copies(tmp_path: Path, clip_hevc_low: Path) -> Callable[..., list[Path]]:
 
 @pytest.fixture
 def old(session: Session, tmp_path: Path, copies: Callable[..., list[Path]]) -> Session:
-    """An output folder made by 0.4 whose library root was the game folder `Apex`."""
-    apex = make_names(tmp_path / "Captures" / "Apex", "a.mp4", "b.mp4")
+    """An output folder made by 0.4 whose library root was the game folder `Anno`."""
+    anno = make_names(tmp_path / "Captures" / "Anno", "a.mp4", "b.mp4")
     out = (tmp_path / "out").resolve()
     copies(out, "a.mp4", "b.mp4")
     marker = marker_path(out)
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(json.dumps({"version": 1, "library_root": str(apex)}), "utf-8")
+    marker.write_text(json.dumps({"version": 1, "library_root": str(anno)}), "utf-8")
     session.set_out_dir(out)
     return session
 
@@ -372,7 +375,7 @@ def test_the_update_is_shown_and_waits_for_a_yes(
     def check(dialog: QDialog) -> bool:
         assert isinstance(dialog, MovesDialog)
         assert dialog.go_button.text() == "Move 2 copies"
-        assert dialog.table.shown("a.mp4") == ["a.mp4", str(Path("Apex/a.mp4"))]
+        assert dialog.table.shown("a.mp4") == ["a.mp4", str(Path("Anno/a.mp4"))]
         return False
 
     answers.append(check)
@@ -383,7 +386,7 @@ def test_the_update_is_shown_and_waits_for_a_yes(
     answers.append(accept)
     press(page, "Update...")
     settle(qtbot, page)
-    assert found(out) == ["Apex/a.mp4", "Apex/b.mp4"]
+    assert found(out) == ["Anno/a.mp4", "Anno/b.mp4"]
     assert not old.layout.needs_update and sources_path(out).exists()
     assert "Moved 2 compressed copies" in texts(page)
     assert shown.messages == []
@@ -433,7 +436,7 @@ def test_an_interrupted_move_can_be_finished_or_undone(
     answers.append(answer)
     press(page, "Finish or undo...")
     settle(qtbot, page)
-    assert found(out) == (["a.mp4", "b.mp4"] if undo else ["Apex/a.mp4", "Apex/b.mp4"])
+    assert found(out) == (["a.mp4", "b.mp4"] if undo else ["Anno/a.mp4", "Anno/b.mp4"])
     assert old.layout.needs_update is undo and not old.layout.interrupted
 
 
@@ -442,24 +445,24 @@ def test_renaming_a_game_moves_its_copies_after_a_yes(
     qtbot: QtBot, ready: Session, answers: list[Answer], copies: Callable[..., list[Path]]
 ) -> None:
     out = ready.layout.out_dir
-    copies(out, "Apex/a.mp4")
+    copies(out, "Anno/a.mp4")
     page = open_page(qtbot, ready)
     changed: list[None] = []
     ready.library_changed.connect(lambda: changed.append(None))
 
     def rename(dialog: QDialog) -> bool:
         assert isinstance(dialog, NameDialog)
-        dialog.edit.setText("Apex Legends")
+        dialog.edit.setText("Anno 1800")
         return True
 
     answers += [rename, refuse]
     press(page, "Rename...")
     settle(qtbot, page)
-    assert found(out) == ["Apex/a.mp4"]
+    assert found(out) == ["Anno/a.mp4"]
     answers += [rename, accept]
     press(page, "Rename...")
     settle(qtbot, page)
-    assert found(out) == ["Apex Legends/a.mp4"]
+    assert found(out) == ["Anno 1800/a.mp4"]
     assert changed  # the other pages read the moved copies again
 
 
@@ -474,22 +477,22 @@ def test_choosing_another_output_folder_moves_its_copies_only_after_a_yes(
 ) -> None:
     """The game has another name here than in the folder that is picked."""
     first, other = ready.layout.out_dir, (tmp_path / "other").resolve()
-    apex = (tmp_path / "Captures" / "Apex").resolve()
-    save_layout(load_layout(other).with_source(apex, Kind.GAME))
-    copies(other, "Apex/a.mp4")
-    save_layout(ready.layout.with_name(apex, "Apex Legends"))
+    anno = (tmp_path / "Captures" / "Anno").resolve()
+    save_layout(load_layout(other).with_source(anno, Kind.GAME))
+    copies(other, "Anno/a.mp4")
+    save_layout(ready.layout.with_name(anno, "Anno 1800"))
     ready.reload()
     page = open_page(qtbot, ready)
     pick(other)
     answers.append(refuse)
     press(page, "Change...")
     settle(qtbot, page)
-    assert found(other) == ["Apex/a.mp4"] and load_layout(other).games == ()
+    assert found(other) == ["Anno/a.mp4"] and load_layout(other).games == ()
     assert ready.out_dir == first
     answers.append(accept)
     press(page, "Change...")
     settle(qtbot, page)
-    assert found(other) == ["Apex Legends/a.mp4"] and ready.out_dir == other
+    assert found(other) == ["Anno 1800/a.mp4"] and ready.out_dir == other
 
 
 @pytest.mark.slow
@@ -497,16 +500,16 @@ def test_changing_the_kind_is_undone_when_the_moves_are_refused(
     qtbot: QtBot, ready: Session, answers: list[Answer], copies: Callable[..., list[Path]],
     tmp_path: Path,
 ) -> None:  # fmt: skip
-    apex = make_names(tmp_path / "Captures" / "Apex", "Ranked/r.mp4")
-    copies(ready.layout.out_dir, "Apex/Ranked/r.mp4")
-    os.utime(apex / "Ranked" / "r.mp4")
+    anno = make_names(tmp_path / "Captures" / "Anno", "Ranked/r.mp4")
+    copies(ready.layout.out_dir, "Anno/Ranked/r.mp4")
+    os.utime(anno / "Ranked" / "r.mp4")
     page = open_page(qtbot, ready)
     kinds = [c for c in page.findChildren(QComboBox) if c.isVisible()]
     answers.append(refuse)
     kinds[0].setCurrentIndex(0)
     kinds[0].activated.emit(0)
     settle(qtbot, page)
-    assert ready.layout.sources == (Source(apex, Kind.GAME),)
+    assert ready.layout.sources == (Source(anno, Kind.GAME),)
     shown_now = [c for c in page.findChildren(QComboBox) if c.isVisible()]
     assert shown_now[0].currentData() == Kind.GAME.value
 
@@ -521,7 +524,7 @@ def test_nothing_is_cut_at_the_smallest_window(
     theme.apply(qapp, dark=dark)
     many = make_names(
         tmp_path / "A rather long folder name for old recordings from the laptop",
-        "Apex/a.mp4", *[f"Game number {i}/a.mp4" for i in range(12)],
+        "Anno/a.mp4", *[f"Game number {i}/a.mp4" for i in range(12)],
     )  # fmt: skip
     layout = ready.layout.with_source(many, Kind.COLLECTION)
     save_layout(layout)
@@ -532,7 +535,7 @@ def test_nothing_is_cut_at_the_smallest_window(
     window.show()
     window.show_page(FoldersPage)
     settle(qtbot, window.folders)
-    assert "Apex needs a name" in texts(window.folders)
+    assert "Anno needs a name" in texts(window.folders)
     assert cut_texts(window.folders) == []
     ready.set_out_dir(None)
     settle(qtbot, window.folders)
@@ -543,7 +546,7 @@ def test_nothing_is_cut_at_the_smallest_window(
 
 @pytest.mark.slow
 def test_the_kind_question_of_the_update(qtbot: QtBot, old: Session, tmp_path: Path) -> None:
-    root = tmp_path / "Captures" / "Apex"
+    root = tmp_path / "Captures" / "Anno"
     question = KindDialog(migrate.OldLayout(root, detect_kind(root), True))
     qtbot.addWidget(question)
     question.show()

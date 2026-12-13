@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from clipdump.core.hwdetect import missing_tools
 from clipdump.gui import dialogs, theme
 from clipdump.gui.main_window import MainWindow
-from clipdump.gui.session import APPLICATION, ORGANIZATION
+from clipdump.gui.session import APPLICATION, ORGANIZATION, Session
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -19,10 +18,11 @@ def main(argv: list[str] | None = None) -> int:
     app.setOrganizationName(ORGANIZATION)
     app.setApplicationName(APPLICATION)
     app.setApplicationDisplayName("clipdump")
-    theme.install(app)
+    session = Session()
+    theme.install(app, session.theme)
     dialogs.install_excepthook()
 
-    window = MainWindow()
+    window = MainWindow(session)
     window.show()
     missing = missing_tools()
     if missing:
@@ -33,7 +33,4 @@ def main(argv: list[str] | None = None) -> int:
             "read and encode clips. Install FFmpeg (for example `winget install ffmpeg`), "
             "then restart clipdump.",
         )
-    # An output folder made by an older version, or a move that was cut short: ask once the
-    # window is there.
-    QTimer.singleShot(0, window.folders.offer_update)
     return app.exec()

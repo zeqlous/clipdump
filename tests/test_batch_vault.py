@@ -348,14 +348,16 @@ def test_snapshot_rows_counts_each_status_per_game(tmp_path: Path) -> None:
 def test_another_clips_output_does_not_count_as_done(
     tmp_path: Path, clip_single_audio: Path, clip_two_audio: Path
 ) -> None:
-    """Two game folders called Game: the second gets no path at all until it has a name. And
-    even when the record of names is lost, the first one's copy is not "done" for the second."""
+    """Two game folders called Game share one folder, so their clips want one path. The copy
+    stays the first one's, and even when the list of folders is lost, it is not "done" for the
+    second."""
     out = tmp_path / "out"
     run_batch(one_clip_tree(tmp_path / "a", clip_single_audio), out, OPTIONS)
     before = state(out / "Game" / "clip.mp4")
     second = one_clip_tree(tmp_path / "b", clip_two_audio)
-    (flagged,) = run_batch(second, out, OPTIONS).results
-    assert flagged.status is Status.CONFLICT and "already called Game" in flagged.detail
+    (blocked,) = run_batch(second, out, OPTIONS).results
+    assert blocked.status is Status.CONFLICT and str(tmp_path / "a") in blocked.detail
+    assert state(out / "Game" / "clip.mp4") == before
 
     sources_path(out).unlink()
     (only,) = run_batch(second, out, OPTIONS).results

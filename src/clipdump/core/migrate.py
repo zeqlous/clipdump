@@ -1,8 +1,8 @@
 """Move finished copies inside an output folder when their addresses change.
 
 Two things change addresses: the one-time update of an output folder made by clipdump 0.4 or
-older (whose paths followed a "library root"), and an edit of the source folders that splits or
-joins games. Both work the same way:
+older (whose paths followed a "library root"), and an edit of the source folders, such as
+merging or separating games. Both work the same way:
 
 1. `plan_*` works out which files move. It changes nothing.
 2. The client shows the plan and asks. Nothing here asks; `apply` is only called after a yes.
@@ -18,6 +18,11 @@ and the journal says which file it is, so `resume` can finish the job and `rollb
 it however far it got. Until one of them is done, compress, replace and purge are off. The
 identity matters: with a game folder that contains a folder of its own name, one file's old
 path is another file's new path, and "something exists there" would not say which one it is.
+
+**Games with several folders.** A copy in their shared folder can be from any of them. It goes
+where the clip it belongs to goes (`Claims.owners`); if that cannot be told, it stays. A copy also
+stays if another clip wants its new path: it could take a place that a later restore needs. Both
+are listed in `MovePlan.left`, and separating the folders again makes such a copy count as before.
 """
 
 from __future__ import annotations
@@ -31,18 +36,18 @@ from pathlib import Path
 from typing import Any
 
 from clipdump.core.cancel import CancelToken, check
+from clipdump.core.claims import Claims, slot
 from clipdump.core.lock import output_lock
 from clipdump.core.outputs import OUTPUT_TAG, move_new
 from clipdump.core.paths import (
     SKIP_DIRS,
-    VIDEO_EXTENSIONS,
     is_video,
     output_filename,
     path_key,
     write_json_atomically,
 )
 from clipdump.core.probe import ProbeError, probe
-from clipdump.core.quarantine import QuarantineError, legacy_retention
+from clipdump.core.quarantine import QuarantineError, legacy_retention, replacements, taken
 from clipdump.core.sources import (
     Detection,
     Kind,
@@ -57,9 +62,9 @@ from clipdump.core.sources import (
     read_marker,
     save_layout,
     sources_path,
+    write_sources,
 )
 from clipdump.core.vault import Vault, VaultError, default_vault_path
-from clipdump.core.volume import timestamp_tolerance_ns
 
 _FORMAT_VERSION = 1
 
@@ -163,7 +168,7 @@ def plan_update(
             layout = layout.with_name(old.root, name)
         except SourcesError as exc:
             raise MigrationError(str(exc)) from exc
-    return _plan(layout, lambda relative: old.root / relative, cancel)
+    return _plan(layout, lambda relative: [old.root / relative], cancel)
 
 
 def plan_edit(new: Layout, *, cancel: CancelToken | None = None) -> MovePlan:
@@ -171,49 +176,111 @@ def plan_edit(new: Layout, *, cancel: CancelToken | None = None) -> MovePlan:
     old = _load(new.out_dir)
     if old.needs_update:
         raise MigrationError("this output folder has to be updated first. Nothing was changed.")
-    # The names in use now, so that an edit cannot hand one to another folder.
-    folders = {old.name_of(f).name.casefold(): f for f in old.game_folders()}
-    folders |= {g.output.casefold(): g.folder for g in old.games}
+    folders = old.folders_by_name()  # whose copies are in which folder now
 
-    def clip_of(relative: Path) -> Path | None:
-        folder = folders.get(relative.parts[0].casefold()) if len(relative.parts) > 1 else None
-        return None if folder is None else folder.joinpath(*relative.parts[1:])
+    def clips_of(relative: Path) -> list[Path]:
+        if len(relative.parts) < 2:
+            return []
+        found = folders.get(relative.parts[0].casefold(), [])
+        return [folder.joinpath(*relative.parts[1:]) for folder in found]
 
-    return _plan(new, clip_of, cancel)
+    return _plan(new, clips_of, cancel)
+
+
+@dataclass(frozen=True, slots=True)
+class _Place:
+    """Where the new layout puts the copy of one clip."""
+
+    folder: Path  # its game folder
+    path: Path  # relative to the output folder
+    problem: str  # why the game has no usable name
+
+    def is_at(self, relative: Path) -> bool:
+        return self.path == relative and not self.problem
+
+
+def _place(layout: Layout, clip: Path) -> _Place | None:
+    """None: the clip is in no source folder, so nothing says that its copy belongs elsewhere."""
+    folder = layout.game_folder(clip.parent)
+    if folder is None:
+        return None
+    name = layout.name_of(folder)
+    inside = clip.relative_to(folder)
+    path = Path(name.name) / inside.with_name(output_filename(inside.name))
+    return _Place(folder, path, name.problem)
 
 
 def _plan(
-    layout: Layout, clip_of: Callable[[Path], Path | None], cancel: CancelToken | None
+    layout: Layout, clips_of: Callable[[Path], list[Path]], cancel: CancelToken | None
 ) -> MovePlan:
-    """`clip_of` says which clip a copy at a relative path was made from in the old layout
-    (apart from the extension, which the copy may have changed)."""
+    """`clips_of` says which clips a copy at a relative path can have been made from in the old
+    layout: one per folder of its game (apart from the extension, which the copy may have
+    changed)."""
     out = layout.out_dir
+    try:
+        claims = Claims(layout, taken(layout, replacements(layout.quarantine_homes()).values()))
+    except QuarantineError as exc:
+        raise MigrationError(str(exc)) from exc
     wanted: dict[Path, Move] = {}
     left: list[Left] = []
     folders: set[Path] = set()
+
     for relative in _videos(out):
         check(cancel)
-        clip = clip_of(relative)
-        folder = None if clip is None else layout.game_folder(clip.parent)
-        if clip is None or folder is None:
-            continue  # nothing says it belongs anywhere else
-        name = layout.name_of(folder)
-        inside = clip.relative_to(folder)
-        new = Path(name.name) / inside.with_name(output_filename(inside.name))
-        if new == relative and not name.problem:
-            folders.add(folder)
+        places = {clip: _place(layout, clip) for clip in clips_of(relative)}
+        known = [p for p in places.values() if p is not None]  # the others stay where they are
+        here = {p.folder for p in known if p.is_at(relative)}
+        if all(p.is_at(relative) for p in known):
+            folders |= here
             continue
-        if not _is_copy(out / relative, clip):
+        origins = _origins(claims, out / relative, list(places))
+        if not origins and not _has_tag(out / relative):
             left.append(Left(relative, "clipdump did not make it"))
-        elif name.problem:
-            left.append(Left(relative, name.problem))
+            continue
+        if len({None if p is None else (p.path, p.problem) for p in places.values()}) > 1:
+            # The folders of its game part ways: it has to be clear whose copy this is.
+            if len(origins) != 1:
+                folders |= here
+                why = "more than one clip fits it" if origins else "its original is gone or changed"
+                left.append(Left(relative, f"{why}, so it is not clear which folder it is from"))
+                continue
+            place = places[origins[0]]
         else:
-            folders.add(folder)
+            place = next(iter(places.values()))
+        if place is None or place.is_at(relative):
+            folders |= here
+        elif place.problem:
+            left.append(Left(relative, place.problem))
+        else:
+            rival = _rival(claims, place, list(places))
+            if rival is not None:
+                left.append(Left(relative, f"{rival} has, or wants, the same place"))
+                continue
+            folders |= {p.folder for p in known if p.path == place.path}
             stat = (out / relative).stat()
-            wanted[relative] = Move(relative, new, stat.st_size, stat.st_mtime_ns)
+            wanted[relative] = Move(relative, place.path, stat.st_size, stat.st_mtime_ns)
     moves, blocked = _in_order(wanted, out)
     recorded = layout.with_recorded(sorted(folders))
     return MovePlan(out, recorded, tuple(moves), tuple(left + blocked), _recorded(out))
+
+
+def _origins(claims: Claims, copy: Path, clips: list[Path]) -> list[Path]:
+    """Those of `clips` whose file (whatever its extension) has the modified time of this copy, so
+    that it is the clip the copy was made from."""
+    files = {file: clip for clip in clips for file in claims.clips_at(clip)}
+    return list(dict.fromkeys(files[file] for file in claims.owners(copy, files)))
+
+
+def _rival(claims: Claims, place: _Place, clips: list[Path]) -> Path | None:
+    """A clip, other than those that share this copy's path already, that has or wants the new
+    path too. (When a whole game gets another name, the clips that share a path still do.)"""
+    own = {slot(clip) for clip in clips}
+    clip = place.folder / Path(*place.path.parts[1:])
+    for other in claims.rivals(clip):
+        if slot(other) not in own:
+            return other
+    kept_for = claims.kept_for(clip)
+    return None if kept_for is None or slot(kept_for) in own else kept_for
 
 
 def _recorded(out: Path) -> dict[str, Any]:
@@ -232,7 +299,7 @@ def _recorded(out: Path) -> dict[str, Any]:
 def _record_again(out: Path, before: dict[str, Any]) -> None:
     """Put back what `_recorded` returned."""
     if before["layout"] is not None:
-        write_json_atomically(sources_path(out), before["layout"])
+        write_sources(out, before["layout"])
     if before["library_root"] is not None:
         marker = {"version": 1, "library_root": before["library_root"]}
         write_json_atomically(marker_path(out), marker)
@@ -250,21 +317,10 @@ def _videos(out: Path) -> Iterator[Path]:
                 yield Path(dirpath, name).relative_to(out)
 
 
-def _is_copy(output: Path, clip: Path) -> bool:
-    """Is this video the compressed copy of the clip at `clip` (whatever its extension)? By
-    the modified time that compress gives every copy, or, if the original is gone, by the tag."""
-    mtime = output.stat().st_mtime_ns
-    for suffix in (clip.suffix, *sorted(VIDEO_EXTENSIONS)):
-        candidate = clip.with_suffix(suffix)
-        if output_filename(candidate.name).casefold() != output_filename(output.name).casefold():
-            continue
-        try:
-            if abs(candidate.stat().st_mtime_ns - mtime) <= timestamp_tolerance_ns(output):
-                return True
-        except OSError:
-            continue
+def _has_tag(copy: Path) -> bool:
+    """Did compress make this video? For a copy whose original is gone."""
     try:
-        return probe(output).tags.get(OUTPUT_TAG, "").startswith("compress")
+        return probe(copy).tags.get(OUTPUT_TAG, "").startswith("compress")
     except ProbeError:
         return False
 
@@ -358,7 +414,7 @@ def rollback(out_dir: Path | str) -> MoveReport:
         try:
             _record_again(out, before)
             journal_path(out).unlink()
-        except OSError as exc:
+        except (OSError, SourcesError) as exc:
             raise MigrationError(
                 f"the files are back, but the old layout could not be recorded ({exc}); try again"
             ) from exc

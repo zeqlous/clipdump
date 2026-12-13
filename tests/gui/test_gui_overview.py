@@ -313,13 +313,15 @@ def test_the_folder_filter(qtbot: QtBot, ready: Session, library: Path) -> None:
 def test_same_name_games_are_pointed_out(
     qtbot: QtBot, ready: Session, library: Path, tmp_path: Path
 ) -> None:
-    twin = tmp_path / "Old" / "Game One"
+    """A folder called like the name the user gave to another one."""
+    twin = tmp_path / "Old" / "My game"
     twin.mkdir(parents=True)
     (twin / "clip a.mp4").write_bytes((library / "Game One" / "clip a.mp4").read_bytes())
-    save_layout(ready.layout.with_source(twin.resolve(), Kind.GAME))
+    named = ready.layout.with_name((library / "Game One").resolve(), "My game")
+    save_layout(named.with_source(twin.resolve(), Kind.GAME))
     ready.reload()
     page = open_page(qtbot, ready)
-    assert "Game One needs a name of its own" in texts(page)
+    assert "My game needs a name of its own" in texts(page)
     assert page.games.shown(twin.resolve())[6] == "1"
 
 

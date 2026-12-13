@@ -21,6 +21,7 @@ from clipdump.core.outputs import tag_args
 from clipdump.core.setup import no_output_yet
 from clipdump.core.sources import (
     Kind,
+    Layout,
     Source,
     detect_kind,
     load_layout,
@@ -236,9 +237,22 @@ def test_an_unsure_folder_is_shown_as_a_question(
     assert ready.layout.sources[-1] == Source(odd, Kind.GAME)
 
 
-def test_a_same_name_folder_needs_another_name(
+def test_a_same_name_folder_joins_the_game(
     qtbot: QtBot, ready: Session, tmp_path: Path, answers: list[Answer]
 ) -> None:
+    second = make_names(tmp_path / "Old" / "Anno", "a.mp4")
+    page = open_page(qtbot, ready)
+    answers.append(accept)  # only the dialog that adds it: no question about the name
+    page.add(second)
+    settle(qtbot, page)
+    assert ready.layout.name_of(second).name == "Anno"
+    assert "Anno needs a name" not in texts(page)
+
+
+def test_a_name_given_to_another_folder_needs_another_name(
+    qtbot: QtBot, ready: Session, tmp_path: Path, answers: list[Answer]
+) -> None:
+    name_taken(ready, tmp_path)
     second = make_names(tmp_path / "Old" / "Anno", "a.mp4")
     page = open_page(qtbot, ready)
 
@@ -264,9 +278,18 @@ def test_a_same_name_folder_needs_another_name(
     assert "Anno 2019" in texts(page)
 
 
+def name_taken(session: Session, tmp_path: Path) -> None:
+    """The listed game is in a folder called Recordings, and the user named it Anno."""
+    folder = make_names(tmp_path / "Recordings", "a.mp4")
+    layout = Layout(session.layout.out_dir, (Source(folder, Kind.GAME),))
+    save_layout(layout.with_name(folder, "Anno"))
+    session.reload()
+
+
 def test_a_game_left_without_a_name_is_marked(
     qtbot: QtBot, ready: Session, tmp_path: Path, answers: list[Answer]
 ) -> None:
+    name_taken(ready, tmp_path)
     old = make_names(tmp_path / "Old", "Anno/a.mp4", "Tekken/b.mp4")
     page = open_page(qtbot, ready)
     answers += [accept, refuse]  # add the collection, "Not now" for the name
@@ -522,6 +545,7 @@ def test_nothing_is_cut_at_the_smallest_window(
     qtbot: QtBot, qapp: QApplication, ready: Session, tmp_path: Path, dark: bool
 ) -> None:
     theme.apply(qapp, dark=dark)
+    name_taken(ready, tmp_path)
     many = make_names(
         tmp_path / "A rather long folder name for old recordings from the laptop",
         "Anno/a.mp4", *[f"Game number {i}/a.mp4" for i in range(12)],

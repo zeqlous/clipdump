@@ -9,7 +9,8 @@ invariants 7 and 8 exactly:
   refuses without an interactive terminal; the GUI's is a modal dialog. Nothing skips it.
 - Nothing is deleted by replacing: the original *moves* into
   `<game folder>/.clipdump-quarantine/<path inside the game folder>`, on the same drive (a
-  move to another drive would be a copy plus a delete, so it is refused).
+  move to another drive would be a copy plus a delete, so it is refused). A game that has
+  several source folders has a quarantine in each, so every original stays on its own drive.
 - Purging deletes quarantined originals only when the user has set a retention period for the
   output folder, only originals that were replaced from that output folder, only
   once it has passed, and only while the replacement still passes the resume check (the
@@ -40,11 +41,11 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from clipdump.core.cancel import CancelToken, check
+from clipdump.core.claims import Claims, Taken
 from clipdump.core.lock import LOCK_FILENAME, folder_lock
 from clipdump.core.outputs import is_clipdump_output, move_new
 from clipdump.core.paths import (
     QUARANTINE_DIRNAME,
-    output_filename,
     path_key,
     write_json_atomically,
 )
@@ -226,6 +227,20 @@ def replacements(homes: Iterable[Path]) -> dict[str, Entry]:
     }
 
 
+def taken(layout: Layout, entries: Iterable[Entry]) -> Taken:
+    """What these entries (from `replacements`) mean for output paths: which files are copies that
+    are in their original's place, and which paths a restore will need."""
+    live = list(entries)
+    return Taken(
+        frozenset(path_key(e.replacement) for e in live),
+        {
+            path_key(_copy_address(e, layout)): Path(e.original)
+            for e in live
+            if e.state != State.PURGED and _replaced_from(e, layout.out_dir)
+        },
+    )
+
+
 # --- Planning a replace -----------------------------------------------------------------------
 
 
@@ -293,7 +308,7 @@ def _not_the_same_clip(source: Path, output: Path) -> str | None:
     return None
 
 
-def _check_record(record: CompressedOutput, layout: Layout) -> Candidate | str:
+def _check_record(record: CompressedOutput, layout: Layout, claims: Claims) -> Candidate | str:
     """A Candidate if this vault record can be replaced right now, else the reason not."""
     source = record.source
     if not source.is_absolute() or not Path(record.output_path).is_absolute():
@@ -312,8 +327,11 @@ def _check_record(record: CompressedOutput, layout: Layout) -> Candidate | str:
     if name.problem:
         return f"its game folder has no name of its own yet: {name.problem}"
     # Where the copy belongs now. Not the recorded path: the layout may have changed since.
-    inside = source.relative_to(home)
-    output = layout.out_dir / name.name / inside.with_name(output_filename(inside.name))
+    output = layout.place_of(source)
+    assert output is not None  # it has a game folder with a name
+    problem = claims.problem(source)
+    if problem:  # the copy at that path is another clip's, or nobody's
+        return problem
     try:
         src_stat = source.stat()
     except OSError:
@@ -342,7 +360,7 @@ def _check_record(record: CompressedOutput, layout: Layout) -> Candidate | str:
     replacement = source.with_suffix(output.suffix)
     if path_key(replacement) != path_key(source) and replacement.exists():
         return f"{replacement} already exists"
-    quarantined = q_root / inside
+    quarantined = q_root / source.relative_to(home)
     if quarantined.exists():
         return f"{quarantined} already exists in the quarantine"
     why = _not_the_same_clip(source, output)
@@ -373,8 +391,9 @@ def plan_replace(
 
     A record qualifies only if its original still has the size and mtime it had when it was
     compressed; its output still passes the resume check (the original's mtime, a duration
-    within 0.5 s), has the size it was verified with, carries clipdump's tag and is smaller;
-    both are on one drive; and neither the quarantine slot nor the replacement path is taken.
+    within 0.5 s), has the size it was verified with, carries clipdump's tag and is smaller; no
+    other clip has a better claim to that output (see `claims.py`); both are on one drive; and
+    neither the quarantine slot nor the replacement path is taken.
 
     `only` limits the plan to these files and folders (such as some game folders). Checking
     runs ffprobe on every copy: `on_record` gets how many of how many are done.
@@ -384,6 +403,7 @@ def plan_replace(
         raise QuarantineError(UPDATE_FIRST)
     wanted = None if only is None else [Path(p).resolve() for p in only]
     already = replacements(layout.quarantine_homes())
+    claims = Claims(layout, taken(layout, already.values()))
     candidates: list[Candidate] = []
     skipped: list[Skipped] = []
     seen: set[str] = set()
@@ -402,7 +422,7 @@ def plan_replace(
             continue  # this path is itself a replacement (or being replaced)
         if not record.source.exists() and not Path(record.output_path).exists():
             continue  # both gone: nothing to say
-        result = _check_record(record, layout)
+        result = _check_record(record, layout, claims)
         if isinstance(result, str):
             skipped.append(Skipped(record.source, result))
         else:
@@ -734,14 +754,7 @@ def _copy_address(entry: Entry, layout: Layout) -> Path:
     recorded, original = Path(entry.output), Path(entry.original)
     if layout.legacy_root is not None or not _replaced_from(entry, layout.out_dir):
         return recorded
-    game_folder = layout.game_folder(original.parent)
-    if game_folder is None:
-        return recorded
-    name = layout.name_of(game_folder)
-    if name.problem:
-        return recorded
-    inside = original.relative_to(game_folder)
-    return layout.out_dir / name.name / inside.with_name(output_filename(inside.name))
+    return layout.place_of(original) or recorded
 
 
 def _restore_one(entry: Entry, output: Path, now: datetime) -> MoveResult:

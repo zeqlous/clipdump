@@ -23,6 +23,7 @@ from clipdump.core.sources import (
     Layout,
     Source,
     SourcesError,
+    backup_path,
     check_folder,
     detect_kind,
     load_layout,
@@ -132,15 +133,20 @@ def test_random_trees_keep_every_promise(tmp_path: Path) -> None:
         chosen = [(p, rng.choice(list(Kind))) for p in picked]
         base = layout(root, *chosen)
         base = base.with_recorded(base.game_folders())
+        if rng.random() < 0.5 and (games := base.game_folders()):
+            base = base.merged(rng.sample(games, rng.randint(1, len(games))), "Merged")
         before = outputs(base)
 
-        # 1. Two clips never share a path, whatever the folders are called.
+        # 1. Two clips never share a path, whatever the folders are called or merged into.
         assert len({path.casefold() for path in before.values()}) == len(before)
-        # 2. Adding a folder that is not inside a listed one changes no path.
+        # 2. Adding a folder that is not inside a listed one changes no path. It can only block
+        #    a clip, if a new clip of the same game wants its path.
         for folder in folders:
             if base.coverage(folder) is Coverage.NEW:
                 wider = outputs(base.with_source(folder, rng.choice(list(Kind))))
-                assert {clip: wider.get(clip) for clip in before} == before
+                for clip, path in before.items():
+                    assert wider.get(clip, path) == path
+                assert len({path.casefold() for path in wider.values()}) == len(wider)
         # 3. The order of the list changes no path on record.
         again = Layout(base.out_dir, base.sources[::-1], base.games)
         assert outputs(again) == before
@@ -168,61 +174,107 @@ def test_a_source_folder_that_is_not_there_is_no_error(tmp_path: Path, captures:
     assert len(outputs(both)) == 4
 
 
-# --- Names: two clips never share an output path ----------------------------------------------
+# --- Names: which game folders share one -------------------------------------------------------
 
 
 def two_anno(tmp_path: Path) -> tuple[Path, Path]:
     return (
         touch(tmp_path / "Captures" / "Anno 1800", "a.mp4"),
-        touch(tmp_path / "Old recordings" / "anno 1800", "a.mp4"),  # case does not matter
+        touch(tmp_path / "Old recordings" / "anno 1800", "b.mp4"),  # case does not matter
     )
 
 
-def test_a_second_game_folder_with_the_same_name_is_flagged_not_merged(tmp_path: Path) -> None:
-    first, second = two_anno(tmp_path)
-    for order in ((first, second), (second, first)):
-        both = layout(tmp_path, *((p, Kind.GAME) for p in order))
-        assert not both.name_of(order[0]).problem
-        flagged = both.name_of(order[1])
-        assert flagged.rival == order[0] and "already called" in flagged.problem
-        videos = {v.path.parent: v for v in scan_layout(both)}
-        assert not videos[order[0]].problem and "already called" in videos[order[1]].problem
-        with pytest.raises(ScanError, match="already called"):
-            output_path(videos[order[1]], both.out_dir)
-
-
-def test_a_name_on_record_stays_with_its_folder(tmp_path: Path) -> None:
-    """The folder whose copies exist keeps the name, wherever it stands in the list, and even
-    after it was taken off the list."""
-    first, second = two_anno(tmp_path)
-    recorded = layout(tmp_path, (second, Kind.GAME)).with_recorded([second])
-    reordered = Layout(
-        recorded.out_dir, (Source(first, Kind.GAME), *recorded.sources), recorded.games
-    )
-    assert reordered.name_of(first).rival == second and not reordered.name_of(second).problem
-    assert reordered.without_source(second).name_of(first).rival == second
-
-
-def test_a_flagged_game_gets_a_name_of_its_own(tmp_path: Path) -> None:
+def test_game_folders_with_exactly_the_same_name_share_it(tmp_path: Path) -> None:
     first, second = two_anno(tmp_path)
     both = layout(tmp_path, (first, Kind.GAME), (second, Kind.GAME))
-    with pytest.raises(SourcesError, match="already used"):
-        both.with_name(second, "ANNO 1800")
+    together = {first / "a.mp4": "Anno 1800/a.mp4", second / "b.mp4": "Anno 1800/b.mp4"}
+    assert outputs(both) == together
+    assert both.folders_called("ANNO 1800") == [first, second]
+    recorded = both.with_recorded([second, first])
+    assert {g.output for g in recorded.games} == {"Anno 1800"}  # one spelling
+    assert outputs(recorded) == together
+
+
+def test_a_similar_name_is_never_shared_without_asking(tmp_path: Path) -> None:
+    names = ["Hades", "Hades II", "(PC) Hades", "Hades!", "Hades modded"]
+    folders = [touch(tmp_path / name, "a.mp4") for name in names]
+    listed = layout(tmp_path, *((f, Kind.GAME) for f in folders))
+    assert sorted(outputs(listed).values()) == sorted(f"{name}/a.mp4" for name in names)
+
+
+def test_a_name_on_record_is_never_changed_by_another_folder(tmp_path: Path) -> None:
+    """What 0.5 made: the second folder was called something else. An update must move nothing."""
+    first, second = two_anno(tmp_path)
+    old = layout(tmp_path, (first, Kind.GAME), (second, Kind.GAME))
+    old = old.with_recorded([first]).with_name(second, "Old Anno")
+    assert outputs(old)[second / "b.mp4"] == "Old Anno/b.mp4"
+    # The other way round: the folder that comes later does not get the other's chosen name.
+    first_renamed = layout(tmp_path, (first, Kind.GAME)).with_name(first, "Anno (new)")
+    assert first_renamed.with_source(second, Kind.GAME).name_of(second).name == "anno 1800"
+
+
+def test_a_name_the_user_gave_to_another_folder_is_not_shared_without_asking(
+    tmp_path: Path,
+) -> None:
+    other = touch(tmp_path / "Captures" / "Recordings of Anno", "a.mp4")
+    _, anno = two_anno(tmp_path)
+    listed = layout(tmp_path, (other, Kind.GAME)).with_name(other, "Anno 1800")
+    both = listed.with_source(anno, Kind.GAME)
+    flagged = both.name_of(anno)
+    assert flagged.rival == other and "already called" in flagged.problem
+    videos = {v.path.parent: v for v in scan_layout(both)}
+    assert not videos[other].problem and "already called" in videos[anno].problem
+    with pytest.raises(ScanError, match="already called"):
+        output_path(videos[anno], both.out_dir)
+    assert suggest_name(both, anno) == "anno 1800 (Old recordings)"
+    # Once they are merged, the next folder of that name belongs to it like any other.
+    merged = both.merged([other, anno], "Anno 1800")
+    third = touch(tmp_path / "E" / "Anno 1800", "c.mp4")
+    assert not merged.with_source(third, Kind.GAME).name_of(third).problem
+
+
+def test_separating_and_merging_again(tmp_path: Path) -> None:
+    first, second = two_anno(tmp_path)
+    both = layout(tmp_path, (first, Kind.GAME), (second, Kind.GAME))
     name = suggest_name(both, second)
     assert name == "anno 1800 (Old recordings)"
-    fixed = both.with_name(second, name)
-    assert outputs(fixed) == {
+    apart = both.with_name(second, name)
+    assert outputs(apart) == {
         first / "a.mp4": "Anno 1800/a.mp4",
-        second / "a.mp4": "anno 1800 (Old recordings)/a.mp4",
+        second / "b.mp4": "anno 1800 (Old recordings)/b.mp4",
     }
+    assert apart.kept_apart == ((second, first),)
+    merged = apart.merged([first, second], "Anno 1800")
+    assert outputs(merged) == outputs(both) and merged.kept_apart == ()
 
 
-def test_a_chosen_name_can_never_be_one_that_is_in_use(tmp_path: Path, captures: Path) -> None:
+def test_merging_takes_every_folder_a_game_has(tmp_path: Path) -> None:
+    """Merging one folder of a shared game must not tear it away from the others."""
+    first, second = two_anno(tmp_path)
+    third = touch(tmp_path / "Anno modded", "c.mp4")
+    listed = layout(tmp_path, *((f, Kind.GAME) for f in (first, second, third)))
+    merged = listed.merged([third, second], "Anno")
+    assert merged.folders_called("Anno") == [first, second, third]
+    renamed = merged.merged([first], "Anno 1800")  # one folder: its whole game gets the name
+    assert renamed.folders_called("Anno 1800") == [first, second, third]
+    assert renamed.folders_called("Anno") == []
+
+
+def test_another_spelling_is_for_the_whole_game(tmp_path: Path) -> None:
+    first, second = two_anno(tmp_path)
+    both = layout(tmp_path, (first, Kind.GAME), (second, Kind.GAME)).with_name(second, "ANNO 1800")
+    assert {both.name_of(f).name for f in (first, second)} == {"ANNO 1800"}
+    assert both.kept_apart == ()
+
+
+def test_a_name_in_use_needs_a_merge(tmp_path: Path, captures: Path) -> None:
     """In any case, and also when the other game has the name by choice, not by its folder."""
     anno, valorant = captures / "Anno 1800", captures / "Valorant"
     listed = layout(tmp_path, (captures, Kind.COLLECTION))
     with pytest.raises(SourcesError, match="already used"):
         listed.with_name(valorant, "anno 1800")
+    with pytest.raises(SourcesError, match="already used"):
+        listed.merged([valorant, captures], "anno 1800")  # Anno is not among them
     chosen = listed.with_name(anno, "Shooter")
     for taken in ("Shooter", "SHOOTER"):
         with pytest.raises(SourcesError, match="already used"):
@@ -230,18 +282,25 @@ def test_a_chosen_name_can_never_be_one_that_is_in_use(tmp_path: Path, captures:
     assert chosen.with_name(anno, "SHOOTER").name_of(anno).name == "SHOOTER"  # its own
 
 
+def test_only_game_folders_can_be_merged(tmp_path: Path, captures: Path) -> None:
+    listed = layout(tmp_path, (captures, Kind.COLLECTION))
+    for wrong in (captures / "Anno 1800" / "2025", tmp_path.resolve()):
+        with pytest.raises(SourcesError, match="not a game folder"):
+            listed.merged([captures / "Valorant", wrong], "Both")
+
+
 def test_a_collection_called_like_one_of_its_games(tmp_path: Path) -> None:
     root = touch(tmp_path / "Anno", "loose.mp4", "Anno/a.mp4")
     listed = layout(tmp_path, (root, Kind.COLLECTION))
-    assert listed.name_of(root / "Anno").rival == root
-    assert list(outputs(listed).values()) == ["Anno/loose.mp4"]
+    assert set(outputs(listed).values()) == {"Anno/loose.mp4", "Anno/a.mp4"}
 
 
-def test_an_empty_folder_takes_no_name(tmp_path: Path) -> None:
-    first, second = two_anno(tmp_path)
+def test_an_empty_folder_takes_no_name(tmp_path: Path, captures: Path) -> None:
+    first, _ = two_anno(tmp_path / "empty")
     (first / "a.mp4").unlink()
-    both = layout(tmp_path, (first, Kind.GAME), (second, Kind.GAME))
-    assert not both.name_of(second).problem
+    both = layout(tmp_path, (first, Kind.GAME), (captures / "Valorant", Kind.GAME))
+    named = both.with_name(captures / "Valorant", "Anno 1800")
+    assert named.name_of(captures / "Valorant").name == "Anno 1800"
 
 
 @pytest.mark.parametrize(
@@ -272,34 +331,6 @@ def test_twins_that_differ_only_in_extension_are_both_refused(
         other = "clip.mkv" if name == "clip.avi" else "clip.avi"
         assert by_name[name].status is Status.CONFLICT and other in by_name[name].detail
     assert not (out / "G").exists()
-
-
-# --- Compress and the same-name flag, end to end ----------------------------------------------
-
-
-@pytest.mark.slow
-def test_compress_writes_nothing_for_a_flagged_game(
-    tmp_path: Path, clip_single_audio: Path
-) -> None:
-    import shutil
-
-    first, second = two_anno(tmp_path)
-    for folder in (first, second):
-        shutil.copy2(clip_single_audio, folder / "a.mp4")
-    out = tmp_path / "out"
-    run_batch(first, out, OPTIONS)
-    before = {p: p.stat().st_mtime_ns for p in out.rglob("*.mp4")}
-    assert len(before) == 1
-
-    (flagged,) = run_batch(second, out, OPTIONS).results
-    assert flagged.status is Status.CONFLICT and str(first) in flagged.detail
-    assert {p: p.stat().st_mtime_ns for p in out.rglob("*.mp4")} == before
-
-    recorded = load_layout(out)
-    save_layout(recorded.with_name(second, "Old Anno"))
-    (done,) = run_batch(second, out, OPTIONS).results
-    assert done.status is Status.COMPRESSED
-    assert done.output == (out / "Old Anno" / "a.mp4").resolve()
 
 
 # --- Detecting the kind -----------------------------------------------------------------------
@@ -400,10 +431,12 @@ def test_without_folders_there_is_nothing_to_run_on(tmp_path: Path) -> None:
 def test_round_trip(tmp_path: Path, captures: Path) -> None:
     first = layout(tmp_path, (captures, Kind.COLLECTION), (tmp_path / "X", Kind.GAME))
     first = first.with_recorded([captures / "Valorant"]).with_name(tmp_path / "X", "Ünï 剪辑")
+    first = first.merged([captures / "Valorant", captures / "Anno 1800"], "Both")
+    first = first.with_kept_apart([(tmp_path / "X", captures / "Valorant")])
     save_layout(first)
     assert load_layout(tmp_path / "out") == first
     data = json.loads(sources_path(tmp_path / "out").read_text(encoding="utf-8"))
-    assert data["version"] == 2 and data["sources"][0]["kind"] == "collection"
+    assert data["version"] == 3 and data["sources"][0]["kind"] == "collection"
     folder = sources_path(tmp_path / "out").parent
     assert {p.name for p in folder.iterdir()} == {"sources.json", "library-root"}  # no temp file
 
@@ -418,12 +451,15 @@ def test_clipdump_0_4_refuses_the_new_layout(tmp_path: Path) -> None:
 def damaged(data: dict[str, object]) -> Iterable[str]:
     yield from ("", "not json", "[]", "{}", "null")
     for key, value in {
-        "version": 3,
+        "version": 4,
         "sources": [{"path": "relative", "kind": "game"}],
-        "games": [{"folder": "C:\\A", "output": "x"}, {"folder": "C:\\B", "output": "X"}],
+        "games": [{"folder": "C:\\A", "output": "x"}, {"folder": "C:\\a", "output": "y"}],
+        "kept_apart": [["C:\\A"]],
         "retention_days": True,
     }.items():
         yield json.dumps({**data, key: value})
+    shared = [{"folder": "C:\\A", "output": "x"}, {"folder": "C:\\B", "output": "X"}]
+    yield json.dumps({**data, "version": 2, "games": shared})  # 0.5 never wrote that
     yield json.dumps({**data, "sources": [{"path": str(Path.cwd()), "kind": "folder"}]})
     yield json.dumps({**data, "games": [{"folder": str(Path.cwd()), "output": "..\\up"}]})
 
@@ -478,3 +514,71 @@ def test_a_save_that_fails_keeps_the_old_record(
     with pytest.raises(SourcesError, match="could not save"):
         save_layout(layout(tmp_path, (captures, Kind.COLLECTION)))
     assert sources_path(tmp_path / "out").read_bytes() == before
+
+
+# --- Going back to 0.5 ------------------------------------------------------------------------
+
+
+def write_version_2(out: Path, *sources: Path) -> bytes:
+    """A list as 0.5.1 wrote it, with its line breaks and order. Returns the file's content."""
+    data = {
+        "version": 2,
+        "sources": [{"path": str(p), "kind": "game"} for p in sources],
+        "games": [{"folder": str(p), "output": f"{p.name} ünï"} for p in sources],
+        "retention_days": 30,
+    }
+    sources_path(out).parent.mkdir(parents=True, exist_ok=True)
+    sources_path(out).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return sources_path(out).read_bytes()
+
+
+def test_the_first_save_keeps_an_exact_copy_of_the_version_2_list(
+    tmp_path: Path, captures: Path
+) -> None:
+    out = tmp_path / "out"
+    before = write_version_2(out, captures / "Valorant")
+    listed = load_layout(out)
+    assert listed.retention_days == 30 and not backup_path(out).exists()  # looking writes nothing
+    save_layout(listed)
+    assert json.loads(sources_path(out).read_text(encoding="utf-8"))["version"] == 3
+    assert backup_path(out).read_bytes() == before
+    assert load_layout(out) == listed
+    assert {p.name for p in backup_path(out).parent.iterdir()} == {
+        "sources.json",
+        "sources.v2.json",
+        "library-root",
+    }
+    # What the README says: put the copy back in place.
+    sources_path(out).write_bytes(backup_path(out).read_bytes())
+    assert load_layout(out) == listed
+
+
+def test_a_copy_that_is_there_already_is_kept(tmp_path: Path, captures: Path) -> None:
+    out = tmp_path / "out"
+    write_version_2(out, captures / "Valorant")
+    backup_path(out).write_bytes(b"the first one")
+    save_layout(load_layout(out))
+    save_layout(load_layout(out))
+    assert backup_path(out).read_bytes() == b"the first one"
+
+
+def test_there_is_no_copy_without_a_version_2_list(tmp_path: Path, captures: Path) -> None:
+    out = tmp_path / "out"
+    save_layout(layout(tmp_path))
+    save_layout(layout(tmp_path, (captures, Kind.COLLECTION)))
+    assert not backup_path(out).exists()
+
+
+def test_without_the_copy_the_version_2_list_is_not_replaced(
+    tmp_path: Path, captures: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    before = write_version_2(out, captures / "Valorant")
+
+    def fail(*_args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("clipdump.core.sources.move_new", fail)
+    with pytest.raises(SourcesError, match="could not save"):
+        save_layout(load_layout(out))
+    assert sources_path(out).read_bytes() == before and not backup_path(out).exists()

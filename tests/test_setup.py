@@ -36,12 +36,43 @@ def test_adding_a_collection_shows_its_games_and_what_is_listed_already(tmp_path
     assert [g.name for g in second.new] == ["Halo"] and second.flagged == ()
 
 
-def test_a_same_name_folder_comes_with_its_rival_and_a_free_name(tmp_path: Path) -> None:
+def test_a_same_name_folder_joins_the_game(tmp_path: Path) -> None:
     first = touch(tmp_path / "Captures" / "Anno", "a.mp4")
-    second = touch(tmp_path / "Old" / "Anno", "a.mp4")
+    second = touch(tmp_path / "Old" / "anno", "a.mp4")
     layout = preview_add(no_output_yet(), first, Kind.GAME).layout
+    preview = preview_add(layout, second, Kind.GAME)
+    assert preview.flagged == () and [g.name for g in preview.games] == ["Anno"]
+
+
+def test_a_name_given_to_another_folder_comes_with_its_rival_and_a_free_name(
+    tmp_path: Path,
+) -> None:
+    first = touch(tmp_path / "Captures" / "Recordings", "a.mp4")
+    second = touch(tmp_path / "Old" / "Anno", "a.mp4")
+    layout = preview_add(no_output_yet(), first, Kind.GAME).layout.with_name(first, "Anno")
     (game,) = preview_add(layout, second, Kind.GAME).flagged
     assert (game.rival, game.suggestion) == (first, "Anno (Old)")
+
+
+def test_merged_games_move_to_the_output_folder_too(tmp_path: Path) -> None:
+    """Names, merges and "keep separate" come along. What is on record there already wins."""
+    names = ["A/Anno", "B/Anno", "C/Anno modded", "D/Halo"]
+    folders = [touch(tmp_path / name, "a.mp4") for name in names]
+    chosen = no_output_yet()
+    for folder in folders:
+        chosen = chosen.with_source(folder, Kind.GAME)
+    chosen = chosen.merged(folders[:3], "Anno").with_kept_apart([(folders[0], folders[3])])
+    found = check_output(tmp_path / "new", chosen).layout
+    assert found.folders_called("Anno") == folders[:3]
+    assert found.kept_apart == chosen.kept_apart
+
+    used = load_layout(tmp_path / "used").with_source(folders[0], Kind.GAME)
+    save_layout(used.with_recorded(folders[:1]))
+    assert check_output(used.out_dir, chosen).layout.folders_called("Anno") == folders[:3]
+    save_layout(used.with_name(folders[0], "Mine"))
+    both = check_output(used.out_dir, chosen).layout
+    assert both.folders_called("Mine") == folders[:1]
+    assert both.folders_called("Anno") == folders[1:3]
 
 
 def test_the_chosen_folders_move_to_the_output_folder(tmp_path: Path) -> None:

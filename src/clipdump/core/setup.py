@@ -116,9 +116,7 @@ def check_output(out_dir: Path, chosen: Layout) -> OutputCheck:
             check_folder(out, source.path)
             if layout.coverage(source.path) is Coverage.NEW:  # what is recorded wins
                 layout = layout.with_source(source.path, source.kind)
-        for game in chosen.games:
-            if not any(path_key(g.folder) == path_key(game.folder) for g in layout.games):
-                layout = layout.with_name(game.folder, game.output)
+        layout = _with_names(layout.with_kept_apart(chosen.kept_apart), chosen)
     notes: list[str] = []
     apart = [s.path for s in layout.sources if on_other_drive(s.path, out)]
     if apart:
@@ -136,6 +134,25 @@ def check_output(out_dir: Path, chosen: Layout) -> OutputCheck:
             "but an empty folder is easier to keep track of."
         )
     return OutputCheck(layout, known, tuple(notes))
+
+
+def _with_names(layout: Layout, chosen: Layout) -> Layout:
+    """`layout` with the names and merges of `chosen`. What is on record in `layout` wins."""
+    groups: dict[str, list[Path]] = {}
+    recorded = {path_key(g.folder) for g in layout.games}
+    for game in chosen.games:
+        if path_key(game.folder) not in recorded:
+            groups.setdefault(game.output, []).append(game.folder)
+    for name, folders in groups.items():
+        there = {path_key(f) for f in layout.folders_called(name)}
+        missing = [f for f in folders if path_key(f) not in there]
+        if len(missing) == len(folders):
+            layout = layout.named(folders, name)
+        elif missing:  # some have the name already, so the others join them
+            layout = layout.merged([f for f in folders if layout.game_folder(f) == f], name)
+        else:
+            layout = layout.with_recorded(folders)
+    return layout
 
 
 def finish(layout: Layout) -> None:

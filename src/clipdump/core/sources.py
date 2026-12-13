@@ -9,8 +9,10 @@ COLLECTION (each folder directly inside is a game; loose clips form a game named
 collection). If a clip lies in several listed folders, the deepest one decides. That single
 rule is why adding a folder above or beside the others, in any order, never changes a path.
 
-Two game folders with the same name would share output paths, so names are unique per output
-folder: the second one gets no name (`GameName.problem`) until the user picks another.
+Several game folders can share one folder in the output folder, so that a game's clips from
+everywhere are together. That happens by itself only if the folders have exactly the same name
+(ignoring case) and no other name is on record; anything else needs the user's yes (`merged`).
+Two of their clips can then want one output path: `claims.py` decides who has it.
 
 `<out>/.clipdump/sources.json` records the folders and names. It says nothing about which
 clips are done (the resume check does), so losing it costs some clicks, never a file. The
@@ -34,6 +36,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from clipdump.core.outputs import move_new
 from clipdump.core.paths import (
     QUARANTINE_DIRNAME,
     SKIP_DIRS,
@@ -47,7 +50,9 @@ from clipdump.core.paths import (
 SOURCES_FILENAME = "sources.json"
 MARKER_FILENAME = "library-root"  # clipdump 0.2 to 0.4
 JOURNAL_FILENAME = "migration.json"  # see migrate.py
-_FORMAT_VERSION = 2
+BACKUP_FILENAME = "sources.v2.json"  # the list as clipdump 0.5 left it, to go back to 0.5
+_FORMAT_VERSION = 3  # 2 (clipdump 0.5): no two games shared a name, and no `kept_apart`
+_READABLE = (2, _FORMAT_VERSION)
 
 
 class SourcesError(Exception):
@@ -77,7 +82,7 @@ class Game:
 class GameName:
     name: str  # the output name, or (with a problem) just something to call it on screen
     problem: str = ""  # why it has no output name yet: nothing may be written for it
-    rival: Path | None = None  # the game folder that has the name already
+    rival: Path | None = None  # the game folder that was given this name by the user
 
 
 class Coverage(StrEnum):
@@ -122,11 +127,17 @@ class Layout:
     retention_days: int | None = None  # see quarantine.py; None = never delete
     # Folders that are no longer listed but still have a quarantine folder with originals.
     old_homes: tuple[Path, ...] = ()
+    # Pairs of game folders the user does not want to be asked about again (`suggestions`).
+    kept_apart: tuple[tuple[Path, Path], ...] = ()
     legacy_root: Path | None = None  # made by clipdump 0.4 or older: needs the update
     interrupted: bool = False  # a layout move was cut short: finish or undo it first
     _dirs: dict[Path, Path | None] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    _names: dict[Path, GameName] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _recorded: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @property
     def needs_update(self) -> bool:
@@ -170,25 +181,64 @@ class Layout:
     # --- What it is called in the output folder ---
 
     def name_of(self, folder: Path) -> GameName:
-        """The output name of a game folder. Names on record win; otherwise the folder's own
-        name, unless a folder listed before it has it."""
-        key = path_key(folder)
-        for game in self.games:
-            if path_key(game.folder) == key:
-                return GameName(game.output)
+        """The output name of a game folder: the one on record, otherwise the folder's own. Game
+        folders with the same own name share it; a name that the user gave to a folder called
+        something else is not shared without asking."""
+        if folder not in self._names:
+            self._names[folder] = self._find_name(folder)
+        return self._names[folder]
+
+    def _on_record(self) -> dict[str, str]:
+        """`games` as path key of the folder -> output name. Made once: resolving paths is slow."""
+        if not self._recorded:
+            self._recorded.update({path_key(g.folder): g.output for g in self.games})
+        return self._recorded
+
+    def _find_name(self, folder: Path) -> GameName:
+        name = self._on_record().get(path_key(folder))
+        if name is not None:
+            return GameName(self._spelling(name))
         name = folder.name
         problem = name_problem(name)
         if problem:
             return GameName(name or str(folder), problem)
-        for game in self.games:
-            if game.output.casefold() == name.casefold():
-                return _taken(name, game.folder)
-        for rival in self._same_name(name):
-            if path_key(rival) == key:
-                break
-            if _has_clips(rival, loose_only=self._is_loose_game(rival)):
-                return _taken(name, rival)
-        return GameName(name)
+        users = [g for g in self.games if _same(g.output, name)]
+        if users and not any(_same(g.folder.name, name) for g in users):
+            return _taken(name, users[0].folder)
+        return GameName(self._spelling(name))
+
+    def _spelling(self, name: str) -> str:
+        """`Hades` and `hades` are one folder on Windows, so they have to be one name here too:
+        as it is on record first, else as the first folder in the list spells it."""
+        recorded = (g.output for g in self.games if _same(g.output, name))
+        own = (f.name for f in self._same_name(name))
+        return next(recorded, None) or next(own, name)
+
+    def place_of(self, clip: Path) -> Path | None:
+        """Where the copy of the clip at `clip` belongs. None if it is in no source folder, or
+        its game has no usable name. It does not say that the clip may have that place: see
+        `claims.py`."""
+        folder = self.game_folder(clip.parent)
+        name = None if folder is None else self.name_of(folder)
+        if folder is None or name is None or name.problem:
+            return None
+        inside = clip.relative_to(folder)
+        return self.out_dir / name.name / inside.with_name(output_filename(inside.name))
+
+    def folders_by_name(self) -> dict[str, list[Path]]:
+        """Output name (casefolded) -> every game folder whose copies are in that folder: in the
+        order of the list, then those on record that are no longer listed. Looks at the disk."""
+        found: dict[str, list[Path]] = {}
+        seen: set[str] = set()
+        for folder in [*self._game_folders(), *(g.folder for g in self.games)]:
+            known, key = self.name_of(folder), path_key(folder)
+            if not known.problem and key not in seen:
+                seen.add(key)
+                found.setdefault(known.name.casefold(), []).append(folder)
+        return found
+
+    def folders_called(self, name: str) -> list[Path]:
+        return self.folders_by_name().get(name.casefold(), [])
 
     def _is_loose_game(self, folder: Path) -> bool:
         source = self.owner(folder)
@@ -196,18 +246,10 @@ class Layout:
 
     def _same_name(self, name: str) -> Iterator[Path]:
         """Game folders not on record whose own name is `name`, in the order of the list."""
-        recorded = {path_key(g.folder) for g in self.games}
-        for source in self.sources:
-            options = [source.path] if source.path.name.casefold() == name.casefold() else []
-            if source.kind is Kind.COLLECTION:
-                options += [
-                    child
-                    for child in self._children(source)
-                    if child.name.casefold() == name.casefold()
-                ]
-            for folder in options:
-                if path_key(folder) not in recorded and self.game_folder(folder) == folder:
-                    yield folder
+        recorded = self._on_record()
+        for folder in self._game_folders(name):
+            if path_key(folder) not in recorded:
+                yield folder
 
     # --- Edits (each returns a new Layout; nothing is written) ---
 
@@ -230,23 +272,72 @@ class Layout:
         return replace(self, sources=kept, old_homes=homes)
 
     def with_name(self, folder: Path, name: str) -> Layout:
-        """Give a game folder its output name. Raises SourcesError if it cannot have it."""
+        """Give a game folder an output name of its own. If it shared one, this separates it from
+        the others, and they are not suggested for merging again. Raises SourcesError if the name
+        cannot be used, or is used: sharing a name is for `merged`."""
+        now = self.name_of(folder)
+        others = [] if now.problem else self._without(self.folders_called(now.name), [folder])
+        if others and _same(now.name, name):
+            return self.named([folder, *others], name)  # at most another spelling, for all of them
+        return self.named([folder], name).with_kept_apart(
+            (folder, other) for other in others
+        )  # fmt: skip
+
+    def merged(self, folders: Iterable[Path], name: str) -> Layout:
+        """Let the games of these folders share the output name `name`, with every folder they
+        have already. Only for a merge the user confirmed. With one folder, it renames its whole
+        game. Raises SourcesError if the name cannot be used or belongs to a game that is not
+        among them."""
+        together: dict[str, Path] = {}
+        for folder in folders:
+            if self.game_folder(folder) != folder:
+                raise SourcesError(f"{folder} is not a game folder of your source folders")
+            now = self.name_of(folder)
+            for one in [folder] if now.problem else [folder, *self.folders_called(now.name)]:
+                together.setdefault(path_key(one), one)
+        merged = self.named(together.values(), name)
+        apart = tuple(
+            (a, b)
+            for a, b in self.kept_apart
+            if not (path_key(a) in together and path_key(b) in together)
+        )
+        return replace(merged, kept_apart=apart)
+
+    def named(self, folders: Iterable[Path], name: str) -> Layout:
+        """Exactly these game folders get the output name `name`, which no other may be using."""
+        folders = list(folders)
         problem = name_problem(name)
         if problem:
             raise SourcesError(f"{name!r} cannot be used: {problem}")
-        key = path_key(folder)
-        for game in self.games:
-            if path_key(game.folder) != key and game.output.casefold() == name.casefold():
-                raise SourcesError(f"{name!r} is already used for {game.folder}")
-        for rival in self._same_name(name):
-            if path_key(rival) != key and _has_clips(rival, loose_only=self._is_loose_game(rival)):
-                raise SourcesError(f"{name!r} is already used for {rival}")
-        others = tuple(g for g in self.games if path_key(g.folder) != key)
-        return replace(self, games=(*others, Game(folder, name)))
+        users = [g.folder for g in self.games if _same(g.output, name)]
+        users += [
+            f for f in self._same_name(name) if _has_clips(f, loose_only=self._is_loose_game(f))
+        ]
+        for other in self._without(users, folders):
+            raise SourcesError(f"{name!r} is already used for {other}")
+        keys = {path_key(f) for f in folders}
+        others = tuple(g for g in self.games if path_key(g.folder) not in keys)
+        return replace(self, games=(*others, *(Game(f, name) for f in folders)))
+
+    @staticmethod
+    def _without(folders: Iterable[Path], out: Iterable[Path]) -> list[Path]:
+        keys = {path_key(f) for f in out}
+        return [f for f in folders if path_key(f) not in keys]
+
+    def with_kept_apart(self, pairs: Iterable[tuple[Path, Path]]) -> Layout:
+        """Remember that the user wants these pairs of game folders to stay separate games."""
+        apart = list(self.kept_apart)
+        known = {frozenset(map(path_key, pair)) for pair in apart}
+        for pair in pairs:
+            key = frozenset(map(path_key, pair))
+            if key not in known:
+                known.add(key)
+                apart.append(pair)
+        return replace(self, kept_apart=tuple(apart))
 
     def with_recorded(self, folders: Iterable[Path]) -> Layout:
-        """Put the names these game folders have now on record, so no later folder can get
-        them. Folders whose name has a problem are left out."""
+        """Put the names these game folders have now on record, so no later change to other
+        folders changes them. Folders whose name has a problem are left out."""
         layout = self
         for folder in folders:
             found = layout.name_of(folder)
@@ -261,19 +352,28 @@ class Layout:
         """The folders directly inside a collection (never the output folder)."""
         return [c for c in _subfolders(source.path) if c != self.out_dir]
 
-    def game_folders(self) -> list[Path]:
-        """Every game folder that has clips, in the order of the list."""
-        found: dict[str, Path] = {}
+    def _game_folders(self, name: str | None = None) -> Iterator[Path]:
+        """Every possible game folder, with or without clips, in the order of the list; with
+        `name`, only those whose own name that is."""
+        seen: set[str] = set()
         for source in self.sources:
             options = [source.path]
             if source.kind is Kind.COLLECTION:
                 options += self._children(source)
             for folder in options:
-                if self.game_folder(folder) != folder:
+                if name is not None and not _same(folder.name, name):
                     continue
-                if _has_clips(folder, loose_only=self._is_loose_game(folder)):
-                    found.setdefault(path_key(folder), folder)
-        return list(found.values())
+                if self.game_folder(folder) == folder and path_key(folder) not in seen:
+                    seen.add(path_key(folder))
+                    yield folder
+
+    def game_folders(self) -> list[Path]:
+        """Every game folder that has clips, in the order of the list."""
+        return [
+            folder
+            for folder in self._game_folders()
+            if _has_clips(folder, loose_only=self._is_loose_game(folder))
+        ]
 
     def quarantine_homes(self) -> list[Path]:
         """Every folder that may hold replaced originals and does have a quarantine folder:
@@ -291,21 +391,27 @@ class Layout:
         return [homes[key] for key in sorted(homes)]
 
 
+def _same(a: str, b: str) -> bool:
+    return a.casefold() == b.casefold()
+
+
 def _taken(name: str, rival: Path) -> GameName:
-    return GameName(
-        name, f"another game folder is already called {name} ({rival}); give this one a name", rival
+    problem = (
+        f"another game folder is already called {name} ({rival}); give this one a name, or merge "
+        "the two games"
     )
+    return GameName(name, problem, rival)
 
 
 def suggest_name(layout: Layout, folder: Path) -> str:
-    """A free name for a game folder whose own name is taken: `Anno 1800 (Old recordings)`."""
+    """A name that no other game folder has: `Anno 1800 (Old recordings)`."""
     base = folder.name if not name_problem(folder.name) else "Clips"
     parent = re.sub(r'[<>:"/\\|?*]', "", folder.parent.name or folder.drive).strip(" .")
     options = [base, f"{base} ({parent})"] if parent else [base]
     options += [f"{base} ({n})" for n in range(2, 100)]
     for option in options:
         try:
-            layout.with_name(folder, option)
+            layout.named([folder], option)
         except SourcesError:
             continue
         return option
@@ -470,6 +576,10 @@ def sources_path(out_dir: Path | str) -> Path:
     return Path(out_dir) / VAULT_DIRNAME / SOURCES_FILENAME
 
 
+def backup_path(out_dir: Path | str) -> Path:
+    return Path(out_dir) / VAULT_DIRNAME / BACKUP_FILENAME
+
+
 def marker_path(out_dir: Path | str) -> Path:
     return Path(out_dir) / VAULT_DIRNAME / MARKER_FILENAME
 
@@ -515,22 +625,28 @@ def read_marker(out_dir: Path | str) -> Path | None:
 
 def layout_from_json(out_dir: Path, data: Any, where: str) -> Layout:
     """A Layout from the content of sources.json. Anything unexpected raises SourcesError:
-    guessing instead could send copies to the wrong place."""
+    guessing instead could send copies to the wrong place. Reads version 2 too (clipdump 0.5),
+    also inside a journal that 0.5 left behind."""
     try:
-        if data["version"] != _FORMAT_VERSION:
-            raise ValueError(f"unknown version {data['version']}")
+        version = data["version"]
+        if version not in _READABLE:
+            raise ValueError(f"unknown version {version}")
         sources = tuple(Source(_full(s["path"]), Kind(s["kind"])) for s in data["sources"])
         games = tuple(Game(_full(g["folder"]), str(g["output"])) for g in data["games"])
         days = data.get("retention_days")
         if days is not None and (type(days) is not int or days < 0):
             raise ValueError("retention_days must be a whole number or null")
-        names = [g.output.casefold() for g in games]
-        if len(set(names)) != len(names) or any(name_problem(g.output) for g in games):
-            raise ValueError("two games share a name, or a name is not allowed")
+        if any(name_problem(g.output) for g in games):
+            raise ValueError("a name is not allowed")
+        if version == 2 and len({g.output.casefold() for g in games}) != len(games):
+            raise ValueError("two games share a name")  # 0.5 never wrote that
+        if len({path_key(g.folder) for g in games}) != len(games):
+            raise ValueError("a game folder is listed twice")
         homes = tuple(_full(h) for h in data.get("old_quarantines", []))
+        apart = tuple((_full(a), _full(b)) for a, b in data.get("kept_apart", []))
     except (KeyError, TypeError, ValueError) as exc:
         raise SourcesError(f"{where}: damaged list of source folders ({exc}). {_LOST}") from exc
-    return Layout(out_dir, sources, games, days, homes)
+    return Layout(out_dir, sources, games, days, homes, apart)
 
 
 def _full(text: Any) -> Path:
@@ -548,6 +664,8 @@ def layout_to_json(layout: Layout) -> dict[str, Any]:
     }
     if layout.old_homes:
         data["old_quarantines"] = [str(h) for h in layout.old_homes]
+    if layout.kept_apart:
+        data["kept_apart"] = [[str(a), str(b)] for a, b in layout.kept_apart]
     return data
 
 
@@ -567,13 +685,44 @@ def load_layout(out_dir: Path | str) -> Layout:
     return Layout(out, (Source(root, kind),), legacy_root=root, interrupted=interrupted)
 
 
+def write_sources(out: Path, data: dict[str, Any]) -> None:
+    """The only thing that writes `sources.json`. The caller holds the output folder's lock.
+
+    A version 2 file is copied to `sources.v2.json` before version 3 takes its place, so the
+    user can go back to clipdump 0.5, which refuses version 3. If that copy cannot be made, this
+    raises and `sources.json` stays as it is. Raises OSError or SourcesError.
+    """
+    path = sources_path(out)
+    if data["version"] == 2:  # undoing a move that 0.5 began: this is the list to go back to
+        write_json_atomically(path, data)
+        _keep_version_2(out)
+    else:
+        _keep_version_2(out)
+        write_json_atomically(path, data)
+
+
+def _keep_version_2(out: Path) -> None:
+    """Copy `sources.json`, byte for byte, if it is version 2 and there is no copy yet."""
+    path, backup = sources_path(out), backup_path(out)
+    data = _read(path, "list of source folders")
+    if not isinstance(data, dict) or data.get("version") != 2 or backup.exists():
+        return
+    # Written beside and renamed, so a crash never leaves half a copy that looks like a whole one.
+    temp = backup.with_name(backup.name + ".tmp")
+    with temp.open("wb") as handle:
+        handle.write(path.read_bytes())
+        handle.flush()
+        os.fsync(handle.fileno())
+    move_new(temp, backup)
+
+
 def save_layout(layout: Layout) -> None:
     """Record the layout. The caller holds the output folder's lock. A layout that still needs
     the update is never written: that would hide that the update is missing."""
     if layout.needs_update:
         raise SourcesError(UPDATE_FIRST)
     try:
-        write_json_atomically(sources_path(layout.out_dir), layout_to_json(layout))
+        write_sources(layout.out_dir, layout_to_json(layout))
         stub = {"version": _FORMAT_VERSION, "moved_to": SOURCES_FILENAME}
         write_json_atomically(marker_path(layout.out_dir), stub)
     except OSError as exc:

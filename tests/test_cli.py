@@ -553,12 +553,20 @@ def test_sources_list_add_name_and_remove(tmp_path: Path, clip_hevc_low: Path) -
     assert added.exit_code == 0, plain(added)
     assert "collection of game folders" in plain(added)
     second = invoke("sources", "add", twin, "--out", out)
-    assert second.exit_code == 0 and "already called" in plain(second)
-    listed = plain(invoke("sources", "--out", out))
-    assert "needs a name" in listed and "Game One (old)" in listed
+    assert second.exit_code == 0 and "already called" not in plain(second)  # it joins Game One
+    assert load_layout(out).name_of(twin.resolve()).name == "Game One"
 
     named = invoke("sources", "add", twin, "--out", out, "--name", "Old One")
     assert named.exit_code == 0 and "called Old One" in plain(named)
+    # A folder with the name the user gave to another one is not added to it without asking.
+    other = tmp_path / "other" / "Old One"
+    other.mkdir(parents=True)
+    shutil.copy2(clip_hevc_low, other / "clip.mp4")
+    flagged = invoke("sources", "add", other, "--out", out)
+    assert flagged.exit_code == 0 and "already called" in plain(flagged)
+    listed = plain(invoke("sources", "--out", out))
+    assert "needs a name" in listed and "Old One (other)" in listed
+    assert invoke("sources", "remove", other, "--out", out).exit_code == 0
     assert "needs a name" not in plain(invoke("sources", "--out", out))
     taken = invoke("sources", "add", twin, "--out", out, "--name", "game two")
     assert taken.exit_code == 2

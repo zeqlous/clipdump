@@ -27,7 +27,7 @@ from clipdump.core.batch import BatchError, FileResult, Status, existing_output
 from clipdump.core.cancel import CancelToken, check
 from clipdump.core.paths import path_key
 from clipdump.core.presets import Preset
-from clipdump.core.quarantine import Entry, State, replacements
+from clipdump.core.quarantine import Entry, State, replacements, taken
 from clipdump.core.scan import VideoFile, output_path, scan_layout
 from clipdump.core.sources import Layout, SourcesError, load_layout
 from clipdump.core.vault import LastOutcome, Vault, VaultError, fingerprint
@@ -303,8 +303,8 @@ def build_overview(
         except SourcesError as exc:
             raise BatchError(str(exc)) from exc
     out = layout.out_dir
-    files = scan_layout(layout)
     replaced = replacements(layout.quarantine_homes())
+    files = scan_layout(layout, taken=taken(layout, replaced.values()))
     history, warning = _vault_history(vault)
 
     probed = {f.video.path: f.analysis for f in known.files} if known is not None else {}

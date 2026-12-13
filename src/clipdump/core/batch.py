@@ -37,7 +37,7 @@ from clipdump.core.lock import output_lock
 from clipdump.core.outputs import OutputExistsError
 from clipdump.core.presets import estimate_output_size, skip_reason
 from clipdump.core.probe import MediaInfo, ProbeError, parse_probe_output, run_ffprobe
-from clipdump.core.quarantine import QuarantineError, replacements
+from clipdump.core.quarantine import QuarantineError, replacements, taken
 from clipdump.core.scan import VideoFile, output_path, scan_layout
 from clipdump.core.sources import Kind, Scope, SourcesError, resolve_scope, save_layout
 from clipdump.core.vault import (
@@ -291,7 +291,7 @@ def process_file(
         detail = "replaced by clipdump (original in quarantine)"
         original = replaced[fp.path_key]
         return FileResult(video, Status.SKIPPED, detail, replaced_original_bytes=original)
-    if video.problem:  # its copy would share a path with another clip's (invariant 13)
+    if video.problem:  # another clip has, or wants, its output path (invariant 13)
         return FileResult(video, Status.CONFLICT, video.problem)
 
     # Whether a file is done is read from the filesystem on purpose: the vault is never asked
@@ -523,16 +523,16 @@ def run_batch(
     with nullcontext() if options.dry_run else output_lock(out, "compress"):
         scope = check_scope(out, targets, kind)  # again: now nobody else can change the list
         layout = scope.layout
-        files = scan_layout(layout, scope.targets)
-        if only is not None:
-            files = select_files(files, only)
         try:
             entries = replacements(layout.quarantine_homes())
         except QuarantineError as exc:
             raise BatchError(str(exc)) from exc
+        files = scan_layout(layout, scope.targets, taken=taken(layout, entries.values()))
+        if only is not None:
+            files = select_files(files, only)
         replaced = {key: e.original_bytes for key, e in entries.items()}
         if files and not options.dry_run:
-            # On record before the first file is written, so no other game can get these names.
+            # On record before the first file is written, so these games keep their names.
             named = layout.with_recorded(dict.fromkeys(v.game_folder for v in files))
             if scope.added or named != layout:
                 try:

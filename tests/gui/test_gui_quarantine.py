@@ -403,7 +403,7 @@ def test_an_open_game_lists_its_clips_and_replaces_only_them(
     idle(qtbot, page)
     assert len(q.load_manifest(root / "Anno")) == 2
     assert not q.quarantine_root(root / "Valorant").exists()
-    assert page.title_label.text() == "Quarantine"  # nothing is left in that game
+    assert page.title_label.text() == "Free up space"  # nothing is left in that game
 
 
 @pytest.mark.slow

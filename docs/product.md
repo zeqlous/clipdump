@@ -55,6 +55,11 @@ library are built; merging in the app is not yet.)
    time. New files never overwrite existing ones.
 7. **Neutral examples.** Examples name varied games; none of them stands for "a game".
 
+8. **One Undo.** Undoing a clip gives the original back and removes clipdump's copy in one action,
+   never "go to quarantine first". It asks once, with files and sizes; only replace and purge need a
+   typed word. Removed copies go to the Recycle Bin.
+9. **"Don't compress this again"** can be said for a clip or a game, and taken back.
+
 ## Non-goals
 
 - A full video editor: no effects, titles, transitions, multiple tracks or timelines of many clips.

@@ -63,6 +63,18 @@
   without the `clipdump` tag (compressed before v0.3, or remuxed) is never purged automatically.
 - `ffmpeg.exe` may be a launcher (Chocolatey) with the real ffmpeg as its child: stop it only
   through `cancel.stop_process`, which ends the whole process tree.
+- Undo knows a copy by compress's tag, the original's modified time and length. A copy made before
+  0.3 has no tag and is left alone.
+- `undo --cancel` removes nothing and never moves a restored original back into quarantine (that
+  is a replace and needs the typed word), so what was already undone stays undone.
+- `recycle.bin_problem` treats every drive that is not a fixed disk as having no Recycle Bin, and
+  reads Windows' per-volume settings from the registry. If it is wrong the other way, Windows shows
+  its own "delete permanently?" warning.
+- Excluded clips are stored by path: a moved or renamed clip is compressed again. A game is
+  excluded through its folders and their name.
+- After an Undo, `replace` lists the clip as skipped ("its output is gone"): the vault still has
+  the old record.
+- The app has no Undo or exclude yet, and shows an excluded clip as "Already small enough".
 - The lock file stays behind, empty, after a run; its existence means nothing (see `lock.py`).
 - GUI preview: QMediaPlayer cannot step decoded frames; frame step seeks by 1/fps.
 - GUI preview draws through `QGraphicsVideoItem`. Don't go back to `QVideoWidget`: it showed about

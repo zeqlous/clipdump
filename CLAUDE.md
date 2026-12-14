@@ -39,8 +39,8 @@ any dependency.**
 ```
 src/clipdump/
   cli.py             Typer app: scan, compress, sources (add, remove, merge, separate), migrate,
-                     stats, trim, export, compile, replace, quarantine, purge, restore; Rich tables
-                     and progress
+                     stats, trim, export, compile, replace, quarantine, purge, restore, undo,
+                     exclude, include; Rich tables and progress
   core/paths.py      names of clipdump's own files and folders, video extensions, atomic JSON
   core/probe.py      ffprobe -> typed frozen dataclasses (parse is pure, run is a wrapper)
   core/presets.py    archive/balanced/quality, per-encoder ffmpeg flags, skip rule, estimate
@@ -54,6 +54,10 @@ src/clipdump/
   core/migrate.py    move finished copies when their address changes: the update of old (0.4)
                      output folders and edits of the source folders (also merging and
                      separating games), with a journal (resume/undo)
+  core/undo.py       get an original back and remove its copy (invariant 14), with a journal
+                     (resume/cancel)
+  core/recycle.py    the Windows Recycle Bin through ctypes, and whether a volume has one
+  core/exclude.py    "don't compress this again", per clip and game, stored in sources.json
   core/lock.py       one run at a time per output folder / quarantine: an OS lock on
                      <out>/.clipdump/clipdump.lock (re-entrant per thread, LockError)
   core/volume.py     timestamp precision of a volume (FAT/exFAT get 2 s)
@@ -110,12 +114,13 @@ Pattern used everywhere: a pure layer (parse / build / decide) plus a thin subpr
 runner, so most logic is unit-tested without ffmpeg.
 
 ## Invariants (do not break; ask before changing any of these)
-1. Sources are never modified or deleted by default.
+1. Sources are never modified or deleted by default. Undo never deletes one either (invariant 14).
 2. Encodes write `<name>.partial`; only `commit_output` renames to the final name, only after
    verification passed, and never over an existing file. The only other thing that moves a
    finished output inside the output folder is a confirmed layout move (the one-time update, or
    an edit of the source folders, including merging and separating games); it never overwrites,
-   never leaves the output folder and never touches a source. A final file counts as done only if
+   never leaves the output folder and never touches a source. A finished output is removed only by
+   Undo (invariant 14). A final file counts as done only if
    its mtime_ns matches the source's (2 s on FAT/exFAT output volumes) and its duration is within
    0.5 s; any other existing file is a conflict, never overwritten or deleted.
 3. Failure or Ctrl+C removes the partial; one failed file never stops a batch.
@@ -163,6 +168,9 @@ runner, so most logic is unit-tested without ffmpeg.
     finished copies only through the confirmed, journaled layout move (invariant 2).**
     `sources.json` records the folders, names and merges; it is never used to decide whether a clip
     is done.
+14. clipdump deletes a file it made only through Undo, after the user confirmed, only while the
+    original is in its place (put back first if it was replaced, as one journaled action), and
+    moves it to the Recycle Bin where the volume has one. It never deletes an original.
 
 ## GUI rules
 - No business logic in `gui/`: pages collect choices, call `clipdump.core` and show results.

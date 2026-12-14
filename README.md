@@ -298,6 +298,33 @@ clipdump restore --out E:\Compressed D:\Clips\Valorant\match.mp4
   themselves, it is the source of truth; the vault only logs the moves. `scan` and
   `compress` never look inside the quarantine, and `compress` never re-encodes a replaced file.
 
+### Undo compressing
+
+```powershell
+clipdump undo --out E:\Compressed D:\Clips\Valorant\match.mp4 --dry-run   # what it would do
+clipdump undo --out E:\Compressed D:\Clips\Valorant\match.mp4
+clipdump undo --out E:\Compressed --game Hades
+```
+
+The original is back in its place and clipdump's copy is removed, in one step, also for originals
+you replaced. It lists the files and sizes and asks once. Removed copies go to the Recycle Bin; on a
+drive without one (a network drive, a USB stick) it asks again before deleting for good. A copy is
+never removed if it is the only file left for its clip, for example after the original was purged.
+If it is cut short, `undo --resume` finishes it, or `undo --cancel` gives it up without removing
+anything.
+
+### Don't compress something again
+
+```powershell
+clipdump exclude --out E:\Compressed D:\Clips\Hades\bossfight.mp4
+clipdump exclude --out E:\Compressed --game Valorant
+clipdump exclude --out E:\Compressed                     # what is excluded
+clipdump include --out E:\Compressed --game Valorant     # take it back
+```
+
+`compress` leaves these alone and says so. `clipdump scan <folder> --out E:\Compressed` shows them
+as skipped.
+
 ### Presets
 
 | Preset | CPU (x265 CRF) | NVENC CQ | QSV quality | AMF QP | Skips HEVC/AV1 at or below | Min SSIM | Use for |

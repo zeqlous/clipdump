@@ -25,7 +25,7 @@ from clipdump.core.cancel import CancelToken
 from clipdump.core.encoder import AudioMode, EncodeOptions, Progress
 from clipdump.core.hwdetect import HardwareReport, detect_encoders, resolve_encoder
 from clipdump.core.lock import output_lock
-from clipdump.core.overview import FileStatus, for_preset, work_in
+from clipdump.core.overview import FileState, FileStatus, for_preset, work_in
 from clipdump.core.presets import Encoder, Preset, get_preset
 from clipdump.core.quarantine import MoveResult, PurgeReport, log_to_vault, purge
 from clipdump.core.scan import VideoFile
@@ -33,6 +33,7 @@ from clipdump.core.units import format_duration, format_size
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.core.verify import VerifyOptions
 from clipdump.gui import dialogs
+from clipdump.gui.clip_actions import ClipActions, Targets, targets_of
 from clipdump.gui.controls import (
     Choice,
     ElidedText,
@@ -214,6 +215,8 @@ class CompressPage(Page):
         self.missing_button = button("", self._go_missing, kind="primary")
         self._missing = Step.ADD  # where `missing_button` leads
         self.next_card = NextCard()
+        self.ticked = ClipActions(self)
+        self.ticked.changed.connect(self._acted)
         self.bar = ActionBar(
             self.cancel_button,
             self.more_button,
@@ -224,7 +227,7 @@ class CompressPage(Page):
         )
         self.compose(
             self.title, PURPOSE, self.notice_box, (self.setup_box, 1), (self.run_box, 1),
-            self.next_card, bar=self.bar,
+            self.ticked, self.next_card, bar=self.bar,
         )  # fmt: skip
 
         session.overview_changed.connect(self._fill)
@@ -330,9 +333,10 @@ class CompressPage(Page):
         self.result_filter = Segments([("All", "all"), ("Problems", "problems")])
         self.result_filter.changed.connect(lambda _v: self._show_results())
         self.results = Table(
-            RESULT_COLUMNS, opens=True, sortable=False, empty="Nothing here."
+            RESULT_COLUMNS, mode="check", opens=True, sortable=False, empty="Nothing here."
         )  # fmt: skip
         self.results.opened.connect(self._show_detail)
+        self.results.checked_changed.connect(self._show_actions)
         below = column(
             row(self.result_filter, None, text("Newest first", "small")),
             (table_card(self.results), 1),
@@ -571,6 +575,7 @@ class CompressPage(Page):
         self.more_button.setVisible(view is View.DONE)
         self.more_button.setText("Back" if plan else "Compress more")
         self._show_next()
+        self._show_actions()
         self.next_button.setVisible(view is View.DONE and not plan)
         self.next_button.setEnabled(any(r.status is Status.COMPRESSED for r in self._results))
         if view is not View.SETUP:
@@ -584,6 +589,29 @@ class CompressPage(Page):
                 "Each copy is checked against its original, and kept only if it passes and is "
                 "smaller",
             )
+
+    def _show_actions(self) -> None:
+        """Undo and "don't compress again" for what is ticked; not while a run is going."""
+        overview = self.session.overview
+        targets, can_undo, words = Targets(), False, ""
+        if self._view is View.SETUP:
+            chosen = self.selection()
+            if overview is not None:
+                targets = targets_of(chosen, overview)
+                done = (FileState.COMPRESSED, FileState.REPLACED)
+                can_undo = any(f.state in done for f in overview.pick(chosen))
+            words = f"{plural(len(self.games.checked()), 'game')} ticked"
+        elif self._view is View.DONE:
+            ticked = tuple(k for k in self.results.checked() if isinstance(k, Path))
+            targets = Targets(files=ticked)
+            made = (Status.COMPRESSED, Status.RESUMED)
+            can_undo = any(r.video.path in ticked and r.status in made for r in self._results)
+            words = f"{plural(len(ticked), 'clip')} ticked"
+        self.ticked.show_for(targets, words, can_undo=can_undo)
+
+    def _acted(self) -> None:
+        if self._view is View.DONE:
+            self.show_setup()  # the results no longer say how things are
 
     def _show_next(self) -> None:
         """The card once this step is finished, and the button to the step that is missing."""

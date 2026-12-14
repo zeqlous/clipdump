@@ -41,7 +41,7 @@ from clipdump.core.presets import get_preset
 from clipdump.core.probe import MediaInfo, VideoStream
 from clipdump.core.scan import VideoFile
 from clipdump.core.sources import Kind, Layout, Source
-from clipdump.gui import confirm, dialogs, folder_dialogs, theme
+from clipdump.gui import confirm, dialogs, folder_dialogs, theme, undo_dialogs
 from clipdump.gui.session import Session
 
 # The real folder dialog functions, kept before the stubs below replace them: a test that runs the
@@ -167,6 +167,11 @@ def shown(monkeypatch: pytest.MonkeyPatch) -> Shown:
         folder_dialogs,
         "ask_interrupted",
         recorded("ask_interrupted", folder_dialogs.Interrupted.LATER),
+    )
+    monkeypatch.setattr(undo_dialogs, "ask_undo", recorded("ask_undo", False))
+    monkeypatch.setattr(undo_dialogs, "ask_permanent", recorded("ask_permanent", False))
+    monkeypatch.setattr(
+        undo_dialogs, "ask_unfinished", recorded("ask_unfinished", undo_dialogs.Unfinished.LATER)
     )
     monkeypatch.setattr(dialogs, "show_error", error)
     monkeypatch.setattr(dialogs, "show_info", message("info"))

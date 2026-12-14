@@ -33,7 +33,6 @@ from clipdump.core.quarantine import (
     deletion_time,
     load_entries,
     load_retention,
-    log_to_vault,
     plan_replace,
     purge,
     restore,
@@ -43,6 +42,7 @@ from clipdump.core.sources import Layout
 from clipdump.core.units import format_size
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.gui import confirm, dialogs
+from clipdump.gui.clip_actions import ClipActions, Targets, log_moves
 from clipdump.gui.controls import (
     Segments,
     Tile,
@@ -99,18 +99,6 @@ class QuarantineState:
 # --- Background work (no Qt) -------------------------------------------------------------------
 
 
-def _log(out_dir: Path, action: str, results: list[MoveResult]) -> str | None:
-    """Log to the vault if there is one; never creates it, never fails the action."""
-    vault_path = default_vault_path(out_dir)
-    if not results or not vault_path.is_file():
-        return None
-    try:
-        with Vault.open(vault_path) as vault:
-            return log_to_vault(vault, out_dir, action, results)
-    except Exception as exc:
-        return f"could not log to the vault: {exc}"
-
-
 def read_state(out_dir: Path, _token: CancelToken, _report: Report) -> QuarantineState:
     return QuarantineState(
         entries=tuple(load_entries(out_dir)),
@@ -145,9 +133,9 @@ def run_replace(
     replace. `ask` is the confirmation callback; the core refuses without the typed word."""
     with output_lock(out_dir, "replace"):
         purged = purge(out_dir)
-        _log(out_dir, "purge", [r for r in purged.results if r.ok])
+        log_moves(out_dir, "purge", [r for r in purged.results if r.ok])
         results = confirm_and_replace(plan, confirm=ask, on_result=lambda r: report(("moved", r)))
-        warning = _log(out_dir, "replace", results)
+        warning = log_moves(out_dir, "replace", results)
     return ReplaceOutcome(purged, tuple(results), warning)
 
 
@@ -156,7 +144,7 @@ def run_restore(
 ) -> list[MoveResult]:
     with output_lock(out_dir, "restore"):
         results = restore(out_dir, targets)
-        _log(out_dir, "restore", [r for r in results if r.entry is not None])
+        log_moves(out_dir, "restore", [r for r in results if r.entry is not None])
     return results
 
 
@@ -164,7 +152,7 @@ def run_purge(out_dir: Path, _t: CancelToken, _r: Report) -> PurgeReport:
     """The ordinary purge of everything due (`clipdump purge`)."""
     with output_lock(out_dir, "purge"):
         result = purge(out_dir)
-        _log(out_dir, "purge", [r for r in result.results if r.ok])
+        log_moves(out_dir, "purge", [r for r in result.results if r.ok])
     return result
 
 
@@ -177,7 +165,7 @@ def run_set_retention(
     with output_lock(out_dir, "quarantine settings"):
         preview = retention_preview(out_dir, days)
         result = confirm_and_set_retention(out_dir, days, preview, confirm=ask)
-        _log(out_dir, "purge", [r for r in result.results if r.ok])
+        log_moves(out_dir, "purge", [r for r in result.results if r.ok])
     return result
 
 
@@ -233,6 +221,7 @@ class QuarantinePage(Page):
         self.restore_all_button = button("Restore all", self.restore_all)
         self.restore_button = button("Restore", self.restore_selected, kind="primary")
         self.bar = ActionBar(self.restore_all_button, self.restore_button, self.replace_button)
+        self.ticked = ClipActions(self)
         self.compose(
             self.title,
             PURPOSE,
@@ -243,6 +232,7 @@ class QuarantinePage(Page):
             self.waiting,
             (self.ready_box, 1),
             (self.held_box, 1),
+            self.ticked,
             right=(self.check_button,),
             crumb=holder(row(self.back, None)),
             bar=self.bar,
@@ -296,7 +286,8 @@ class QuarantinePage(Page):
         self.games.opened.connect(self._open_game)
         self.games.checked_changed.connect(self._show_actions)
         self.games_card = table_card(self.games)
-        self.clips = Table(CLIP_COLUMNS, sort=(1, True))
+        self.clips = Table(CLIP_COLUMNS, mode="one", sort=(1, True))
+        self.clips.current_changed.connect(self._show_actions)
         self.clips_card = table_card(self.clips)
         self.skipped_text = text("", "small")
         self.skipped_link = button("See which", self.show_skipped, kind="link")
@@ -815,8 +806,30 @@ class QuarantinePage(Page):
         self.replace_button.setVisible(ready)
         self._show_actions()
 
+    def _show_clip_actions(self) -> None:
+        """Undo and "don't compress again": for the ticked games or originals, or in an open
+        game for the clip that is picked (else for the whole game)."""
+        if self.view.value == "held":
+            ids = set(self.held.checked())
+            entries = self.state.entries if self.state is not None else ()
+            files = tuple(Path(e.original) for e in entries if e.id in ids)
+            targets = Targets(files=files)
+            words = f"{plural(len(files), 'original')} ticked"
+        elif self.game is not None:
+            picked = self.clips.current_key()
+            if isinstance(picked, Path):
+                targets, words = Targets(files=(picked,)), picked.name
+            else:
+                targets, words = Targets(games=(self.game,)), "The whole game"
+        else:
+            games = tuple(str(game) for game in self.games.checked())
+            targets = Targets(games=games)
+            words = f"{plural(len(games), 'game')} ticked"
+        self.ticked.show_for(targets, words, can_undo=bool(targets))
+
     def _show_actions(self) -> None:
         """What can be pressed now, and what it would do."""
+        self._show_clip_actions()
         state, free = self.state, not self.busy and self.state is not None
         plan = self.chosen()
         files = len(plan.candidates) if plan is not None else 0

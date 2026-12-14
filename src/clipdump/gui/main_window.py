@@ -164,6 +164,10 @@ class MainWindow(QMainWindow):
         self.show_page(FoldersPage)
         self.folders.offer_update()
 
+    def offer_unfinished_undo(self) -> None:
+        """Asked once, when the app starts."""
+        self.overview.ticked.offer_unfinished()
+
     @property
     def current_page(self) -> Page:
         return self.pages[self.stack.currentIndex()]

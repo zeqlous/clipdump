@@ -29,6 +29,7 @@ from clipdump.core.stats import savings_of
 from clipdump.core.units import format_bitrate, format_size
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.gui import dialogs
+from clipdump.gui.clip_actions import ClipActions, Targets, targets_of
 from clipdump.gui.controls import (
     Segments,
     Tile,
@@ -196,6 +197,7 @@ class OverviewPage(Page):
         self.clear_button = button("Clear selection", self._clear_selection)
         self.compress_button = button("Compress", self._main_action, kind="primary")
         self.next_card = NextCard()
+        self.ticked = ClipActions(self)
         self.bar = ActionBar(self.clear_button, self.compress_button)
         self.content = holder(
             column(tiles(*self.tiles), (self.games_box, 1), (self.clips_box, 1), gap=24)
@@ -206,6 +208,7 @@ class OverviewPage(Page):
             self.progress_box,
             self.notice_box,
             (self.content, 1),
+            self.ticked,
             self.next_card,
             right=(self.scanned, S, self.open_button, self.scan_button),
             crumb=holder(self._crumb_row()),
@@ -561,7 +564,14 @@ class OverviewPage(Page):
         of_games = not self.clips.checked() and self.game is None
         noun = "game" if of_games else "clip"
         count = len(self.games.checked()) if of_games else len(chosen)
-        work = work_in(overview.pick(chosen)) if overview is not None else None
+        picked = overview.pick(chosen) if overview is not None else []
+        work = work_in(picked) if overview is not None else None
+        done = (FileState.COMPRESSED, FileState.REPLACED)
+        self.ticked.show_for(
+            targets_of(chosen, overview) if overview is not None else Targets(),
+            f"{plural(count, noun)} ticked",
+            can_undo=any(f.state in done for f in picked),
+        )
         self.clear_button.setVisible(bool(chosen))
         blocked = self.session.layout.needs_update
         self.compress_button.setEnabled(bool(work and work.clips) and not blocked)

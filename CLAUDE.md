@@ -219,8 +219,9 @@ runner, so most logic is unit-tested without ffmpeg.
 - Core changes that affect where files go get their own run, separate from UI work.
 - A run ends at its stop point: commit, push, report, stop. Never continue into the next phase.
 - Per commit run `pytest -m "not slow"`; run the full suite at the end of each phase.
-- Sabotage runs cover only the guards added or changed in that version. A full sabotage run of
-  every guard happens only when the author asks for it.
+- Never use subagents or Task agents. Sabotage checks run in the main session with a ready list
+  (guard, file, test file) and a runner script that breaks one guard, runs only that test file,
+  restores the file and prints one line. No reading docs or diffs for it.
 - No screenshot rendering or image review unless the author asks; layout is checked by the
   layout tests and by the author on a real screen.
 - Read only the files the current phase needs.

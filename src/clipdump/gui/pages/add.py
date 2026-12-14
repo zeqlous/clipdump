@@ -34,7 +34,7 @@ from clipdump.gui.controls import (
     text,
 )
 from clipdump.gui.pages.base import ActionBar, NextCard
-from clipdump.gui.pages.folder_base import FolderPage, games_text, library_missing
+from clipdump.gui.pages.folder_base import Ask, FolderPage, games_text, library_missing
 from clipdump.gui.session import Session
 from clipdump.gui.steps import NAMES, Step, following
 from clipdump.gui.theme import XL, XS, L, M, S
@@ -236,10 +236,10 @@ class AddClipsPage(FolderPage):
         if self.setup is not None and key == self._wanted_space:
             self._rebuild(read=False)
 
-    def _save(self, layout: Layout) -> None:
+    def _save(self, layout: Layout, *, ask: Ask = "moves", action: str = "") -> None:
         setup = self.setup
         if setup is None:
-            super()._save(layout)
+            super()._save(layout, ask=ask, action=action)
             return
         setup.layout = layout
         if not layout.sources and setup.suggested:

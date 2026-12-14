@@ -124,8 +124,10 @@ class ClipActions(QWidget):
         if not allowed:
             return
         excluded = [bool(layout.exclusion(f)) for f in targets.files]
+        # Listing the games reads the folders, so it is done once, and only if a game is excluded.
+        games = layout.folders_by_name() if layout.excluded_games and targets.games else {}
         excluded += [
-            any(layout.game_excluded(f) for f in layout.folders_called(name))
+            any(layout.game_excluded(f) for f in games.get(name.casefold(), []))
             for name in targets.games
         ]
         self.label.setText(words)

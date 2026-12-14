@@ -104,6 +104,7 @@ class MainWindow(QMainWindow):
         self.compress.overview_wanted.connect(lambda: self.show_page(OverviewPage))
         self.compress.replace_wanted.connect(lambda: self.show_page(QuarantinePage))
         self.overview.folders_wanted.connect(lambda: self.show_page(FoldersPage))
+        self.overview.matches_wanted.connect(self._check_matches)
         session = self.session
         session.steps_changed.connect(self._show_steps)
         session.folders_changed.connect(session.update_steps)
@@ -167,6 +168,10 @@ class MainWindow(QMainWindow):
     def offer_unfinished_undo(self) -> None:
         """Asked once, when the app starts."""
         self.overview.ticked.offer_unfinished()
+
+    def _check_matches(self) -> None:
+        self.show_page(FoldersPage)
+        self.folders.check_matches()
 
     @property
     def current_page(self) -> Page:

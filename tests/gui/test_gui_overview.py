@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -19,7 +18,7 @@ from clipdump.core.overview import FileState
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.sources import Kind, load_layout, marker_path, save_layout, sources_path
 from clipdump.core.verify import VerifyOptions
-from clipdump.gui import theme
+from clipdump.gui import folder_dialogs, theme
 from clipdump.gui.main_window import MainWindow
 from clipdump.gui.pages.compress import CompressPage
 from clipdump.gui.pages.folders import FoldersPage
@@ -220,8 +219,8 @@ def test_the_last_scan_is_shown_again_without_scanning(
     assert page.scanned.text().startswith("Scanned today at")
 
 
-def test_folders_used_before_are_on_the_folders_page(
-    qtbot: QtBot, ready: Session, tmp_path: Path
+def test_folders_used_before_are_offered_when_the_library_is_changed(
+    qtbot: QtBot, ready: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     out = ready.layout.out_dir
     other = (tmp_path / "other").resolve()
@@ -233,14 +232,20 @@ def test_folders_used_before_are_on_the_folders_page(
     window.show()
     window.show_page(FoldersPage)
     settle(qtbot, window.folders)
-    assert "Used before" in texts(window.folders)
+    offered: list[folder_dialogs.UsedFolder] = []
+
+    def answer(
+        _parent: object, _out: Path, _copies: int | None,
+        used: list[folder_dialogs.UsedFolder], _forget: object,
+    ) -> Path:  # fmt: skip
+        offered.extend(used)
+        return used[0].out
+
+    monkeypatch.setattr(folder_dialogs, "ask_library", answer)
     files = files_in(out)
-    press(window.folders, "Use")
+    press(window.folders, "Change...")
+    assert [u.out for u in offered] == [out] and offered[0].there
     assert ready.out_dir == out and files_in(out) == files
-    QApplication.processEvents()
-    press(window.folders, "Remove from list")  # the other one
-    assert [e.out for e in ready.recent()] == [out] and ready.out_dir == out
-    shutil.rmtree(other)
     window.close()
 
 

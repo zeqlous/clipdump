@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QFrame, QGridLayout
 
 from clipdump.core.migrate import apply, plan_edit
+from clipdump.core.overview import FileState
 from clipdump.core.setup import check_output, no_output_yet
 from clipdump.core.sources import Kind, Source, SourcesError, load_layout
 from clipdump.gui import dialogs, folder_dialogs
@@ -26,6 +27,7 @@ from clipdump.gui.controls import (
     row,
     text,
 )
+from clipdump.gui.folder_dialogs import UsedFolder
 from clipdump.gui.pages.folder_base import (
     FolderPage,
     detected_text,
@@ -117,11 +119,46 @@ class FoldersPage(FolderPage):
                 button("Add a folder...", self.add_folder),
             )
             self._add_all(holder(column(head, *cards, gap=M)))
+        if session.ready and not layout.needs_update and session.layout_error is None:
+            self._add_games()
         if session.out_dir is not None:
             self._add_all(
                 holder(column(text("Compressed copies", "section"), self._output_card(), gap=M))
             )
-        self._add_used_before()
+        elif session.recent():
+            self._add_all(row(button("Folders used before...", self.change_library), None))
+
+    def _add_games(self) -> None:
+        """Games whose clips come from several folders, and the ways to merge and separate."""
+        head = row(
+            text("Games", "section"),
+            None,
+            button("Check matches...", self.check_matches),
+            button("Merge games...", self.merge_by_hand),
+        )
+        found = self.session.layout.folders_by_name().values()
+        cards = [self._game_card(folders) for folders in found if len(folders) > 1]
+        if not cards:
+            words = "Folders with the same name are one game. No game has several folders yet."
+            cards = [card(text(words, tone="text2", wrap=True))]
+        self._add_all(holder(column(head, *cards, gap=M)))
+
+    def _game_card(self, folders: list[Path]) -> QFrame:
+        name = self.session.layout.name_of(folders[0]).name
+        items: list[Item] = [
+            row(
+                (ElidedText(name, "strong"), 1),
+                button("Rename...", lambda: self.rename(folders[0]), kind="link"),
+            )
+        ]
+        items += [
+            row(
+                (ElidedText(str(folder), "small", "text2"), 1),
+                button("Separate...", lambda f=folder: self.separate(f), kind="link"),
+            )
+            for folder in folders
+        ]
+        return card(*items, gap=XS)
 
     def _source_card(self, source: Source) -> QFrame:
         facts = self.facts.get(source.path)
@@ -181,7 +218,7 @@ class FoldersPage(FolderPage):
             row(
                 (ElidedText(str(out), "strong"), 1),
                 button("Open", lambda: dialogs.open_folder(out) if out else None),
-                button("Change...", self.choose_output),
+                button("Change...", self.change_library),
             ),
             text(
                 "Each game has its own folder here, no matter which of your folders it was found "
@@ -205,44 +242,30 @@ class FoldersPage(FolderPage):
             items.append(box("well", grid, margin=M))
         return card(*items)
 
-    # --- Output folders used before ---
+    # --- Changing the library ---
 
-    def _add_used_before(self) -> None:
-        others = [e for e in self.session.recent() if e.out != self.session.out_dir]
-        if not others:
-            return
-        cards = [self._used_card(entry) for entry in others]
-        self._add_all(holder(column(text("Used before", "section"), *cards, gap=M)))
+    def change_library(self) -> None:
+        session, overview = self.session, self.session.overview
+        used = [self._used(e) for e in session.recent() if e.out != session.out_dir]
+        copies = None
+        if overview is not None:
+            copies = sum(f.state is FileState.COMPRESSED for f in overview.files)
+        answer = folder_dialogs.ask_library(self, session.out_dir, copies, used, session.forget)
+        if isinstance(answer, Path):
+            self.use_library(answer)
+        elif answer == folder_dialogs.BROWSE:
+            self.choose_output()
 
-    def _used_card(self, entry: Recent) -> QFrame:
-        out = entry.out
-        sources, there = describe_folder(out)
-        use = button("Use", lambda: self.use_library(out))
-        use.setEnabled(there)
-        remove = button(
-            "Remove from list",
-            lambda: self._forget(out),
-            kind="link",
-            tip="Only forgets it here. No file is touched.",
-        )
-        items: list[Item] = [
-            row((ElidedText(out.name or str(out), "strong"), 1), remove, use),
-            ElidedText(str(out), "small", "text2"),
-            text(sources, wrap=True) if there else text(sources, tone="warn", wrap=True),
-        ]
-        if entry.opened is not None:
-            items.append(text(f"Last used {moment(entry.opened)}", "small"))
-        return card(*items, gap=XS)
+    def _used(self, entry: Recent) -> UsedFolder:
+        summary, there = describe_folder(entry.out)
+        when = f"Last used {moment(entry.opened)}" if entry.opened is not None else ""
+        return UsedFolder(entry.out, summary, there, when)
 
     def use_library(self, out: Path) -> None:
         """Switch to an output folder used before, as it was. Nothing is moved or scanned."""
         self.out_notes = ()
         self.session.set_out_dir(out)
         self.offer_update()
-
-    def _forget(self, out: Path) -> None:
-        self.session.forget(out)
-        self._rebuild()
 
     # --- The output folder ---
 

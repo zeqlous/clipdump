@@ -9,9 +9,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from PySide6.QtWidgets import QComboBox, QFrame, QWidget
 
+from clipdump.core.cancel import CancelToken
+from clipdump.core.lock import LockError
+from clipdump.core.merging import Merge, MergePreview, keep_apart, merged_layout, preview_merge
 from clipdump.core.migrate import (
     Move,
     MovePlan,
@@ -35,14 +39,18 @@ from clipdump.core.sources import (
     check_folder,
     detect_kind,
 )
+from clipdump.core.suggest import suggestions
 from clipdump.core.units import format_size
-from clipdump.gui import dialogs, folder_dialogs
+from clipdump.gui import dialogs, folder_dialogs, merge_dialogs
 from clipdump.gui.controls import Item, button, clear_layout, column, notice, row, text
 from clipdump.gui.folder_dialogs import Interrupted
 from clipdump.gui.pages.base import Page
 from clipdump.gui.session import Session
+from clipdump.gui.tasks import Report
 from clipdump.gui.theme import XL
 from clipdump.gui.words import plural
+
+Ask = Literal["moves", "always", "no"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,13 +247,74 @@ class FolderPage(Page):
         if not self.asks_before_removing or dialogs.ask_yes_no(self, "Remove folder", question):
             self._save(self.layout_shown.without_source(folder))
 
-    def _save(self, layout: Layout) -> None:
+    def _save(self, layout: Layout, *, ask: Ask = "moves", action: str = "") -> None:
+        """Save an edited list; copies move along. `ask`: show the moves first when there are
+        some ("moves"), always (merging and separating by hand), or not at all: the user has
+        just seen them and said yes (the merge dialog)."""
         self._say("Checking whether compressed copies have to move...")
         self.start(
             lambda token, _r: plan_edit(layout, cancel=token),
-            lambda plan: self.when_idle(lambda: self._planned(plan, update=False)),
+            lambda plan: self.when_idle(
+                lambda: self._planned(plan, update=False, ask=ask, action=action)
+            ),
             on_failed=self._failed,
         )
+
+    # --- Merging and separating ---
+
+    def check_matches(self) -> None:
+        """Offer the games that look like one, with what each merge would do."""
+        if self.busy or not self.session.ready or self.session.layout.needs_update:
+            return
+        layout = self.layout_shown
+
+        def work(token: CancelToken, _report: Report) -> list[tuple[MergePreview, bool]]:
+            return [
+                (preview_merge(layout, Merge(s.folders, s.name), cancel=token), s.likely)
+                for s in suggestions(layout)
+            ]
+
+        self._say("Working out what merging would move...")
+        self.start(
+            work,
+            lambda found: self.when_idle(lambda: self._choose_matches(found)),
+            on_failed=self._failed,
+        )
+
+    def _choose_matches(self, found: object) -> None:
+        assert isinstance(found, list)
+        self._say("")
+        if not found:
+            words = "No games look like the same one. You can still merge them by hand."
+            dialogs.show_info(self, "No matches", words)
+            return
+        merges = merge_dialogs.ask_merge(self, found, self._keep_apart)
+        self.session.reload()  # "Keep separate" may have changed the list
+        if merges:
+            try:
+                layout = merged_layout(self.session.layout, merges)
+            except SourcesError as exc:
+                self.show_error(exc)
+                return
+            self._save(layout, ask="no")
+
+    def _keep_apart(self, merge: Merge) -> bool:
+        try:
+            keep_apart(self.session.layout.out_dir, merge.folders)
+        except (SourcesError, LockError) as exc:
+            self.show_error(exc)
+            return False
+        return True
+
+    def merge_by_hand(self) -> None:
+        layout = merge_dialogs.ask_merge_by_hand(self, self.layout_shown)
+        if layout is not None:
+            self._save(layout, ask="always", action="Merge")
+
+    def separate(self, folder: Path) -> None:
+        layout = folder_dialogs.ask_separate(self, self.layout_shown, folder)
+        if layout is not None:
+            self._save(layout, ask="always", action="Separate")
 
     # --- Moving copies ---
 
@@ -286,10 +355,14 @@ class FolderPage(Page):
             on_failed=self._failed,
         )
 
-    def _planned(self, plan: object, *, update: bool) -> None:
+    def _planned(self, plan: object, *, update: bool, ask: Ask = "moves", action: str = "") -> None:
         assert isinstance(plan, MovePlan)
         self._say("")
-        if (plan.moves or update) and not folder_dialogs.ask_moves(self, plan, update=update):
+        wanted = ask == "always" or (ask == "moves" and bool(plan.moves or update))
+        title = f"{action} these folders?" if action else ""
+        if wanted and not folder_dialogs.ask_moves(
+            self, plan, update=update, title=title, action=action
+        ):
             self._rebuild()  # the drop-downs show again what is saved
             return
         self.start(

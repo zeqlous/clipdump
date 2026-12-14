@@ -55,6 +55,9 @@ def pick(monkeypatch: pytest.MonkeyPatch) -> Callable[[Path | None], None]:
 
     def choose(folder: Path | None) -> None:
         monkeypatch.setattr(dialogs, "ask_folder", lambda *_a, **_k: folder)
+        # "Change..." on the Folders page asks first what to switch to.
+        browse = folder_dialogs.BROWSE
+        monkeypatch.setattr(folder_dialogs, "ask_library", lambda *_a, **_k: browse)
 
     return choose
 

@@ -579,7 +579,7 @@ class CompressPage(Page):
         self.next_button.setVisible(view is View.DONE and not plan)
         self.next_button.setEnabled(any(r.status is Status.COMPRESSED for r in self._results))
         if view is not View.SETUP:
-            self.bar.say(f"Copies go to {self.session.out_dir}")
+            self.bar.say("Copies go to your output folder")
         elif not self.games.checked():
             self.bar.say("Nothing selected", "Tick the games you want to compress")
         else:

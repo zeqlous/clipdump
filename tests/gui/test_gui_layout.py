@@ -178,6 +178,11 @@ def test_no_page_cuts_text_at_the_default_size(
     page._show_results()
     page._show_view()
     check("compress, results")
+    page._view = View.DONE
+    page._show_view()
+    page.results.set_checked([row.key for row in page.results.rows[:3]])
+    assert page.ticked.isVisible() and page.ticked.targets.files
+    check("compress, results ticked")
 
     cut = window.page(edit.EditPage)
     assert isinstance(cut, edit.EditPage)
@@ -207,9 +212,15 @@ def test_no_page_cuts_text_at_the_default_size(
     check("quarantine, ready")
     held.games.opened.emit(held.games.rows[0].key)  # type: ignore[attr-defined]
     check("quarantine, one game")
+    assert held.ticked.targets.games == (held.game,)  # type: ignore[attr-defined]
+    held.clips.set_current(held.clips.rows[0].key)  # type: ignore[attr-defined]
+    held._show_actions()  # type: ignore[attr-defined]
+    assert held.ticked.targets.files == (held.clips.rows[0].key,)  # type: ignore[attr-defined]
+    check("quarantine, one clip")
     held.go_back()
     held.view.choose("held")  # type: ignore[attr-defined]
     held.held.set_checked([row.key for row in held.held.rows])  # type: ignore[attr-defined]
+    assert len(held.ticked.targets.files) == len(GAMES)  # type: ignore[attr-defined]
     check("quarantine, held")
 
     savings = next(p for p in window.pages if p.title == "Savings")

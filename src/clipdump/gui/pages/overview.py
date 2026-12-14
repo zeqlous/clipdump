@@ -49,7 +49,7 @@ from clipdump.gui.controls import (
 from clipdump.gui.pages.base import ActionBar, NextCard, Page
 from clipdump.gui.session import Session
 from clipdump.gui.steps import NAMES, Step, following, game_folders
-from clipdump.gui.table import Cell, Column, Row, Table, table_card
+from clipdump.gui.table import ROW_IN_DIALOG, Cell, Column, Row, Table, table_card
 from clipdump.gui.tasks import Report
 from clipdump.gui.theme import L, M, S
 from clipdump.gui.words import STATES, codec, moment, plural, size
@@ -128,6 +128,7 @@ class OverviewPage(Page):
     step = Step.REVIEW
     compress_wanted = Signal()  # the session's selection says what
     folders_wanted = Signal()
+    matches_wanted = Signal()
 
     def __init__(self, session: Session) -> None:
         super().__init__(session)
@@ -387,15 +388,51 @@ class OverviewPage(Page):
                 pairs += f"\nand {len(steps.matches) - 5} more"
             noun = "match" if review.similar == 1 else "matches"
             why = "These look like one game. Until they are merged, each keeps its own folder."
+            check = button("Check matches...", self.matches_wanted.emit)
             shown.append(notice(f"{review.similar:,} {noun} to check", text(why, wrap=True),
-                                text(pairs, wrap=True)))  # fmt: skip
+                                text(pairs, wrap=True), row(check, None)))  # fmt: skip
         stuck = review.blocked + review.unreadable
         if stuck:
             have = "clip is" if stuck == 1 else "clips are"
-            why = "Open a game and choose Problems to see why. They are left as they are."
+            why = "They are left as they are."
+            see = button("See which", self.show_blocked)
             shown.append(notice(f"{stuck:,} {have} blocked or could not be read",
-                                text(why, wrap=True)))  # fmt: skip
+                                text(why, wrap=True), row(see, None)))  # fmt: skip
         return shown
+
+    def show_blocked(self) -> None:
+        """Every clip that is blocked or cannot be read, with why."""
+        overview = self.session.overview
+        if overview is None:
+            return
+        stuck = (FileState.CONFLICT, FileState.UNREADABLE)
+        table = Table(
+            [Column("Clip"), Column("Why", stretch=True)],
+            row_height=ROW_IN_DIALOG,
+            sort=(0, False),
+        )
+        table.set_rows(
+            Row(
+                f.video.path,
+                (
+                    Cell(f"{f.video.game}: {f.video.path.name}", tip=str(f.video.path)),
+                    Cell(f.detail, tip=f.detail),
+                ),
+            )
+            for f in overview.files
+            if f.state in stuck
+        )
+        close = button("Close", kind="primary")
+        shown = dialogs.Dialog(
+            "Clips that are left alone",
+            text("Point at a reason to read all of it.", tone="text2"),
+            table_card(table),
+            buttons=(close,),
+            width=880,
+            parent=self,
+        )
+        close.clicked.connect(shown.accept)
+        dialogs.run(shown)
 
     def _show_steps(self) -> None:
         self._show_notices()

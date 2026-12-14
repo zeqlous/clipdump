@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
@@ -59,9 +60,19 @@ def test_a_missing_or_damaged_cache_is_no_scan(tmp_path: Path) -> None:
     layout = made(tmp_path).layout
     cache = tmp_path / "scan.json"
     assert overview_cache.load(cache, layout, PRESET) is None
-    for content in ("{", '{"version": 99}', '{"version": 1}', "[]"):
+    for content in ("{", '{"version": 99}', '{"version": 2}', "[]"):
         cache.write_text(content, encoding="utf-8")
         assert overview_cache.load(cache, layout, PRESET) is None
+
+
+def test_a_scan_saved_by_0_5_is_not_shown(tmp_path: Path) -> None:
+    """It can call a clip blocked because "another game is already called ..."."""
+    overview = made(tmp_path)
+    cache = tmp_path / "scan.json"
+    overview_cache.save(cache, overview)
+    data = json.loads(cache.read_text(encoding="utf-8"))
+    cache.write_text(json.dumps({**data, "version": 1}), encoding="utf-8")
+    assert overview_cache.load(cache, overview.layout, PRESET) is None
 
 
 def test_each_output_folder_has_its_own_file(tmp_path: Path) -> None:

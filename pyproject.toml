@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "clipdump"
-version = "0.5.1"
+version = "0.6.0"
 description = "Compress, verify, and organize large libraries of gameplay clips."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -31,6 +31,7 @@ gui = [
 dev = [
     "pytest>=8.0",
     "pytest-qt>=4.4",
+    "pytest-timeout>=2.3",
     "ruff>=0.6",
     "pyright>=1.1.380",
     "PySide6>=6.7",
@@ -56,9 +57,17 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+# A hung test must fail, not wait for ever. 120 s in one test prints every thread's stack; 300 s
+# fails it. The "thread" method is the only one that works on Windows (no SIGALRM there): a timer
+# thread dumps the stacks and ends the whole pytest process, so the rest of the run is lost,
+# but it works even when the main thread is stuck inside Qt's event loop or a blocking read.
+faulthandler_timeout = 120
+timeout = 300
+timeout_method = "thread"
 markers = [
     "hardware: needs a hardware encoder (NVENC/AMF/QSV); skipped when unavailable",
     "slow: encodes or decodes real video with ffmpeg; left out before a commit (-m \"not slow\")",
+    "recycle_bin: puts a temp file into this machine's Recycle Bin; only with -m recycle_bin",
 ]
 
 [tool.pyright]

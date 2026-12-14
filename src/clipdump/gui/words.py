@@ -16,6 +16,7 @@ STATES: dict[FileState, tuple[str, str]] = {
     FileState.COMPRESSED: ("Compressed", "good"),
     FileState.REPLACED: ("Compressed, original replaced", "good"),
     FileState.SKIPPED: ("Already small enough", "text2"),
+    FileState.EXCLUDED: ("Excluded", "text2"),
     FileState.LARGER: ("Not smaller, kept as is", "warn"),
     FileState.FAILED: ("Failed", "error"),
     FileState.CONFLICT: ("Blocked by another file", "error"),
@@ -76,7 +77,9 @@ def outcome(result: FileResult) -> tuple[str, str]:
     """A result in a few words that always fit in a table, and its color. The full reason
     (`result.detail`) is shown when the row is opened."""
     words, tone = RESULTS[result.status]
-    if result.status is Status.FAILED:
+    if result.status is Status.SKIPPED and result.video.excluded:
+        words = STATES[FileState.EXCLUDED][0]
+    elif result.status is Status.FAILED:
         check = result.detail.removeprefix("verification failed: ").split(":")[0]
         words = f"Failed: {FAILED_CHECKS[check]}" if check in FAILED_CHECKS else "Failed, see why"
     return words, tone

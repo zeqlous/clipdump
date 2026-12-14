@@ -6,9 +6,11 @@ pytest's temp directory, so the repo stays small and every run is reproducible.
 
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -25,6 +27,37 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 _FONTS = Path(os.environ.get("WINDIR", "C:\\Windows")) / "Fonts"
 if _FONTS.is_dir():
     os.environ.setdefault("QT_QPA_FONTDIR", str(_FONTS))
+
+
+class _NoInput(io.StringIO):
+    """stdin for tests: reading it would wait for a person, so it fails at once instead."""
+
+    def read(self, size: int | None = -1, /) -> str:
+        raise AssertionError("a test read from stdin; give it an answer (monkeypatch input)")
+
+    def readline(self, size: int | None = -1, /) -> str:
+        raise AssertionError("a test read from stdin; give it an answer (monkeypatch input)")
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Tests that change something outside pytest's temp folder run only when asked for by
+    marker. A plain `-m "not slow"` must not count as asking, so the name is looked for."""
+    asked = str(config.getoption("-m"))
+    if "recycle_bin" in asked and "not recycle_bin" not in asked:
+        return
+    skip = pytest.mark.skip(reason="uses the real Recycle Bin; run with -m recycle_bin")
+    for item in items:
+        if item.get_closest_marker("recycle_bin") is not None:
+            item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def no_waiting_for_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`input()` reads stdin, so stdin never waits for a person. A test that needs an answer
+    patches `input` or `sys.stdin` itself (a later monkeypatch wins; Typer's CliRunner swaps
+    stdin for its own `input=` while it runs)."""
+    monkeypatch.setattr(sys, "stdin", _NoInput())
+
 
 # 2024-01-15 12:00:00 UTC. Deliberately old, so tests can tell "mtime preserved"
 # apart from "mtime is now".

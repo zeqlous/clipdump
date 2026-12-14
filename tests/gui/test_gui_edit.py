@@ -16,11 +16,11 @@ from clipdump.core.presets import Encoder
 from clipdump.gui import dialogs, theme
 from clipdump.gui.pages import edit
 from clipdump.gui.pages.edit import EditPage, suggest_output
-from clipdump.gui.player import MIN_ZOOM_MS, zoom_window
 from clipdump.gui.session import Session
+from clipdump.gui.timeline import MIN_ZOOM_MS, zoom_window
 
 from .conftest import Shown
-from .support import cut_texts, press
+from .support import cut_texts
 
 CPU_ONLY = HardwareReport(listed=frozenset({Encoder.CPU}), working=frozenset({Encoder.CPU}))
 
@@ -351,7 +351,8 @@ def test_a_new_time_does_not_lay_the_page_out_again(
     qapp.removeEventFilter(spy)
     assert spy.count == 0
     assert player.time_label.size() == size
-    needed = player.time_label.fontMetrics().horizontalAdvance(player.time_label.text())
+    lines = player.time_label.text().split("\n")
+    needed = max(player.time_label.fontMetrics().horizontalAdvance(line) for line in lines)
     assert needed <= size.width()
 
 
@@ -411,9 +412,10 @@ def test_play_selection_stops_at_the_end_mark(
     open_clip(qtbot, page, clip_keyframes)
     player = page.player
     qtbot.waitUntil(lambda: player.duration > 0, timeout=10_000)
-    assert not player.selection_button.isEnabled()  # nothing marked
+    selection = player.actions_by_name["selection"]
+    assert not selection.isEnabled()  # nothing marked
     player.set_marks(1.0, 1.6)
-    press(player, "Play selection")
+    selection.trigger()
     playing = player.player.PlaybackState.PlayingState
     qtbot.waitUntil(lambda: player.player.playbackState() != playing, timeout=20_000)
     assert abs(player.position - 1.6) < 0.01
@@ -480,8 +482,8 @@ def test_long_clips_get_a_note_and_are_not_refused(
     assert not player.long_note.isHidden()
     player.set_marks(60.0, 90.0)
     player.zoom_to_selection()
-    assert player.range_label.text() == "Showing 0:57.000 to 1:33.000"
-    assert player.zoom_out_button.isEnabled()
+    assert (player.view_start.text(), player.view_end.text()) == ("0:57.000", "1:33.000")
+    assert not player.strip.isHidden() and player.actions_by_name["show_all"].isEnabled()
     QApplication.processEvents()
     qtbot.wait(20)
     assert cut_texts(page) == []
@@ -497,6 +499,9 @@ def test_nothing_is_cut(
     page.show()
     open_clip(qtbot, page, clip_keyframes)
     page.player.set_marks(1.5, 4.0)
+    page.player.zoom_to_selection()  # the strip, "Show all" and no hint any more
+    assert cut_texts(page) == []
+    page.player.timeline.set_view(None)
     for view in ("same", "share"):
         page.make.choose(view)
         page.saved = clip_keyframes

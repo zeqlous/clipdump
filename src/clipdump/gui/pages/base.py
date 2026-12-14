@@ -11,8 +11,9 @@ from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QFrame, QScrollArea, QVBoxLayout, QWidget
 
 from clipdump.gui import dialogs
-from clipdump.gui.controls import Item, column, row, set_text, text
+from clipdump.gui.controls import Badge, Item, box, column, row, set_text, text
 from clipdump.gui.session import Session
+from clipdump.gui.steps import Card, Step
 from clipdump.gui.tasks import Task, Work
 from clipdump.gui.theme import XL, XS, XXL, L, M, S
 
@@ -37,6 +38,31 @@ class ActionBar(QFrame):
         self.summary.setVisible(bool(summary))
         self.note.setText(note)
         self.note.setVisible(bool(note))
+
+
+class NextCard(QFrame):
+    """What comes after a finished step. Its button is the page's main button, in the bar."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.badge = Badge(1)
+        self.heading = text("", "strong")
+        self.detail = text("", "small", wrap=True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        words = column(self.heading, self.detail, gap=XS)
+        layout.addWidget(box("card", self.badge, (words, 1), gap=M, margin=(L, M, L, M),
+                             horizontal=True))  # fmt: skip
+        self.hide()
+
+    def show_card(self, card: Card | None) -> None:
+        self.setVisible(card is not None)
+        if card is None:
+            return
+        self.badge.number = int(card.step)
+        self.badge.show_look("idle")
+        self.heading.setText(card.title)
+        self.detail.setText(card.detail)
 
 
 class PageScroll(QScrollArea):
@@ -77,8 +103,10 @@ class PageScroll(QScrollArea):
 
 class Page(QWidget):
     busy_changed = Signal(bool)
+    step_wanted = Signal(object)  # a Step (gui/steps.py) to go to
 
     title = ""
+    step = 0  # 1 to 4 for the pages that are one of the four steps
 
     def __init__(self, session: Session) -> None:
         super().__init__()
@@ -106,6 +134,8 @@ class Page(QWidget):
         self.title_label = text(title, "title")
         self.purpose_label = text(purpose, tone="text2", wrap=True)
         head: list[Item] = [crumb] if crumb is not None else []
+        if self.step:
+            head.append(text(f"Step {self.step} of {len(Step)}", "small", "accent"))
         head += [row(self.title_label, None, *right, gap=S), self.purpose_label]
         body = QWidget()
         body_layout = column(column(*head, gap=XS), *content, gap=gap, margin=(XXL, XL, XXL, XL))

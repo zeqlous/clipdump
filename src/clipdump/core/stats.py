@@ -5,6 +5,9 @@ UI-free and read-only. The aggregation functions are pure (snapshots in, figures
 `build_report` is the thin layer that reads them from a vault, and `savings_of` works on a
 scan (`overview.py`), which sees the files as they are now.
 
+Snapshots are kept per game folder, and added up under the name each folder has today. So old
+numbers follow when games are merged or separated.
+
 A snapshot holds only the games a run looked at completely, so one snapshot is not the size of
 everything. The history therefore keeps every game's last known numbers and adds them up at
 each point in time.
@@ -39,10 +42,15 @@ class HistoryPoint:
 @dataclass(frozen=True, slots=True)
 class StatsReport:
     taken_at: datetime  # of the latest snapshot
-    games: tuple[GameSnapshot, ...]  # the last known numbers of each selected game
+    parts: tuple[tuple[GameSnapshot, ...], ...]  # per selected game, the last of each folder
     totals: GameSnapshot
     history: tuple[HistoryPoint, ...]  # newest first
     runs: tuple[RunRecord, ...]  # compress runs, newest first, that worked on these games
+
+    @property
+    def games(self) -> tuple[GameSnapshot, ...]:
+        """One row per game: its folders added up. `folder` is the first of them."""
+        return tuple(map(add_up, self.parts))
 
     @property
     def elapsed(self) -> float:
@@ -67,6 +75,21 @@ def total(games: Iterable[GameSnapshot], name: str = "Total") -> GameSnapshot:
         replaced_source_bytes=sum(g.replaced_source_bytes for g in rows),
         replaced_bytes=sum(g.replaced_bytes for g in rows),
     )
+
+
+def add_up(folders: Sequence[GameSnapshot]) -> GameSnapshot:
+    """The folders of one game as one row."""
+    return replace(total(folders, folders[0].game), folder=folders[0].folder)
+
+
+def by_game(rows: Iterable[GameSnapshot], layout: Layout | None) -> list[tuple[GameSnapshot, ...]]:
+    """Rows of game folders, put together by game. Without a layout the names are those of
+    long ago, which say nothing about today's games, so every row stays alone."""
+    found: dict[str, list[GameSnapshot]] = {}
+    for index, row in enumerate(rows):
+        alone = layout is None or not row.folder or layout.name_of(Path(row.folder)).problem
+        found.setdefault(f"/{index}" if alone else row.game.casefold(), []).append(row)
+    return [tuple(group) for group in found.values()]
 
 
 def select_games(games: Iterable[GameSnapshot], game: str | None) -> list[GameSnapshot]:
@@ -179,13 +202,16 @@ def build_report(
     if not snapshots:
         return None
     everything = list(_states(snapshots)[0][1].values())
-    games = sorted(
-        select_games(everything, game), key=lambda g: (-g.source_bytes, g.game.casefold())
-    )
-    if game is not None and not games:
+    selected = select_games(everything, game)
+    if game is not None and not selected:
         known = ", ".join(sorted({g.game for g in everything}, key=str.casefold))
         raise StatsError(f"no game named {game!r} in the snapshots (games: {known})")
-    folders = {g.folder for g in games if g.folder}
+    folders = {g.folder for g in selected if g.folder}
+    parts = [
+        tuple(sorted(group, key=lambda g: g.folder.casefold()))
+        for group in by_game(selected, layout)
+    ]
+    parts.sort(key=lambda group: (-total(group).source_bytes, group[0].game.casefold()))
     runs = [
         run
         for run in vault.compress_runs()
@@ -194,8 +220,8 @@ def build_report(
     ]
     return StatsReport(
         taken_at=snapshots[0].taken_at,
-        games=tuple(games),
-        totals=total(games),
+        parts=tuple(parts),
+        totals=total(selected),
         history=tuple(history(snapshots, game)[:history_limit]),
         runs=tuple(runs),
     )
@@ -264,7 +290,7 @@ def total_savings(parts: Iterable[Savings]) -> Savings:
 def savings_of_report(report: StatsReport, entries: Iterable[Entry]) -> Savings:
     """From the last snapshots plus the quarantine manifests, without scanning."""
     t = report.totals
-    folders = {g.folder for g in report.games}
+    folders = {g.folder for part in report.parts for g in part}
     saved = t.saved_bytes
     freed = sum(
         e.original_bytes - e.replacement_bytes
@@ -282,12 +308,13 @@ def savings_of_report(report: StatsReport, entries: Iterable[Entry]) -> Savings:
     )
 
 
-# The six groups every clip falls into, for "Clips by status".
+# The groups every clip falls into, for "Clips by status".
 STATUS_GROUPS: Mapping[str, tuple[FileState, ...]] = {
     "Not compressed yet": (FileState.TO_DO,),
     "Compressed, original still there": (FileState.COMPRESSED,),
     "Compressed, original replaced": (FileState.REPLACED,),
     "Already small enough": (FileState.SKIPPED,),
+    "Excluded": (FileState.EXCLUDED,),
     "Did not get smaller": (FileState.LARGER,),
     "Failed or blocked": (FileState.FAILED, FileState.CONFLICT, FileState.UNREADABLE),
 }
@@ -302,11 +329,16 @@ def count_by_status(files: Iterable[FileStatus]) -> dict[str, int]:
 class GameSavings:
     """One game on the Savings page."""
 
-    folder: str
+    folders: tuple[str, ...]
     game: str
     savings: Savings
     larger: int
     failed: int
+
+    @property
+    def folder(self) -> str:
+        """Its first folder: what a list can know the game by."""
+        return next(iter(self.folders), "")
 
 
 def savings_by_game(
@@ -318,7 +350,11 @@ def savings_by_game(
         by_folder.setdefault(status.video.game_folder, []).append(status)
     return [
         GameSavings(
-            str(g.folder), g.game, savings_of(by_folder.get(g.folder, [])), g.larger, g.failed
+            tuple(map(str, g.folders)),
+            g.game,
+            savings_of(f for folder in g.folders for f in by_folder.get(folder, [])),
+            g.larger,
+            g.failed,
         )
         for g in games
     ]
@@ -329,11 +365,11 @@ def savings_by_game_of_report(report: StatsReport, entries: Iterable[Entry]) -> 
     held = list(entries)
     return [
         GameSavings(
-            g.folder,
-            g.game,
-            savings_of_report(replace(report, games=(g,), totals=total([g])), held),
-            g.larger,
-            g.failed,
+            tuple(g.folder for g in part),
+            part[0].game,
+            savings_of_report(replace(report, parts=(part,), totals=total(part)), held),
+            sum(g.larger for g in part),
+            sum(g.failed for g in part),
         )
-        for g in report.games
+        for part in report.parts
     ]

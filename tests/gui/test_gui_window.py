@@ -15,6 +15,7 @@ from clipdump.core.overview import LibraryOverview
 from clipdump.core.sources import Kind, Layout, save_layout
 from clipdump.gui import theme
 from clipdump.gui.main_window import MainWindow
+from clipdump.gui.pages.edit import EditPage
 from clipdump.gui.pages.overview import OverviewPage
 from clipdump.gui.pages.settings import SettingsPage
 from clipdump.gui.session import Session
@@ -53,6 +54,16 @@ def test_no_page_cuts_text_or_scrolls_sideways_at_the_smallest_size(
         body = page.scroller.widget()
         assert body is not None
         assert body.minimumSizeHint().width() <= page.scroller.viewport().width(), page.title
+    # The player's row with the longest times it can show: an hour, zoomed in.
+    window.show_page(EditPage)
+    edit_page = window.page(EditPage)
+    assert isinstance(edit_page, EditPage)
+    player = edit_page.player
+    player._duration_changed(3_600_000)
+    player._show_position(3_599_999)
+    player.timeline.zoom_in()
+    QApplication.processEvents()
+    assert cut_texts(window) == [], "player, one hour, zoomed"
     assert window.size() == window.minimumSize()  # no page forced it wider
     assert shown.errors == []
     window.close()
@@ -92,7 +103,7 @@ def test_the_focus_ring_is_for_the_keyboard(qtbot: QtBot, session: Session) -> N
     window = MainWindow(session)
     qtbot.addWidget(window)
     window.show()
-    open_page, other = window.nav[window.stack.currentIndex()], window.nav[0]
+    open_page, other = window.nav[window.stack.currentIndex()], window.nav[1]
     assert open_page.property("ring") != "true"  # opened, not tabbed to
     other.setFocus(Qt.FocusReason.TabFocusReason)
     QApplication.sendEvent(other, QFocusEvent(QEvent.Type.FocusIn, Qt.FocusReason.TabFocusReason))

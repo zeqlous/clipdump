@@ -29,6 +29,7 @@ from clipdump.core.quarantine import PurgeRefused, QuarantineError, ReplaceRefus
 from clipdump.core.scan import ScanError
 from clipdump.core.sources import SourcesError
 from clipdump.core.stats import StatsError
+from clipdump.core.undo import UndoError
 from clipdump.core.vault import VaultError
 from clipdump.gui.controls import Item, column, row, text
 from clipdump.gui.theme import XL, L, S
@@ -45,6 +46,7 @@ _EXPECTED: tuple[type[BaseException], ...] = (
     EncoderUnavailableError,
     StatsError,
     ProbeError,
+    UndoError,
     OSError,
     ValueError,
 )

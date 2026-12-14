@@ -21,10 +21,15 @@ VIDEO_EXTENSIONS = frozenset(
 # hold HEVC plus any number of audio tracks with their metadata.
 KEEP_CONTAINERS = frozenset({".mp4", ".mkv", ".mov", ".m4v"})
 
+# Where a recorder keeps unfinished footage, beside the finished clips: Radeon ReLive's buffer for
+# instant replay. (NVIDIA's lies in the Windows temp folder, under no name that is known here.)
+RECORDER_DIRS = frozenset({"replay_cache"})
 # Windows system folders that can appear at the root of a drive, and clipdump's own folders.
-SKIP_DIRS = frozenset(
+SYSTEM_DIRS = frozenset(
     {"$recycle.bin", "system volume information", QUARANTINE_DIRNAME, VAULT_DIRNAME}
 )
+# Never looked into when finding games and clips.
+SKIP_DIRS = SYSTEM_DIRS | RECORDER_DIRS
 
 
 def path_key(path: Path | str) -> str:

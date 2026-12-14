@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import shutil
 import subprocess
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -112,6 +113,38 @@ def test_the_choice_of_the_overview_page_arrives_ticked(qtbot: QtBot, ready: Ses
     assert page.games.shown(one)[1] == "1"
 
 
+def test_a_game_with_two_folders_is_one_row(
+    qtbot: QtBot, ready: Session, library: Path, tmp_path: Path
+) -> None:
+    one, twin = game(ready, "Game One"), (tmp_path / "Old" / "Game One").resolve()
+    twin.mkdir(parents=True)
+    (twin / "old.mp4").write_bytes((library / "Game One" / "clip a.mp4").read_bytes())
+    save_layout(ready.layout.with_source(twin, Kind.GAME))
+    ready.reload()
+    ready.set_overview(build_overview(ready.layout.out_dir, get_preset("balanced")))
+    page = open_page(qtbot, ready)
+    assert len(page.games.rows) == 2
+    key = game(ready, "Game One")
+    page.games.set_checked([key])
+    assert set(page.selection()) == {one, twin}
+    assert page.bar.summary.text().startswith("3 clips from 1 game")
+    ready.select((twin / "old.mp4",))  # one clip of the second folder
+    assert page.selection() == (twin / "old.mp4",) and page.games.checked() == [key]
+
+
+@pytest.mark.slow
+def test_ticking_a_collections_loose_clips_compresses_only_those(
+    qtbot: QtBot, ready: Session, library: Path, out: Path
+) -> None:
+    shutil.copy2(library / "Game One" / "clip a.mp4", library / "loose.mp4")
+    ready.set_overview(build_overview(out, get_preset("balanced")))
+    page = open_page(qtbot, ready)
+    page.games.set_checked([library.resolve()])
+    assert page.bar.summary.text().startswith("1 clip from 1 game")
+    run(qtbot, page, dry_run=False)
+    assert copies(out) == [f"{library.name}/loose.mp4"]
+
+
 def test_every_quality_shows_what_it_would_save(qtbot: QtBot, ready: Session) -> None:
     page = open_page(qtbot, ready)
     page.games.set_checked([game(ready, "Game One")])
@@ -137,7 +170,7 @@ def test_clips_that_did_not_get_smaller_need_the_retry_setting(
     before = int(page.games.shown(anno)[1])
     page.retry_larger.setChecked(True)
     assert ready.overview is not None
-    larger = [f for f in ready.overview.files_of(anno) if f.state is FileState.LARGER]
+    larger = [f for f in ready.overview.pick([anno]) if f.state is FileState.LARGER]
     assert larger and int(page.games.shown(anno)[1]) == before + len(larger)
 
 

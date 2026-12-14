@@ -7,15 +7,16 @@ save and move nothing themselves.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from PySide6.QtWidgets import QDialog, QLineEdit, QWidget
+from PySide6.QtWidgets import QDialog, QFrame, QLineEdit, QWidget
 
 from clipdump.core.migrate import MovePlan, OldLayout
 from clipdump.core.setup import AddPreview, FoundGame, preview_add
-from clipdump.core.sources import Detection, Kind, Layout, SourcesError
+from clipdump.core.sources import Detection, Kind, Layout, SourcesError, suggest_name
 from clipdump.gui.controls import (
     Choice,
     ElidedText,
@@ -31,8 +32,9 @@ from clipdump.gui.controls import (
     text,
 )
 from clipdump.gui.dialogs import Dialog
+from clipdump.gui.merge_dialogs import ScrollList
 from clipdump.gui.table import ROW_IN_DIALOG, Cell, Column, Row, Table, table_card
-from clipdump.gui.theme import XS, L, M, S
+from clipdump.gui.theme import XL, XS, L, M, S
 from clipdump.gui.words import plural
 
 # --- Adding a folder --------------------------------------------------------------------------
@@ -161,7 +163,8 @@ def _add_note(preview: AddPreview) -> str:
 
 class NameDialog(Dialog):
     """Asks for a game's folder name in the output folder, and only accepts a free one. With a
-    `rival`, it explains that two folders have the same name."""
+    `rival`, it explains that two folders have the same name. With `separate`, the folder is
+    taken out of the game it shares; otherwise naming a folder of a shared game renames all."""
 
     def __init__(
         self,
@@ -171,8 +174,16 @@ class NameDialog(Dialog):
         *,
         rival: Path | None = None,
         no_label: str = "Cancel",
+        separate: bool = False,
         parent: QWidget | None = None,
     ) -> None:
+        now = layout.name_of(folder)
+        shared = not now.problem and len(layout.folders_called(now.name)) > 1
+        self.apply: Callable[[str], Layout] = lambda name: layout.with_name(folder, name)
+        if separate:
+            self.apply = lambda name: layout.separated(folder, name)
+        elif shared and rival is None:
+            self.apply = lambda name: layout.merged([folder], name)
         self.before = layout
         self.folder = folder
         self.result_layout: Layout | None = None
@@ -199,8 +210,15 @@ class NameDialog(Dialog):
                 ),
             ]
             caption = "New"
+        elif separate:
+            title, caption = f"Separate {folder.name} from {now.name}", "Game folder"
+            why = (
+                "This folder gets a game of its own, and its compressed copies move there. The "
+                f"other folders stay {now.name}."
+            )
+            content = [text(why, wrap=True)]
         else:
-            title, caption = f"Rename {layout.name_of(folder).name}", "Game folder"
+            title, caption = f"Rename {now.name}", "Game folder"
         super().__init__(
             title,
             *content,
@@ -226,7 +244,7 @@ class NameDialog(Dialog):
 
     def _check(self) -> None:
         try:
-            self.result_layout = self.before.with_name(self.folder, self.edit.text().strip())
+            self.result_layout = self.apply(self.edit.text().strip())
         except SourcesError as exc:
             self.result_layout = None
             set_text(self.problem, _plain(str(exc)))
@@ -268,7 +286,15 @@ class KindDialog(Dialog):
 class MovesDialog(Dialog):
     """Shows every compressed copy that would move, before any does."""
 
-    def __init__(self, plan: MovePlan, *, update: bool, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        plan: MovePlan,
+        *,
+        update: bool,
+        title: str = "",
+        action: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
         self.plan = plan
         out = plan.out_dir
         self.table = Table(
@@ -296,10 +322,11 @@ class MovesDialog(Dialog):
                 )
             )
         else:
-            title = "Move compressed copies"
-            content.append(
-                text("This change gives some compressed copies another folder.", wrap=True)
-            )
+            title = title or "Move compressed copies"
+            if count:
+                content.append(
+                    text("This change gives some compressed copies another folder.", wrap=True)
+                )
         facts: list[Item] = [
             text("Your recordings and the quarantine are not touched."),
             text("Nothing is compressed again, overwritten or deleted."),
@@ -323,7 +350,7 @@ class MovesDialog(Dialog):
                 )
             )
         label = f"Move {count:,} {'copy' if count == 1 else 'copies'}" if count else "Update"
-        self.go_button = button(label, self.accept, kind="primary")
+        self.go_button = button(action or label, self.accept, kind="primary")
         super().__init__(
             title,
             *content,
@@ -377,6 +404,107 @@ class InterruptedDialog(Dialog):
         self.accept()
 
 
+# --- Changing the library ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class UsedFolder:
+    """An output folder used before, in words."""
+
+    out: Path
+    summary: str
+    there: bool
+    last_used: str = ""
+
+
+BROWSE = "browse"
+
+
+class LibraryDialog(Dialog):
+    """Switching to another output folder: what stays behind, and the folders used before."""
+
+    def __init__(
+        self,
+        out: Path | None,
+        copies: int | None,
+        used: Sequence[UsedFolder],
+        forget: Callable[[Path], None],
+        parent: QWidget | None = None,
+    ) -> None:
+        self.answer: Path | str | None = None
+        self._forget = forget
+        content: list[Item] = []
+        if out is not None:
+            what = "The compressed copies"
+            if copies is not None:
+                what = plural(copies, "compressed copy")
+            stay = "stays" if copies == 1 else "stay"
+            content += [
+                text(f"{what} {stay} in", wrap=True),
+                ElidedText(str(out), "strong"),
+                text(
+                    "Nothing moves. In the new folder, your clips count as not compressed.",
+                    wrap=True,
+                ),
+            ]
+        self.list: ScrollList | None = None
+        if used:
+            self.list = ScrollList(*(self._card(entry) for entry in used))
+            content += [text("Used before", "section"), self.list]
+        browse = button("Choose another folder...", lambda: self._choose(BROWSE), kind="primary")
+        super().__init__(
+            "Change your library",
+            *content,
+            buttons=(button("Cancel", self.reject), browse),
+            width=720,
+            parent=parent,
+        )
+
+    def _card(self, entry: UsedFolder) -> QFrame:
+        use = button("Use", lambda: self._choose(entry.out))
+        use.setEnabled(entry.there)
+        remove = button(
+            "Remove from list", kind="link", tip="Only forgets it here. No file is touched."
+        )
+        items: list[Item] = [
+            row((ElidedText(entry.out.name or str(entry.out), "strong"), 1), remove, use),
+            ElidedText(str(entry.out), "small", "text2"),
+            text(entry.summary, tone="text" if entry.there else "warn", wrap=True),
+        ]
+        if entry.last_used:
+            items.append(text(entry.last_used, "small"))
+        shown = card(*items, gap=XS)
+
+        def forget() -> None:
+            self._forget(entry.out)
+            shown.hide()
+            self.fit()
+
+        remove.clicked.connect(lambda _on: forget())
+        return shown
+
+    def _choose(self, answer: Path | str) -> None:
+        self.answer = answer
+        self.accept()
+
+    def fit(self) -> None:
+        if self.list is not None:
+            self.list.fit_to(self.width() - 2 * XL - S)
+        super().fit()
+
+
+def ask_library(
+    parent: QWidget | None,
+    out: Path | None,
+    copies: int | None,
+    used: Sequence[UsedFolder],
+    forget: Callable[[Path], None],
+) -> Path | str | None:
+    """A folder used before, `BROWSE` to pick one, or None: keep the library."""
+    dialog = LibraryDialog(out, copies, used, forget, parent)
+    return dialog.answer if dialog.exec() == QDialog.DialogCode.Accepted else None
+
+
 # --- What the Folders page calls (tests replace these) ------------------------------------------
 
 
@@ -403,13 +531,22 @@ def ask_rename(parent: QWidget | None, layout: Layout, folder: Path) -> Layout |
     return dialog.result_layout if dialog.exec() == QDialog.DialogCode.Accepted else None
 
 
+def ask_separate(parent: QWidget | None, layout: Layout, folder: Path) -> Layout | None:
+    suggestion = suggest_name(layout, folder)
+    dialog = NameDialog(layout, folder, suggestion, separate=True, parent=parent)
+    return dialog.result_layout if dialog.exec() == QDialog.DialogCode.Accepted else None
+
+
 def ask_kind(parent: QWidget | None, old: OldLayout) -> Kind | None:
     dialog = KindDialog(old, parent)
     return dialog.kinds.kind if dialog.exec() == QDialog.DialogCode.Accepted else None
 
 
-def ask_moves(parent: QWidget | None, plan: MovePlan, *, update: bool) -> bool:
-    return MovesDialog(plan, update=update, parent=parent).exec() == QDialog.DialogCode.Accepted
+def ask_moves(
+    parent: QWidget | None, plan: MovePlan, *, update: bool, title: str = "", action: str = ""
+) -> bool:
+    dialog = MovesDialog(plan, update=update, title=title, action=action, parent=parent)
+    return dialog.exec() == QDialog.DialogCode.Accepted
 
 
 def ask_interrupted(parent: QWidget | None, out_dir: Path) -> Interrupted:

@@ -25,7 +25,7 @@ from clipdump.core.cancel import CancelToken
 from clipdump.core.encoder import AudioMode, EncodeOptions, Progress
 from clipdump.core.hwdetect import HardwareReport, detect_encoders, resolve_encoder
 from clipdump.core.lock import output_lock
-from clipdump.core.overview import FileStatus, for_preset, work_in
+from clipdump.core.overview import FileState, FileStatus, for_preset, work_in
 from clipdump.core.presets import Encoder, Preset, get_preset
 from clipdump.core.quarantine import MoveResult, PurgeReport, log_to_vault, purge
 from clipdump.core.scan import VideoFile
@@ -33,6 +33,7 @@ from clipdump.core.units import format_duration, format_size
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.core.verify import VerifyOptions
 from clipdump.gui import dialogs
+from clipdump.gui.clip_actions import ClipActions, Targets, targets_of
 from clipdump.gui.controls import (
     Choice,
     ElidedText,
@@ -55,8 +56,9 @@ from clipdump.gui.controls import (
     text,
     tiles,
 )
-from clipdump.gui.pages.base import ActionBar, Page
+from clipdump.gui.pages.base import ActionBar, NextCard, Page
 from clipdump.gui.session import Session
+from clipdump.gui.steps import NAMES, Step, following
 from clipdump.gui.table import Cell, Column, Row, Table, table_card
 from clipdump.gui.tasks import Report
 from clipdump.gui.theme import XL, XS, XXL, M, S
@@ -174,7 +176,8 @@ def _run_locked(
 
 
 class CompressPage(Page):
-    title = "Compress"
+    title = NAMES[Step.COMPRESS]
+    step = Step.COMPRESS
     overview_wanted = Signal()
     replace_wanted = Signal()
 
@@ -208,25 +211,31 @@ class CompressPage(Page):
         )
         self.cancel_button = button("Cancel", self._cancel)
         self.more_button = button("Compress more", self.show_setup)
-        self.next_button = button(
-            "See what can be replaced", self.replace_wanted.emit, kind="primary"
-        )
+        self.next_button = button("Go to Free up space", self.replace_wanted.emit, kind="primary")
+        self.missing_button = button("", self._go_missing, kind="primary")
+        self._missing = Step.ADD  # where `missing_button` leads
+        self.next_card = NextCard()
+        self.ticked = ClipActions(self)
+        self.ticked.changed.connect(self._acted)
         self.bar = ActionBar(
             self.cancel_button,
             self.more_button,
             self.preview_button,
             self.start_button,
             self.next_button,
+            self.missing_button,
         )
         self.compose(
             self.title, PURPOSE, self.notice_box, (self.setup_box, 1), (self.run_box, 1),
-            bar=self.bar,
+            self.ticked, self.next_card, bar=self.bar,
         )  # fmt: skip
 
         session.overview_changed.connect(self._fill)
         session.folders_changed.connect(self._fill)
         session.selection_changed.connect(self._new_selection)
+        session.steps_changed.connect(self._show_bar)
         self.busy_changed.connect(lambda _busy: self._show_bar())
+        self.busy_changed.connect(self._ended)
         self.show_setup()
 
     def _build_setup(self) -> None:
@@ -324,9 +333,10 @@ class CompressPage(Page):
         self.result_filter = Segments([("All", "all"), ("Problems", "problems")])
         self.result_filter.changed.connect(lambda _v: self._show_results())
         self.results = Table(
-            RESULT_COLUMNS, opens=True, sortable=False, empty="Nothing here."
+            RESULT_COLUMNS, mode="check", opens=True, sortable=False, empty="Nothing here."
         )  # fmt: skip
         self.results.opened.connect(self._show_detail)
+        self.results.checked_changed.connect(self._show_actions)
         below = column(
             row(self.result_filter, None, text("Newest first", "small")),
             (table_card(self.results), 1),
@@ -354,6 +364,10 @@ class CompressPage(Page):
         if not self.busy:
             self.show_setup()
 
+    def _ended(self, busy: bool) -> None:
+        if not busy:
+            self.session.set_running(Step.COMPRESS, None)
+
     def show_setup(self) -> None:
         """Back to the choices."""
         if self._view is View.DONE and not self._dry_run and self._asked is not None:
@@ -366,15 +380,17 @@ class CompressPage(Page):
         self._show_view()
 
     def _picked(self) -> dict[Path, list[FileStatus]]:
-        """The clips behind every row: those chosen on the Overview page, or everything."""
+        """The clips behind every row (known by the game's first folder): those chosen on the
+        Review library page, or everything."""
         overview = self.session.overview
         if overview is None:
             return {}
         chosen = self.session.selection
         files = overview.pick(chosen) if chosen else list(overview.files)
+        first = {folder: game.folder for game in overview.games for folder in game.folders}
         games: dict[Path, list[FileStatus]] = {}
         for status in files:
-            games.setdefault(status.video.game_folder, []).append(status)
+            games.setdefault(first[status.video.game_folder], []).append(status)
         return games
 
     def _fill(self) -> None:
@@ -389,7 +405,10 @@ class CompressPage(Page):
             if not work.clips and not chosen:
                 continue
             cells = (
-                Cell(files[0].video.game, tip=str(folder)),
+                Cell(
+                    files[0].video.game,
+                    tip="\n".join(dict.fromkeys(str(f.video.game_folder) for f in files)),
+                ),
                 Cell(f"{work.clips:,}", work.clips),
                 Cell(size(work.size_bytes), work.size_bytes),
                 Cell(size(work.saving), work.saving),
@@ -409,17 +428,15 @@ class CompressPage(Page):
         return [f for key in self.games.checked() if isinstance(key, Path) for f in games[key]]
 
     def selection(self) -> tuple[Path, ...]:
-        """What a run is limited to: the ticked games, or only the clips chosen in them."""
+        """What a run is limited to: the folders of the ticked games, or only the clips chosen in
+        them."""
         chosen = set(self.session.selection)
-        ticked = [key for key in self.games.checked() if isinstance(key, Path)]
-        if not chosen or chosen >= set(ticked):
-            return tuple(ticked)
         return tuple(
-            path
-            for folder in ticked
-            for path in ([folder] if folder in chosen else
-                         [f.video.path for f in self._picked()[folder]])
-        )  # fmt: skip
+            dict.fromkeys(
+                f.video.game_folder if not chosen or f.video.game_folder in chosen else f.video.path
+                for f in self._ticked()
+            )
+        )
 
     def _selection_changed(self) -> None:
         if self._filling:
@@ -474,9 +491,7 @@ class CompressPage(Page):
     def _request(self, *, dry_run: bool) -> Request | None:
         out = self.session.out_dir
         if out is None or not self.session.ready:
-            dialogs.show_warning(
-                self, "Choose folders", "Choose your folders on the Folders page first."
-            )
+            dialogs.show_warning(self, "Choose folders", "Add your clip folders first, in step 1.")
             return None
         only = self.selection()
         if not only:
@@ -559,10 +574,12 @@ class CompressPage(Page):
             widget.setEnabled(bool(work.clips) and not blocked and not self.busy)
         self.more_button.setVisible(view is View.DONE)
         self.more_button.setText("Back" if plan else "Compress more")
+        self._show_next()
+        self._show_actions()
         self.next_button.setVisible(view is View.DONE and not plan)
         self.next_button.setEnabled(any(r.status is Status.COMPRESSED for r in self._results))
         if view is not View.SETUP:
-            self.bar.say(f"Copies go to {self.session.out_dir}")
+            self.bar.say("Copies go to your output folder")
         elif not self.games.checked():
             self.bar.say("Nothing selected", "Tick the games you want to compress")
         else:
@@ -573,6 +590,55 @@ class CompressPage(Page):
                 "smaller",
             )
 
+    def _show_actions(self) -> None:
+        """Undo and "don't compress again" for what is ticked; not while a run is going."""
+        overview = self.session.overview
+        targets, can_undo, words = Targets(), False, ""
+        if self._view is View.SETUP:
+            chosen = self.selection()
+            if overview is not None:
+                targets = targets_of(chosen, overview)
+                done = (FileState.COMPRESSED, FileState.REPLACED)
+                can_undo = any(f.state in done for f in overview.pick(chosen))
+            words = f"{plural(len(self.games.checked()), 'game')} ticked"
+        elif self._view is View.DONE:
+            ticked = tuple(k for k in self.results.checked() if isinstance(k, Path))
+            targets = Targets(files=ticked)
+            made = (Status.COMPRESSED, Status.RESUMED)
+            can_undo = any(r.video.path in ticked and r.status in made for r in self._results)
+            words = f"{plural(len(ticked), 'clip')} ticked"
+        self.ticked.show_for(targets, words, can_undo=can_undo)
+
+    def _acted(self) -> None:
+        if self._view is View.DONE:
+            self.show_setup()  # the results no longer say how things are
+
+    def _show_next(self) -> None:
+        """The card once this step is finished, and the button to the step that is missing."""
+        session, view = self.session, self._view
+        steps, found = session.steps, None
+        finished = view is View.SETUP or (view is View.DONE and not self._dry_run)
+        if steps is not None and finished:
+            found = following(steps.journey, Step.COMPRESS)
+        self.next_card.show_card(found)
+        missing = None
+        if view is View.SETUP and not session.layout.needs_update:
+            if not session.ready:
+                missing = Step.ADD
+            elif session.overview is None:
+                missing = Step.REVIEW
+            elif found is not None and not self.games.rows:  # nothing left, retries included
+                missing = found.step
+        self.missing_button.setVisible(missing is not None)
+        if missing is not None:
+            self._missing = missing
+            self.missing_button.setText(f"Go to {NAMES[missing]}")
+            self.start_button.setVisible(False)
+            self.preview_button.setVisible(False)
+
+    def _go_missing(self) -> None:
+        self.step_wanted.emit(self._missing)
+
     def _show_notices(self) -> None:
         if self._view is not View.SETUP:
             return
@@ -582,9 +648,9 @@ class CompressPage(Page):
         if session.layout.needs_update:
             why = "This output folder has to be updated first. See the Folders page."
         elif not session.ready:
-            why = "Choose your folders on the Folders page first."
+            why = "No clip folders yet. Add them in step 1."
         elif session.overview is None:
-            why = "Your clips have not been scanned yet. Scan them on the Overview page."
+            why = "Nothing is scanned yet. Scan your clips in step 2."
         if why:
             self.notices.addWidget(notice("Not ready to compress", text(why, wrap=True)))
         self.notice_box.setVisible(bool(why))
@@ -603,6 +669,9 @@ class CompressPage(Page):
                 self._show_purge(report)
             case ("file", int(index), int(total), VideoFile() as video):
                 self._total = total
+                if not self._dry_run:
+                    words = f"{index - 1:,} of {total:,} done"
+                    self.session.set_running(Step.COMPRESS, words)
                 self.all_bar.setRange(0, total)
                 self.all_bar.setValue(index - 1)
                 self.all_label.setText(f"{index - 1:,} of {total:,} done")
@@ -652,11 +721,14 @@ class CompressPage(Page):
         wanted = Status.PLANNED if self._dry_run else Status.COMPRESSED
         kept = sum(r.status is wanted for r in results)
         before = sum(r.status is Status.RESUMED for r in results)
-        small = sum(r.status is Status.SKIPPED for r in results)
+        skipped = [r for r in results if r.status is Status.SKIPPED]
+        excluded = sum(bool(r.video.excluded) for r in skipped)
+        small = len(skipped) - excluded
         saved = sum(r.saved_bytes for r in results if r.status is wanted)
         self.saved.show_value(size(saved), "in your output folder")
         rest = [f"{before:,} done before"] if before else []
         rest += [f"{small:,} already small"] if small else []
+        rest += [f"{excluded:,} excluded"] if excluded else []
         ready = "not compressed yet" if self._dry_run else "checked and kept"
         self.kept.show_value(f"{kept:,}", ", ".join(rest) or ready)
         self.larger.show_value(f"{larger:,}")

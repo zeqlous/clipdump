@@ -9,8 +9,9 @@ Exit codes: 0 success, 1 some files failed or conflicted, 2 bad arguments or set
 from __future__ import annotations
 
 import contextlib
+import re
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -18,7 +19,7 @@ from typing import Annotated, NoReturn
 
 import typer
 from rich.console import Console
-from rich.markup import escape
+from rich.markup import escape as rich_escape
 from rich.progress import (
     BarColumn,
     MofNCompleteColumn,
@@ -49,6 +50,7 @@ from clipdump.core.batch import (
 from clipdump.core.compile import CompileResult, compile_clips, plan_compile
 from clipdump.core.encoder import AudioMode, EncodeOptions
 from clipdump.core.encoder import Progress as EncodeProgress
+from clipdump.core.exclude import ExclusionChange, set_excluded
 from clipdump.core.export import Codec, ExportPlan, ExportResult, detect_export_encoders, export
 from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, resolve_encoder
 from clipdump.core.job import JobError, JobFailed, JobHooks
@@ -88,13 +90,15 @@ from clipdump.core.quarantine import (
     retention_preview,
     terminal_confirmation,
 )
-from clipdump.core.scan import ScanError, VideoFile, scan_layout
+from clipdump.core.scan import EXCLUDED, ScanError, VideoFile, scan_layout
+from clipdump.core.setup import describe_games
 from clipdump.core.sources import (
     UPDATE_FIRST,
     Coverage,
     Detection,
     Kind,
     Layout,
+    NameTaken,
     Scope,
     SourcesError,
     check_folder,
@@ -103,7 +107,18 @@ from clipdump.core.sources import (
     suggest_name,
 )
 from clipdump.core.stats import StatsError, StatsReport, build_report, savings_of_report
+from clipdump.core.suggest import suggestions
 from clipdump.core.trim import trim
+from clipdump.core.undo import (
+    UndoError,
+    UndoItem,
+    UndoPlan,
+    UndoRefused,
+    cancel_undo,
+    plan_undo,
+    resume_undo,
+    undo,
+)
 from clipdump.core.units import (
     format_bitrate,
     format_duration,
@@ -169,6 +184,13 @@ app = typer.Typer(
 
 
 # --- Formatting helpers (pure) --------------------------------------------------------------
+
+
+def escape(text: str) -> str:
+    """Text for a Rich markup string, printed exactly as it is. Rich's own `escape` leaves a
+    bracket that is no tag alone, and printing then drops a backslash right before it:
+    `D:\\Clips\\[PC] Rust` came out as `D:\\Clips[PC] Rust`."""
+    return re.sub(r"\\\[(?![a-z#/@][^\[]*?\])", r"\\\\[", rich_escape(text))
 
 
 def _file_label(video: VideoFile) -> str:
@@ -330,9 +352,25 @@ def scan_cmd(
     summary: Annotated[
         bool, typer.Option("--summary", help="Only show the per-game summary.")
     ] = False,
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            "--out",
+            "-o",
+            file_okay=False,
+            resolve_path=True,
+            help="Output folder: what you excluded there is shown as skipped.",
+        ),
+    ] = None,
 ) -> None:
     """List videos with codec, bitrate and estimated savings. Read-only."""
     console = Console()
+    layout = None
+    if out is not None:
+        try:
+            layout = load_layout(out)
+        except SourcesError as exc:
+            _fail(str(exc))
     preset_obj = _load_preset(preset)
     progress = RichProgress(
         SpinnerColumn(),
@@ -350,7 +388,7 @@ def scan_cmd(
             progress.update(task, total=total, completed=index - 1)
 
         try:
-            analyses = analyze_library(path, preset_obj, on_file=on_file)
+            analyses = analyze_library(path, preset_obj, layout=layout, on_file=on_file)
         except ScanError as exc:
             _fail(str(exc))
     _print_scan(console, analyses, preset_obj.name, summary_only=summary)
@@ -524,11 +562,14 @@ def _print_plan(console: Console, result: BatchResult) -> None:
     console.print(table)
 
 
+_EXCLUDED_WHY = frozenset(filter(None, EXCLUDED.values()))
+
+
 def print_summary(console: Console, result: BatchResult) -> None:
     labels = (
         (Status.COMPRESSED, "compressed"),
         (Status.PLANNED, "would compress"),
-        (Status.SKIPPED, "skipped (already efficient)"),
+        (Status.SKIPPED, "skipped"),
         (Status.RESUMED, "already done"),
         (Status.LARGER, "kept original (output was not smaller)"),
         (Status.LARGER_KNOWN, "kept original (larger last time; --retry-larger to try again)"),
@@ -542,6 +583,14 @@ def print_summary(console: Console, result: BatchResult) -> None:
         count = result.count(status)
         if count:
             console.print(f"  {count:>5}  {label}")
+    excluded = sum(
+        1 for r in result.results if r.status is Status.SKIPPED and r.detail in _EXCLUDED_WHY
+    )
+    if excluded:
+        console.print(
+            f"  Of the skipped, {excluded} because you asked not to compress them "
+            "(`clipdump include` takes that back)."
+        )
 
     if result.processed_bytes:
         title = "Estimated space saved" if result.dry_run else "Space saved"
@@ -991,25 +1040,54 @@ def sources_command(
     table = Table(title="Games", header_style="bold")
     table.add_column("Game", overflow="fold")
     table.add_column("Clips", justify="right")
-    table.add_column("Folder", overflow="fold")
+    table.add_column("Folders", overflow="fold")
     counts: dict[Path, int] = {}
     for video in scan_layout(layout):
         counts[video.game_folder] = counts.get(video.game_folder, 0) + 1
     flagged: list[str] = []
+    games: dict[str, list[Path]] = {}  # output name -> its folders; one line per game
     for folder in layout.game_folders():
         found = layout.name_of(folder)
-        name = escape(found.name)
         if found.problem and not layout.needs_update:
-            name = f"[yellow]{name} (needs a name)[/]"
+            name = f"[yellow]{escape(found.name)} (needs a name)[/]"
+            table.add_row(name, str(counts.get(folder, 0)), escape(str(folder)))
             flagged.append(
                 f"{folder}: {found.problem}. Nothing of it is compressed until it has a name of "
                 f'its own: clipdump sources add "{folder}" --name '
                 f'"{suggest_name(layout, folder)}" --out "{out}"'
             )
-        table.add_row(name, str(counts.get(folder, 0)), escape(str(folder)))
+        else:
+            games.setdefault(found.name, []).append(folder)
+    for name, folders in games.items():
+        clips = sum(counts.get(folder, 0) for folder in folders)
+        table.add_row(escape(name), str(clips), escape("\n".join(map(str, folders))))
     console.print(table)
     for line in flagged:
         console.print(f"[yellow]{escape(line)}[/]")
+    if not layout.needs_update:
+        _print_suggestions(console, layout, out)
+
+
+def _print_suggestions(console: Console, layout: Layout, out: Path) -> None:
+    """The likely ones, then the others under a heading of their own. Long lines are left to the
+    terminal to break: a command with line breaks in it cannot be copied."""
+    maybe = False
+    for found in suggestions(layout):
+        folders = [f for f in found.folders if layout.game_folder(f) == f and f.is_dir()]
+        if len(folders) < 2:
+            continue  # the other one is on a drive that is not connected
+        if not found.likely and not maybe:
+            maybe = True
+            console.print("\n[bold]Maybe[/] (merge these only if you know they are one game)")
+        start = "These look like one game: " if found.likely else ""
+        console.print(f"{start}{escape(', '.join(map(str, folders)))}", soft_wrap=True)
+        command = escape(_merge_command(folders, found.name, out))
+        console.print(f"  [dim]{command}[/]", soft_wrap=True)
+
+
+def _merge_command(folders: list[Path], name: str, out: Path) -> str:
+    quoted = " ".join(f'"{folder}"' for folder in folders)
+    return f'clipdump sources merge {quoted} --name "{name}" --out "{out}"'
 
 
 @sources_app.command("add")
@@ -1049,22 +1127,36 @@ def sources_add(
             if target != folder:
                 _fail(f"{folder} is part of the game {target}; add --as game to split it off")
             new = new.with_name(folder, name)
+    except NameTaken as exc:
+        command = _merge_command([exc.rival, folder], name or "", out)
+        _fail(
+            f"{exc}. Choose another name or, if both are one game, add {folder} without --name "
+            f"and then merge them: {command}"
+        )
     except SourcesError as exc:
         _fail(str(exc))
     _apply_edit(console, new)
     if coverage is Coverage.NEW or kind is not None:
         listed = next(s for s in new.sources if s.path == folder)
         console.print(f"Added {escape(str(folder))} ({KIND_TEXT[listed.kind]}).")
-    for game in new.game_folders():
-        found_name = new.name_of(game)
-        if new.owner(game) == folder or game == folder:
-            if found_name.problem:
-                console.print(
-                    f"[yellow]{escape(str(game))}: {escape(found_name.problem)}. Give it a name "
-                    "of its own with `clipdump sources add <folder> --name <name>`.[/]"
-                )
-            elif name is not None and game == folder:
-                console.print(f"Its game is called {escape(found_name.name)}.")
+    source = new.owner(folder)
+    assert source is not None  # the folder was listed before, or is now
+    for game in describe_games(new, source):
+        if folder not in (source.path, game.folder):
+            continue
+        if game.problem:
+            console.print(
+                f"[yellow]{escape(str(game.folder))}: {escape(game.problem)}. Give it a name "
+                "of its own with `clipdump sources add <folder> --name <name>`.[/]"
+            )
+        elif game.joins:
+            others = ", ".join(map(str, game.joins))
+            console.print(
+                f"{escape(str(game.folder))} is part of {escape(game.name)}, together with "
+                f"{escape(others)}."
+            )
+        elif name is not None and game.folder == folder:
+            console.print(f"Its game is called {escape(game.name)}.")
 
 
 @sources_app.command("remove")
@@ -1086,6 +1178,86 @@ def sources_remove(
     console.print(f"Removed {escape(str(folder))} from the list. No file was deleted.")
 
 
+MoveDryRun = Annotated[bool, typer.Option("--dry-run", help="Only show what would move.")]
+
+
+@sources_app.command("merge")
+def sources_merge(
+    folders: Annotated[
+        list[Path],
+        typer.Argument(
+            exists=True, file_okay=False, resolve_path=True, help="Two or more game folders."
+        ),
+    ],
+    out: SourcesOut,
+    name: Annotated[str, typer.Option("--name", help="The game's name in the output folder.")],
+    dry_run: MoveDryRun = False,
+) -> None:
+    """Let several game folders be one game, with one folder in the output folder. Asks first.
+
+    Their compressed copies move together, inside the output folder only. Originals are not
+    touched, and `sources separate` takes a folder out again.
+    """
+    console = Console()
+    if len(set(folders)) < 2:
+        _fail("name at least two game folders to merge")
+    try:
+        layout = load_layout(out)
+        _stop_if_old(layout, out)
+        try:
+            new = layout.merged(folders, name)
+        except NameTaken as exc:
+            if layout.game_folder(exc.rival) == exc.rival:
+                what = "If it is the same game, name that folder in the merge too"
+            else:
+                what = "It is not in your source folders any more, but still has the name"
+            _fail(f"{exc}, which is not one of the folders to merge. {what}, or use another name")
+    except SourcesError as exc:
+        _fail(str(exc))
+    console.print(f"[bold]{escape(name)}[/] gets the clips of:")
+    for folder in new.folders_called(name):
+        console.print(f"  {escape(str(folder))}")
+    _apply_edit(console, new, question="Merge them?", dry_run=dry_run)
+    if not dry_run:
+        console.print(f"[green]They are one game now: {escape(name)}.[/]")
+
+
+@sources_app.command("separate")
+def sources_separate(
+    folder: Annotated[
+        Path,
+        typer.Argument(
+            exists=True, file_okay=False, resolve_path=True, help="A folder of a merged game."
+        ),
+    ],
+    out: SourcesOut,
+    name: Annotated[
+        str | None,
+        typer.Option("--name", help="Its new name in the output folder. Default: a free one."),
+    ] = None,
+    dry_run: MoveDryRun = False,
+) -> None:
+    """Make one folder of a merged game a game of its own again. Asks first.
+
+    The compressed copies of its clips move to its own folder, inside the output folder only.
+    """
+    console = Console()
+    try:
+        layout = load_layout(out)
+        _stop_if_old(layout, out)
+        new = layout.separated(folder, name)
+    except SourcesError as exc:
+        _fail(str(exc))
+    old_name, new_name = layout.name_of(folder).name, new.name_of(folder).name
+    console.print(
+        f"{escape(str(folder))} leaves {escape(old_name)} and is called "
+        f"[bold]{escape(new_name)}[/]."
+    )
+    _apply_edit(console, new, question="Separate it?", dry_run=dry_run)
+    if not dry_run:
+        console.print(f"[green]It is a game of its own now: {escape(new_name)}.[/]")
+
+
 def _stop_if_old(layout: Layout, out: Path) -> None:
     if layout.needs_update:
         _fail(
@@ -1103,6 +1275,10 @@ def _print_moves(console: Console, plan: MovePlan, limit: int = 20) -> None:
         console.print(f"  [yellow]stays:[/] {escape(str(left.path))} ({escape(left.reason)})")
 
 
+def _copies(count: int) -> str:
+    return "1 compressed copy gets" if count == 1 else f"{count} compressed copies get"
+
+
 def _confirm_moves(console: Console, question: str) -> None:
     """Moves are renames inside the output folder and can be undone, so a plain yes is enough.
     (Replace and purge ask for a typed word: invariant 7.)"""
@@ -1117,14 +1293,24 @@ def _confirm_moves(console: Console, question: str) -> None:
         raise typer.Exit(1)
 
 
-def _apply_edit(console: Console, new: Layout) -> None:
-    """Record changed source folders; copies whose place changes move along, after a yes."""
+def _apply_edit(
+    console: Console, new: Layout, *, question: str | None = None, dry_run: bool = False
+) -> None:
+    """Record changed source folders; copies whose place changes move along, after a yes. With a
+    `question` (merging and separating) it asks even if no copy moves (invariant 13)."""
     try:
         plan = plan_edit(new)
         if plan.moves:
-            console.print(f"{len(plan.moves)} compressed copies get another place:")
+            console.print(f"{_copies(len(plan.moves))} another place:")
+        elif question is not None:
+            console.print("No compressed copy has to move.")
+        if plan.moves or question is not None:
             _print_moves(console, plan)
-            _confirm_moves(console, "Move them?")
+        if dry_run:
+            console.print("Dry run: nothing was changed.")
+            return
+        if plan.moves or question is not None:
+            _confirm_moves(console, question or "Move them?")
         _report_moves(console, apply(plan))
     except (MigrationError, LockError, SourcesError) as exc:
         _fail(str(exc))
@@ -1653,24 +1839,25 @@ def replace_cmd(
     """
     console = Console()
     layout = _layout_for(out)
-    only = None if not game else _game_folders(layout, game)
+    if game:
+        _check_games(layout, game)
     vault_path = vault_file or default_vault_path(out)
     if not vault_path.is_file():
         _fail(f"no vault at {vault_path}: nothing is recorded as compressed")
     with _locked(out, "replace"):
-        _replace(console, out, vault_path, only)
+        _replace(console, out, vault_path, game or None)
 
 
-def _game_folders(layout: Layout, names: list[str]) -> list[Path]:
-    folders = {layout.name_of(f).name.casefold(): f for f in layout.game_folders()}
+def _check_games(layout: Layout, names: list[str]) -> None:
+    """Exits if one of these is not the name of a game."""
+    found = [layout.name_of(folder) for folder in layout.game_folders()]
+    known = list(dict.fromkeys(name.name for name in found if not name.problem))
     for name in names:
-        if name.casefold() not in folders:
-            known = ", ".join(layout.name_of(f).name for f in folders.values())
-            _fail(f"no game named {name!r} (games: {known})")
-    return [folders[name.casefold()] for name in names]
+        if name.casefold() not in {k.casefold() for k in known}:
+            _fail(f"no game named {name!r} (games: {', '.join(known)})")
 
 
-def _replace(console: Console, out: Path, vault_path: Path, only: list[Path] | None) -> None:
+def _replace(console: Console, out: Path, vault_path: Path, games: list[str] | None) -> None:
     _auto_purge(console, out, vault_path)
     try:
         with Vault.open(vault_path) as vault:
@@ -1679,7 +1866,7 @@ def _replace(console: Console, out: Path, vault_path: Path, only: list[Path] | N
         _fail(str(exc))
     try:
         with console.status("Checking outputs against their originals..."):
-            plan = plan_replace(out, records, only=only)
+            plan = plan_replace(out, records, games=games)
     except QuarantineError as exc:
         _fail(str(exc))
 
@@ -1688,8 +1875,12 @@ def _replace(console: Console, out: Path, vault_path: Path, only: list[Path] | N
     if not plan.candidates:
         console.print("Nothing to replace.")
         return
-    games = list(dict.fromkeys(c.game for c in plan.candidates))
-    console.print(f"[bold]Games:[/] {escape(', '.join(games))}")
+    homes = {c.home: c.game for c in plan.candidates}
+    console.print(f"[bold]Games:[/] {escape(', '.join(dict.fromkeys(homes.values())))}")
+    if len(homes) > len(set(homes.values())):  # a game with several folders
+        for home in homes:
+            count = sum(1 for c in plan.candidates if c.home == home)
+            console.print(f"  {count} original(s) in {escape(str(home))}")
     console.print(f"[bold]Quarantine:[/] the {QUARANTINE_DIRNAME} folder inside each game folder")
     console.print(f"[bold]Retention:[/] {_retention_text(load_retention(out))}")
     console.print(
@@ -1900,3 +2091,173 @@ def restore_cmd(
         _log(default_vault_path(out), out, "restore", [r for r in results if r.entry is not None])
     if any(not r.ok for r in results):
         raise typer.Exit(1)
+
+
+# --- undo -------------------------------------------------------------------------------------
+
+
+def _yes(console: Console, question: str) -> bool:
+    try:
+        answer = input(f"{question} [y/N] ")
+    except EOFError:
+        answer = ""
+    return answer.strip().lower() in ("y", "yes")
+
+
+def _print_undo(console: Console, plan: UndoPlan) -> None:
+    for item in plan.items:
+        put_back = "put the original back, " if item.entry_id else ""
+        remove = (
+            "no copy to remove"
+            if item.copy is None
+            else f"remove the copy ({format_size(item.copy_bytes)})"
+        )
+        console.print(f"  {escape(str(item.original))}: {put_back}{remove}")
+        if item.note:
+            console.print(f"    [yellow]{escape(item.note)}[/]")
+    for skipped in plan.skipped:
+        console.print(f"  [yellow]left as it is:[/] {escape(str(skipped.path))}: "
+                      f"{escape(skipped.reason)}")  # fmt: skip
+    if plan.items:
+        console.print(
+            f"{len(plan.items)} clip(s), {plan.replaced} original(s) to put back, "
+            f"{format_size(plan.copy_bytes)} of copies to remove."
+        )
+
+
+@app.command("undo")
+def undo_cmd(
+    files: Annotated[
+        list[Path] | None,
+        typer.Argument(help="Clips whose compressing to undo.", show_default=False),
+    ] = None,
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ] = None,
+    game: Annotated[
+        list[str] | None, typer.Option("--game", help="Every clip of this game.")
+    ] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Only show what it would do.")] = False,
+    resume_it: Annotated[
+        bool, typer.Option("--resume", help="Finish an Undo that was cut short.")
+    ] = False,
+    cancel_it: Annotated[
+        bool, typer.Option("--cancel", help="Give up an Undo that was cut short. Removes nothing.")
+    ] = False,
+) -> None:
+    """Get the original back in its place and remove clipdump's compressed copy. Asks first."""
+    console = Console()
+    if out is None:
+        _fail("--out is required: the output folder that the compressed copies are in")
+    chosen = bool(files) or bool(game)
+    if resume_it + cancel_it + chosen != 1 or (files and game) or (dry_run and not chosen):
+        _fail("give the clips to undo, or --game, or --resume, or --cancel (one of them)")
+    _layout_for(out, allow_old=True)
+    results: list[MoveResult] = []
+
+    def show(result: MoveResult) -> None:
+        tag = "[green]undone[/]" if result.ok else "[bold red]NOT UNDONE[/]"
+        console.print(f"{tag} {escape(str(result.path))}: {escape(result.detail)}")
+
+    def confirm(plan: UndoPlan) -> bool:
+        return _yes(console, "Undo these?")
+
+    def confirm_permanent(items: Sequence[UndoItem]) -> bool:
+        console.print("[bold yellow]These copies cannot go to the Recycle Bin:[/]")
+        for item in items:
+            console.print(f"  {escape(str(item.copy))}: {escape(item.no_bin)}")
+        return _yes(console, "Delete them permanently?")
+
+    try:
+        if resume_it:
+            results = resume_undo(out, on_result=show)
+        elif cancel_it:
+            results = cancel_undo(out)
+            for r in results:
+                console.print(f"{escape(str(r.path))}: {escape(r.detail)}")
+            console.print("The unfinished Undo is given up. Nothing was removed.")
+        else:
+            plan = plan_undo(out, files, game)
+            _print_undo(console, plan)
+            if not plan.items:
+                console.print("Nothing to undo.")
+                raise typer.Exit(1 if plan.skipped else 0)
+            if dry_run:
+                console.print("Dry run: nothing was changed.")
+                return
+            if not _is_interactive():
+                _fail("Undo needs a yes in a terminal. Nothing was changed.")
+            results = undo(plan, confirm=confirm, confirm_permanent=confirm_permanent,
+                           on_result=show)  # fmt: skip
+    except UndoRefused:
+        console.print("Nothing was changed.")
+        raise typer.Exit(1) from None
+    except (UndoError, QuarantineError, LockError) as exc:
+        _fail(str(exc))
+    _log(default_vault_path(out), out, "undo", results)
+    if any(r.ok for r in results) and not cancel_it:
+        console.print(
+            "`compress` would compress these again; `clipdump exclude` stops that.",
+            soft_wrap=True,
+        )
+    if any(not r.ok for r in results):
+        raise typer.Exit(1)
+
+
+# --- exclude / include --------------------------------------------------------------------------
+
+
+def _change_exclusions(
+    files: list[Path] | None, out: Path | None, game: list[str] | None, *, excluded: bool
+) -> None:
+    console = Console()
+    if out is None:
+        _fail("--out is required: the output folder whose list to change")
+    layout = _layout_for(out)
+    if not files and not game:
+        if not excluded:
+            _fail("give the clips to include, or --game")
+        if not layout.excluded_clips and not layout.excluded_games:
+            console.print("Nothing is excluded.")
+        for folder in layout.excluded_games:
+            console.print(f"game  {escape(str(folder))}", soft_wrap=True)
+        for clip in layout.excluded_clips:
+            console.print(f"clip  {escape(str(clip))}", soft_wrap=True)
+        return
+    try:
+        change: ExclusionChange = set_excluded(out, files or (), game or (), excluded=excluded)
+    except (SourcesError, LockError) as exc:
+        _fail(str(exc))
+    for line in change.changed:
+        word = "Will not compress" if excluded else "Can be compressed again:"
+        console.print(f"{word} {escape(line)}", soft_wrap=True)
+    for line in change.unchanged:
+        console.print(f"[yellow]{escape(line)}[/]", soft_wrap=True)
+
+
+@app.command("exclude")
+def exclude_cmd(
+    files: Annotated[
+        list[Path] | None, typer.Argument(help="Clips not to compress.", show_default=False)
+    ] = None,
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ] = None,
+    game: Annotated[list[str] | None, typer.Option("--game", help="A whole game.")] = None,
+) -> None:
+    """Don't compress these clips or games (again). With none, list what is excluded."""
+    _change_exclusions(files, out, game, excluded=True)
+
+
+@app.command("include")
+def include_cmd(
+    files: Annotated[
+        list[Path] | None, typer.Argument(help="Clips to allow again.", show_default=False)
+    ] = None,
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ] = None,
+    game: Annotated[list[str] | None, typer.Option("--game", help="A whole game.")] = None,
+) -> None:
+    """Take back `exclude`."""
+    _change_exclusions(files, out, game, excluded=False)

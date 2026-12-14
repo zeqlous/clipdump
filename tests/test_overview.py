@@ -11,7 +11,7 @@ import pytest
 
 from clipdump.core import hwdetect
 from clipdump.core import overview as overview_module
-from clipdump.core.analyze import FileAnalysis
+from clipdump.core.analyze import FileAnalysis, judge
 from clipdump.core.batch import BatchError, BatchOptions, FileResult, Status, run_batch
 from clipdump.core.cancel import Cancelled, CancelToken
 from clipdump.core.encoder import EncodeOptions
@@ -138,6 +138,20 @@ def test_summarize_counts_states_and_sizes_per_game() -> None:
     assert (b.compressed, b.compressed_bytes, b.failed, b.skipped) == (1, 200, 2, 1)
 
 
+def test_folders_of_one_game_are_one_row() -> None:
+    """Their capitals can differ. A folder without a usable name only happens to show that one:
+    it is no part of the game."""
+    files = []
+    for drive, name in (("a", "Rust"), ("b", "rust"), ("c", "Rust")):
+        folder = Path("/", drive, name)
+        clip = VideoFile(folder / "x.mp4", folder, 100, 5, name)
+        files.append(FileStatus(FileAnalysis(clip), FileState.TO_DO))
+    a, b, c = (f.video.game_folder for f in files)
+    game, alone = summarize(files, [c])
+    assert (game.game, game.folders, game.files, game.size_bytes) == ("Rust", (a, b), 2, 200)
+    assert alone.folders == (c,)
+
+
 # --- build_overview (real files) ----------------------------------------------------------------
 
 
@@ -171,7 +185,7 @@ def test_overview_of_a_partly_compressed_library(library: Path, tmp_path: Path) 
     }
     game_one = next(g for g in overview.games if g.game == "Game One")
     assert (game_one.files, game_one.compressed, game_one.failed) == (2, 1, 1)
-    first = overview.files_of(library.resolve() / "Game One")[0]
+    first = overview.files_of(game_one)[0]
     assert first.codec == "h264" and first.bitrate is not None and first.output is not None
     assert [s.path for s in overview.layout.sources] == [library.resolve()]
     assert game_one.saved_bytes == first.video.size_bytes - (first.output_bytes or 0) > 0
@@ -316,3 +330,18 @@ def test_the_work_in_a_selection(library: Path, tmp_path: Path) -> None:
     larger = dataclasses.replace(one, state=FileState.LARGER)
     assert work_in([failed, larger]).clips == 1  # a failed clip gets another try
     assert work_in([failed, larger], retry_larger=True).clips == 2
+
+
+def test_an_excluded_clip_has_a_state_of_its_own() -> None:
+    """Not "already small enough": and taking the exclusion back gives the old state again."""
+    preset = get_preset("balanced")
+    stream = VideoStream(0, "h264", 2560, 1440, 60.0, 30_000_000, "yuv420p", None)
+    info = MediaInfo(Path("a.mp4"), "mov", 60.0, 225_000_000, 30_000_000, (stream,), (), {})
+    video = VideoFile(Path("G/a.mp4"), Path("G"), 225_000_000, 1)
+    kept = dataclasses.replace(video, excluded="you excluded it")
+    status = decide(judge(kept, info, preset), replaced=None, existing=None, last=None)
+    assert status.state is FileState.EXCLUDED and status.detail == "you excluded it"
+    [game] = summarize([status])
+    assert game.excluded == 1 and game.skipped == 0 and game.to_do == 0
+    back = dataclasses.replace(status, analysis=judge(video, info, preset))
+    assert for_preset([back], preset)[0].state is FileState.TO_DO

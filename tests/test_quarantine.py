@@ -43,7 +43,7 @@ from clipdump.core.quarantine import (
     save_retention,
 )
 from clipdump.core.scan import scan
-from clipdump.core.sources import Kind, Source, journal_path, load_layout, save_layout
+from clipdump.core.sources import Game, Kind, Source, journal_path, load_layout, save_layout
 from clipdump.core.vault import CompressedOutput, Vault, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
@@ -440,7 +440,7 @@ def test_restore_never_overwrites_an_occupied_output_path(lib: Library) -> None:
     lib.output("a.mp4").write_bytes(b"something new")
     (result,) = restore(lib.out, [lib.source("a.mp4")])
     assert not result.ok
-    assert "exists" in result.detail
+    assert "another file is there" in result.detail
     assert lib.output("a.mp4").read_bytes() == b"something new"
     assert lib.quarantined("a.mp4").read_bytes() == lib.originals["a.mp4"]
 
@@ -885,7 +885,7 @@ def test_one_confirmation_covers_every_game_and_each_keeps_its_own_originals(
 
 
 def test_a_plan_can_be_limited_to_some_games(two: TwoGames) -> None:
-    plan = plan_replace(two.out, two.records(), only=[two.other])
+    plan = plan_replace(two.out, two.records(), games=["other"])
     assert [c.source.name for c in plan.candidates] == ["c.mp4"]
 
 
@@ -1046,13 +1046,14 @@ def test_an_interrupted_edit_deletes_no_original_that_is_due(lib: Library) -> No
 
 
 def take_the_name_away(lib: Library, tmp_path: Path) -> None:
-    """Another folder called Game comes first in the list, and neither name is on record."""
-    rival = tmp_path / "other" / "Game"
+    """The user gave the name Game to another folder, and this one's name is not on record."""
+    rival = tmp_path / "other" / "Recordings"
     rival.mkdir(parents=True)
     shutil.copy2(lib.source(), rival / "z.mp4")
     layout = load_layout(lib.out)
     sources = (Source(rival.resolve(), Kind.GAME), *layout.sources)
-    save_layout(dataclasses.replace(layout, sources=sources, games=()))
+    games = (Game(rival.resolve(), "Game"),)
+    save_layout(dataclasses.replace(layout, sources=sources, games=games))
 
 
 def test_a_game_without_a_name_of_its_own_is_not_replaced(lib: Library, tmp_path: Path) -> None:

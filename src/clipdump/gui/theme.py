@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtGui import QColor, QFont, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
 
 ICONS = Path(__file__).with_name("icons")
@@ -113,6 +113,11 @@ def font(role: str = "body") -> QFont:
     result.setPixelSize(size)
     result.setWeight(QFont.Weight(weight))
     return result
+
+
+def icon(name: str) -> QIcon:
+    """An icon of the app, drawn for the theme in use."""
+    return QIcon(str(ICONS / f"{name}-{'dark' if is_dark() else 'light'}.svg"))
 
 
 def install(app: QApplication, mode: str = "system") -> None:
@@ -244,6 +249,7 @@ def stylesheet(t: Mapping[str, str], name: str) -> str:
     QPushButton[kind="segment"]:focus {{ border: 2px solid {t["accent"]}; padding: 0 12px; }}
     QPushButton[kind="nav"] {{ text-align: left; padding: 2px 12px; border: 0; border-radius: 6px;
         min-height: 36px; background: transparent; }}
+    QPushButton[kind="nav"][step="true"] {{ min-height: 44px; }}
     QPushButton[kind="nav"]:hover {{ background: {t["hover"]}; }}
     QPushButton[kind="nav"]:checked {{ background: {t["soft"]}; font-weight: 600; }}
     QPushButton[kind="nav"][ring="true"] {{ border: 2px solid {t["accent"]}; padding: 0 10px; }}
@@ -277,6 +283,12 @@ def stylesheet(t: Mapping[str, str], name: str) -> str:
     QCheckBox::indicator:indeterminate {{ image: {icon("dash")}; }}
     QRadioButton::indicator:checked {{ image: {icon("dot")}; }}
     QCheckBox::indicator:disabled {{ border-color: {t["border"]}; }}
+
+    QMenu {{ background: {t["surface"]}; border: 1px solid {t["control"]}; padding: 4px; }}
+    QMenu::item {{ padding: 4px 24px 4px 12px; border-radius: 4px; }}
+    QMenu::item:selected {{ background: {t["soft"]}; }}
+    QMenu::item:disabled {{ color: {t["disabled"]}; }}
+    QMenu::separator {{ height: 1px; background: {t["border"]}; margin: 4px 8px; }}
 
     QProgressBar {{ border: 0; border-radius: 4px; background: {t["sunken"]};
         min-height: 8px; max-height: 8px; }}

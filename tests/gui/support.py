@@ -19,6 +19,7 @@ from clipdump.core.paths import VIDEO_EXTENSIONS
 from clipdump.gui import theme
 from clipdump.gui.controls import ElidedText
 from clipdump.gui.pages.base import Page
+from clipdump.gui.session import Session
 from clipdump.gui.table import PAD, Table
 
 
@@ -31,6 +32,13 @@ def settle(qtbot: QtBot, page: Page, timeout: int = 60_000) -> None:
     qtbot.waitUntil(quiet, timeout=timeout)
     QApplication.processEvents()  # the results of the last lookup
     qtbot.waitUntil(quiet, timeout=timeout)
+    QApplication.processEvents()
+
+
+def settle_steps(qtbot: QtBot, session: Session) -> None:
+    """Wait until the four steps have been read for what is there now."""
+    QApplication.processEvents()
+    qtbot.waitUntil(lambda: not session.reading_steps, timeout=30_000)
     QApplication.processEvents()
 
 

@@ -1,8 +1,8 @@
 """Find the clips in the source folders, and say where each one's compressed copy goes.
 
 Which game a clip belongs to is decided by `sources.Layout`. This module walks the folders,
-and flags the clips that must not be compressed because their copy would share an output path
-with another clip (invariant 13).
+and flags the clips that must not be compressed because another clip has, or wants, the same
+output path (invariant 13; the rule is in `claims.py`).
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from clipdump.core.claims import Claims, Taken
 from clipdump.core.paths import (
     KEEP_CONTAINERS,
     QUARANTINE_DIRNAME,
@@ -22,9 +23,10 @@ from clipdump.core.paths import (
     is_video,
     output_filename,
 )
-from clipdump.core.sources import Kind, Layout, Source, detect_kind, output_names_in
+from clipdump.core.sources import Kind, Layout, Source, detect_kind
 
 __all__ = [
+    "EXCLUDED",
     "KEEP_CONTAINERS",
     "QUARANTINE_DIRNAME",
     "VIDEO_EXTENSIONS",
@@ -35,6 +37,14 @@ __all__ = [
     "scan",
     "scan_layout",
 ]
+
+
+# By what `Layout.exclusion` answers. Said wherever a clip is left out for it.
+EXCLUDED = {
+    "": "",
+    "clip": "you asked not to compress this clip",
+    "game": "you asked not to compress this game",
+}
 
 
 class ScanError(Exception):
@@ -49,6 +59,7 @@ class VideoFile:
     mtime_ns: int  # with path and size, the vault's fingerprint of this exact file version
     output_name: str | None = None  # the game's name in the output folder, if not its folder's
     problem: str = ""  # why it has no safe output path; it is reported and never compressed
+    excluded: str = ""  # why the user does not want it compressed (see `EXCLUDED`)
     # Only for looking at an output folder that still needs the update: its old library root.
     legacy_root: Path | None = None
 
@@ -89,10 +100,16 @@ def scan(
 
 
 def scan_layout(
-    layout: Layout, targets: Sequence[Path] | None = None, *, exclude: Path | str | None = None
+    layout: Layout,
+    targets: Sequence[Path] | None = None,
+    *,
+    taken: Taken | None = None,
+    exclude: Path | str | None = None,
 ) -> list[VideoFile]:
     """Every clip in the layout's source folders, or only those that are, or are inside, one of
     `targets`. Sorted by game folder, each clip once, however many source folders contain it.
+
+    `taken` (from `quarantine.taken`) is needed to know which output paths replaced clips keep.
 
     The output folder is never looked into, nor is `exclude`. A source folder that is not there
     (an unplugged drive) simply has no clips.
@@ -108,7 +125,7 @@ def scan_layout(
                 raise ScanError(f"{target}: not found")
     skip = {layout.out_dir} | ({Path(exclude).resolve()} if exclude is not None else set())
 
-    finder = _Finder(layout)
+    finder = _Finder(layout, taken)
     for root in roots:
         if root.is_file():
             finder.add(root)
@@ -129,52 +146,34 @@ def scan_layout(
 class _Finder:
     """Collects clips, remembering per folder what is the same for all clips in it."""
 
-    def __init__(self, layout: Layout) -> None:
+    def __init__(self, layout: Layout, taken: Taken | None) -> None:
         self.layout = layout
+        self.claims = Claims(layout, taken)
         self.found: dict[Path, VideoFile] = {}
-        self._games: dict[Path, tuple[str, str]] = {}  # game folder -> (output name, problem)
-        self._names: dict[Path, dict[str, list[str]]] = {}
 
     def add(self, path: Path) -> None:
         if path in self.found:
             return
-        folder = path.parent
-        game_folder = self.layout.game_folder(folder)
+        game_folder = self.layout.game_folder(path.parent)
         if game_folder is None:
             return
         try:
             stat = path.stat()
         except OSError:
             return  # vanished or unreadable; one bad entry shouldn't abort the scan
-        if game_folder not in self._games:
-            name = self.layout.name_of(game_folder)
-            self._games[game_folder] = (name.name, name.problem)
-        name, problem = self._games[game_folder]
-        problem = problem or self._twin(folder, path.name)
-        if self.layout.legacy_root is not None:
-            problem = ""  # nothing is written into an old folder, and its paths are the old ones
+        name = self.layout.name_of(game_folder)
+        problem = ""
+        if self.layout.legacy_root is None:  # else nothing is written, and the paths are old ones
+            problem = name.problem or self.claims.problem(path)
         self.found[path] = VideoFile(
             path,
             game_folder,
             stat.st_size,
             stat.st_mtime_ns,
-            name,
+            name.name,
             problem,
+            EXCLUDED[self.layout.exclusion(path)],
             self.layout.legacy_root,
-        )
-
-    def _twin(self, folder: Path, name: str) -> str:
-        """`clip.avi` and `clip.mkv` would both become `clip.mkv`. Looks at the folder itself,
-        not at what was selected, so compressing just one of them is refused too."""
-        if folder not in self._names:
-            self._names[folder] = output_names_in(folder)
-        group = self._names[folder].get(output_filename(name).casefold(), [])
-        others = [n for n in group if n.casefold() != name.casefold()]
-        if not others:
-            return ""
-        return (
-            f"its copy would have the same name as the copy of {' and '.join(others)} "
-            "in the same folder; rename one of them"
         )
 
 

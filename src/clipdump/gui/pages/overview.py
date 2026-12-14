@@ -29,6 +29,7 @@ from clipdump.core.stats import savings_of
 from clipdump.core.units import format_bitrate, format_size
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.gui import dialogs
+from clipdump.gui.clip_actions import ClipActions, Targets, targets_of
 from clipdump.gui.controls import (
     Segments,
     Tile,
@@ -45,9 +46,10 @@ from clipdump.gui.controls import (
     text,
     tiles,
 )
-from clipdump.gui.pages.base import ActionBar, Page
+from clipdump.gui.pages.base import ActionBar, NextCard, Page
 from clipdump.gui.session import Session
-from clipdump.gui.table import Cell, Column, Row, Table, table_card
+from clipdump.gui.steps import NAMES, Step, following, game_folders
+from clipdump.gui.table import ROW_IN_DIALOG, Cell, Column, Row, Table, table_card
 from clipdump.gui.tasks import Report
 from clipdump.gui.theme import L, M, S
 from clipdump.gui.words import STATES, codec, moment, plural, size
@@ -122,9 +124,11 @@ def scan(
 
 
 class OverviewPage(Page):
-    title = "Overview"
+    title = NAMES[Step.REVIEW]
+    step = Step.REVIEW
     compress_wanted = Signal()  # the session's selection says what
     folders_wanted = Signal()
+    matches_wanted = Signal()
 
     def __init__(self, session: Session) -> None:
         super().__init__(session)
@@ -192,7 +196,9 @@ class OverviewPage(Page):
         self.clips_box.hide()
 
         self.clear_button = button("Clear selection", self._clear_selection)
-        self.compress_button = button("Compress", self._compress, kind="primary")
+        self.compress_button = button("Compress", self._main_action, kind="primary")
+        self.next_card = NextCard()
+        self.ticked = ClipActions(self)
         self.bar = ActionBar(self.clear_button, self.compress_button)
         self.content = holder(
             column(tiles(*self.tiles), (self.games_box, 1), (self.clips_box, 1), gap=24)
@@ -203,6 +209,8 @@ class OverviewPage(Page):
             self.progress_box,
             self.notice_box,
             (self.content, 1),
+            self.ticked,
+            self.next_card,
             right=(self.scanned, S, self.open_button, self.scan_button),
             crumb=holder(self._crumb_row()),
             bar=self.bar,
@@ -214,6 +222,7 @@ class OverviewPage(Page):
         session.overview_changed.connect(self._show_overview)
         session.library_changed.connect(self._rescan)
         session.folders_changed.connect(self._show_overview)
+        session.steps_changed.connect(self._show_steps)
         self._show_overview()
 
     def _crumb_row(self) -> QHBoxLayout:
@@ -242,6 +251,7 @@ class OverviewPage(Page):
         layout, preset = session.layout, session.preset_name
         known = session.overview if quick else None
         self.status.setText("Looking for clips...")
+        session.set_running(Step.REVIEW, "Scanning...")
         self.progress.setRange(0, 0)
         self.start(
             lambda token, report: scan(layout, preset, known, token, report),
@@ -261,6 +271,7 @@ class OverviewPage(Page):
         self.progress.setRange(0, total)
         self.progress.setValue(index)
         self.status.setText(f"Reading {index:,} of {total:,}: {name}")
+        self.session.set_running(Step.REVIEW, f"Scanning {index:,} of {total:,}")
 
     def _scanned(self, overview: object) -> None:
         assert isinstance(overview, LibraryOverview)
@@ -273,6 +284,8 @@ class OverviewPage(Page):
         )
 
     def _show_busy(self) -> None:
+        if not self.busy:
+            self.session.set_running(Step.REVIEW, None)
         self.progress_box.setVisible(self.busy)
         idle = "Scan now" if self.session.overview is None else "Scan again"
         self.scan_button.setText("Cancel scan" if self.busy else idle)
@@ -299,7 +312,7 @@ class OverviewPage(Page):
         if first and len(overview.games) == 1:
             self.games.set_checked([overview.games[0].folder])
         self._show_folder_choice(overview)
-        if self.game is not None and all(g.folder != self.game for g in overview.games):
+        if self.game is not None and overview.game_with(self.game) is None:
             self.game = None
         self._show_view()
 
@@ -323,14 +336,15 @@ class OverviewPage(Page):
         clear_layout(self.notices)
         shown: list[QFrame] = []
         session, overview = self.session, self.session.overview
+        add = button("Go to Add clips", lambda: self.step_wanted.emit(Step.ADD))
         folders = button("Open Folders", self.folders_wanted.emit)
         if session.layout_error is not None:
             shown.append(notice("The list of folders could not be read",
                                 text(str(session.layout_error), wrap=True)))  # fmt: skip
         elif not session.ready:
-            why = "Choose where your clips are, and where compressed copies should go."
+            why = "Say where your clips are, and where compressed copies should go."
             shown.append(notice("Choose your folders first", text(why, wrap=True),
-                                row(folders, None)))  # fmt: skip
+                                row(add, None)))  # fmt: skip
         elif session.layout.needs_update:
             why = (
                 "It comes from an older version, or moving its copies was interrupted. You can "
@@ -352,12 +366,101 @@ class OverviewPage(Page):
                 why = "Another folder has the same name. Until then these clips are left alone."
                 shown.append(notice(f"{names} {verb} own", text(why, wrap=True),
                                     row(folders, None)))  # fmt: skip
+        if overview is not None:
+            shown += self._checks()
         if overview is not None and overview.vault_warning:
             shown.append(notice("Past results are missing",
                                 text(f"{overview.vault_warning}.", wrap=True)))  # fmt: skip
         for frame in shown:
             self.notices.addWidget(frame)
         self.notice_box.setVisible(bool(shown))
+
+    def _checks(self) -> list[QFrame]:
+        """What step 2 is amber about."""
+        steps = self.session.steps
+        if steps is None or steps.journey.review.scanned_at is None:
+            return []
+        review = steps.journey.review
+        shown: list[QFrame] = []
+        if steps.matches:
+            pairs = "\n".join(game_folders(list(names)) for names in steps.matches[:5])
+            if len(steps.matches) > 5:
+                pairs += f"\nand {len(steps.matches) - 5} more"
+            noun = "match" if review.similar == 1 else "matches"
+            why = "These look like one game. Until they are merged, each keeps its own folder."
+            check = button("Check matches...", self.matches_wanted.emit)
+            shown.append(notice(f"{review.similar:,} {noun} to check", text(why, wrap=True),
+                                text(pairs, wrap=True), row(check, None)))  # fmt: skip
+        stuck = review.blocked + review.unreadable
+        if stuck:
+            have = "clip is" if stuck == 1 else "clips are"
+            why = "They are left as they are."
+            see = button("See which", self.show_blocked)
+            shown.append(notice(f"{stuck:,} {have} blocked or could not be read",
+                                text(why, wrap=True), row(see, None)))  # fmt: skip
+        return shown
+
+    def show_blocked(self) -> None:
+        """Every clip that is blocked or cannot be read, with why."""
+        overview = self.session.overview
+        if overview is None:
+            return
+        stuck = (FileState.CONFLICT, FileState.UNREADABLE)
+        table = Table(
+            [Column("Clip"), Column("Why", stretch=True)],
+            row_height=ROW_IN_DIALOG,
+            sort=(0, False),
+        )
+        table.set_rows(
+            Row(
+                f.video.path,
+                (
+                    Cell(f"{f.video.game}: {f.video.path.name}", tip=str(f.video.path)),
+                    Cell(f.detail, tip=f.detail),
+                ),
+            )
+            for f in overview.files
+            if f.state in stuck
+        )
+        close = button("Close", kind="primary")
+        shown = dialogs.Dialog(
+            "Clips that are left alone",
+            text("Point at a reason to read all of it.", tone="text2"),
+            table_card(table),
+            buttons=(close,),
+            width=880,
+            parent=self,
+        )
+        close.clicked.connect(shown.accept)
+        dialogs.run(shown)
+
+    def _show_steps(self) -> None:
+        self._show_notices()
+        self._show_next()
+        self._show_selection()
+
+    def _show_next(self) -> None:
+        steps, shown = self.session.steps, None
+        if steps is not None and self.session.overview is not None and self.game is None:
+            shown = following(steps.journey, Step.REVIEW)
+        self.next_card.show_card(shown)
+
+    def _onward(self) -> Step | None:
+        """Where the main button leads while nothing is ticked."""
+        steps = self.session.steps
+        if steps is None or self.session.overview is None or self.selection():
+            return None
+        if self.session.layout.needs_update:
+            return None
+        found = following(steps.journey, Step.REVIEW)
+        return found.step if found is not None else None
+
+    def _main_action(self) -> None:
+        onward = self._onward()
+        if onward is None:
+            self._compress()
+        else:
+            self.step_wanted.emit(onward)
 
     def _show_view(self) -> None:
         """Either the list of games (with the clips right below if there is only one), or one
@@ -366,12 +469,12 @@ class OverviewPage(Page):
         if overview is None:
             return
         inside = self.game is not None
-        game = next((g for g in overview.games if g.folder == self.game), None)
+        game = overview.game_with(self.game)
         alone = overview.games[0] if len(overview.games) == 1 else None
         self.back.setVisible(inside)
         self.open_button.setVisible(inside)
         self.title_label.setText(game.game if game is not None else self.title)
-        self.purpose_label.setText(str(game.folder) if game is not None else PURPOSE)
+        self.purpose_label.setText(_folders(game) if game is not None else PURPOSE)
         self.games_box.setVisible(not inside)
         self.filter_box.setVisible(alone is None)
         shown = game or alone
@@ -381,13 +484,14 @@ class OverviewPage(Page):
             policy.Preferred, policy.Maximum if alone is not None else policy.Expanding
         )
         self.clips_title.setVisible(not inside)
-        files = list(overview.files) if game is None else overview.files_of(game.folder)
+        files = list(overview.files) if game is None else overview.files_of(game)
         self._show_tiles(files, len(overview.games), inside)
         if shown is not None:
             self.clips_title.setText(f"Clips in {shown.game}")
-            self._show_clips(overview.files_of(shown.folder))
+            self._show_clips(overview.files_of(shown))
         else:
             self.clips.set_rows([])
+        self._show_next()
         self._show_selection()
 
     def _show_tiles(self, files: Sequence[FileStatus], games: int, inside: bool) -> None:
@@ -422,15 +526,16 @@ class OverviewPage(Page):
     def _filter_games(self) -> None:
         wanted = self.search.text().strip().casefold()
         source = str(self.folder.currentData() or "")
-        layout = self.session.layout
+        layout, overview = self.session.layout, self.session.overview
 
         def shows(item: Row) -> bool:
             if wanted not in item.cells[0].text.casefold():
                 return False
             if not source:
                 return True
-            owner = layout.owner(Path(str(item.key)))
-            return owner is not None and str(owner.path) == source
+            game = overview.game_with(Path(str(item.key))) if overview is not None else None
+            owners = [layout.owner(f) for f in game.folders] if game is not None else []
+            return any(owner is not None and str(owner.path) == source for owner in owners)
 
         self.games.set_filter(shows)
 
@@ -476,9 +581,13 @@ class OverviewPage(Page):
     # --- Selection ---
 
     def selection(self) -> tuple[Path, ...]:
-        """The ticked clips if there are any, else the ticked games of the list."""
+        """The ticked clips if there are any, else all folders of the ticked games."""
         clips = _paths(self.clips.checked())
-        return clips if clips or self.game is not None else _paths(self.games.checked())
+        overview = self.session.overview
+        if clips or self.game is not None or overview is None:
+            return clips
+        games = map(overview.game_with, _paths(self.games.checked()))
+        return tuple(folder for game in games if game is not None for folder in game.folders)
 
     def _clear_selection(self) -> None:
         if self.clips.checked():
@@ -491,24 +600,32 @@ class OverviewPage(Page):
         chosen = self.selection()
         of_games = not self.clips.checked() and self.game is None
         noun = "game" if of_games else "clip"
-        work = work_in(overview.pick(chosen)) if overview is not None else None
+        count = len(self.games.checked()) if of_games else len(chosen)
+        picked = overview.pick(chosen) if overview is not None else []
+        work = work_in(picked) if overview is not None else None
+        done = (FileState.COMPRESSED, FileState.REPLACED)
+        self.ticked.show_for(
+            targets_of(chosen, overview) if overview is not None else Targets(),
+            f"{plural(count, noun)} ticked",
+            can_undo=any(f.state in done for f in picked),
+        )
         self.clear_button.setVisible(bool(chosen))
         blocked = self.session.layout.needs_update
         self.compress_button.setEnabled(bool(work and work.clips) and not blocked)
-        self.compress_button.setText(
-            f"Compress {plural(len(chosen), noun)}" if chosen else "Compress"
-        )
+        self.compress_button.setText(f"Compress {plural(count, noun)}" if chosen else "Compress")
+        onward = self._onward()
+        if onward is not None:
+            self.compress_button.setText(f"Go to {NAMES[onward]}")
+            self.compress_button.setEnabled(True)
         if not chosen:
             self.bar.say("Nothing selected", f"Tick the {noun}s you want to compress")
         elif work is None or not work.clips:
-            self.bar.say(
-                f"{plural(len(chosen), noun)} selected", "Nothing is left to compress here"
-            )
+            self.bar.say(f"{plural(count, noun)} selected", "Nothing is left to compress here")
         else:
             left = plural(work.clips, "clip") + " not compressed yet"
             amount = left if of_games else format_size(work.size_bytes)
             self.bar.say(
-                f"{plural(len(chosen), noun)} selected",
+                f"{plural(count, noun)} selected",
                 f"{amount}, about {size(work.saving)} to save",
             )
 
@@ -524,12 +641,16 @@ def _paths(keys: Sequence[Hashable]) -> tuple[Path, ...]:
     return tuple(key for key in keys if isinstance(key, Path))
 
 
+def _folders(game: GameOverview, separator: str = ", ") -> str:
+    return separator.join(map(str, game.folders))
+
+
 def _game_row(game: GameOverview, largest: int) -> Row:
     share = game.compressed / game.files if game.files else 0
     return Row(
         game.folder,
         (
-            Cell(game.game, tip=str(game.folder)),
+            Cell(game.game, tip=_folders(game, "\n")),
             Cell(
                 format_size(game.size_bytes),
                 game.size_bytes,

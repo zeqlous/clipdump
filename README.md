@@ -8,21 +8,30 @@ unless you ask clipdump to replace them and type `replace` to confirm, every tim
 clips, makes them small enough to share (10 MB for Discord, say), and joins several into one. It is
 built for big libraries: hundreds of GB, dozens of games, recordings of an hour.
 
-> Version 0.5.0. Windows only. The app is new in 0.4/0.5; NVIDIA encoding has never been tested on
-> real hardware.
+> Version 0.6.0. Windows only. NVIDIA encoding has never been tested on real hardware.
 
 ## The app
 
+The sidebar shows the four steps a library goes through, each with where it stands. Then come
+the tools, then the configuration.
+
 | Page | What it is for |
 | --- | --- |
-| **Start** | The output folders used before (where their clips come from, when last opened): open one, or remove it from the list. Or set up a new one. |
-| **Overview** | Every game with its size, how much is compressed and what can still be saved. Click rows to select games, then *Compress 3 games*. Open a game (double click or Enter) to see its clips. |
-| **Compress** | The chosen games, how much each quality would save, and *Start compressing*. *Preview* shows the plan without writing anything. *Cancel* keeps finished copies and removes the unfinished one. |
-| **Edit clips** | Cut a clip (without quality loss, or at the exact frame), make it small enough to share, or join several. `I` and `O` mark the start and end, `Space` plays, `P` plays the marked part, `Home` jumps to the start, the arrow keys step (`Shift` 1 s, `Ctrl` 5 s), and the timeline zooms for long recordings. When sharing, it says how good the clip will look at the size limit. Always makes a new file. |
-| **Quarantine** | Swap originals for their compressed copies, game by game. Originals are set aside first; get them back with *Restore*, or let clipdump delete them after a number of days you choose. |
+| **Start** | Continue where you left off: the next step with its button, the four steps, what was saved, and where your library is. |
+| **1 Add clips** | Say where your recordings are. The first time also: where the compressed copies go, with a suggestion and the room they need. |
+| **2 Review library** | Every game with its size, how much is compressed and what can still be saved, and anything that needs a look: games that look like one (*Check matches...*) and clips that are left alone (*See which*). Click rows to select games, then *Compress 3 games*. Open a game (double click or Enter) to see its clips. |
+| **3 Compress** | The chosen games, how much each quality would save, and *Start compressing*. *Preview* shows the plan without writing anything. *Cancel* keeps finished copies and removes the unfinished one. |
+| **4 Free up space** | Optional. Swap originals for their compressed copies, game by game. Originals are set aside in quarantine first; get them back with *Restore*, or let clipdump delete them after a number of days you choose. |
+| **Edit clips** | Cut a clip (without quality loss, or at the exact frame), make it small enough to share, or join several. *Start here* and *End here* (`I`, `O`) mark the part, and the marks can be dragged. The mouse wheel on the timeline zooms (`Shift`+wheel moves sideways); a strip below then shows the whole clip. The *...* menu lists every key. When sharing, it says how good the clip will look at the size limit. Always makes a new file. |
 | **Savings** | What you saved, what is already free on your disk, and what you can still save: per game, per run and over time. |
-| **Folders** | Your game folders and collections, and the output folder. |
+| **Folders** | Your game folders and collections, merging and separating games, and the output folder. *Change...* switches to another one, also to one used before. |
 | **Settings** | Theme: System, Light or Dark. |
+
+`Ctrl+0` opens Start, `Ctrl+1` to `Ctrl+4` the steps, `Ctrl+5` to `Ctrl+8` the other pages.
+
+Wherever clips or games are ticked (steps 2, 3 and 4), a row under the list offers *Undo
+compressing...* and *Don't compress again* (and *Allow compressing* to take that back). Undo shows
+every file and size and asks once; see [Undo compressing](#undo-compressing).
 
 The app has the same core and the same safety rules as
 the command line, and both can work on the same output folder (not at the same moment).
@@ -47,14 +56,16 @@ Without the app (no PySide6): `pip install -e .`
 
 ## First start
 
-The app opens on its start screen: the output folders you used before, and **Add folders for a
-new setup**. It never scans by itself; opening a folder shows what the last scan found. A new setup
-asks two things:
+The app opens on **Start**, and it never scans by itself. The first time, **Add clips** asks two
+things:
 
 1. **Where are your clips?** Pick the folder your recorder saves to. clipdump looks inside and says
    what it found: a *game folder* or a *collection*. If it is not sure, it asks.
-2. **Where should compressed copies go?** Pick an empty folder, or one you used with clipdump
-   before. On the same drive as your clips, if you may want to replace originals later.
+2. **Your library:** where the compressed copies go. clipdump suggests `clipdump` in your Videos
+   folder, or at the top of the drive your clips are on, and shows the free space next to what the
+   copies need. *Change...* picks another folder.
+
+*Scan my clips* then shows where everything stands.
 
 ### Game folders and collections
 
@@ -72,9 +83,14 @@ folder, and it does not matter how you added the game:**
 | `D:\Captures\Rocket League\2026\win.mp4` | `D:\Compressed\Rocket League\2026\win.mp4` |
 
 So you can start with only `Rocket League`, add all of `Captures` later, and nothing is compressed
-twice. If two folders have the same name (say, a `Minecraft` folder on an old drive), clipdump
-asks for another name for the second one, for example `Minecraft (Old recordings)`. This only
-names the folder inside the output folder; your recordings keep their names.
+twice. If two folders have exactly the same name (say, a `Minecraft` folder on an old drive), they
+are one game, and their copies go into one folder. To keep them apart, give one of them another
+name, for example `Minecraft (Old recordings)`. This only names the folder inside the output folder;
+your recordings keep their names.
+
+If both folders have a clip at the same place (`Minecraft\2025\clip.mp4`), clipdump never mixes them
+up: a finished copy stays with the clip it was made from, and the other clip is reported as a
+conflict until you rename it or give its folder another name.
 
 ### Coming from version 0.4 or older?
 
@@ -83,6 +99,22 @@ update it once: it shows every compressed copy that would move, and moves them a
 inside the output folder. Nothing is compressed again, overwritten or deleted, and an interrupted
 update can be finished or undone. Until then you can look around and restore originals, but not
 compress or replace. The same on the command line: `clipdump migrate --out <dir>`.
+
+### Going back to 0.5
+
+Version 0.6 writes the list of your folders (`sources.json`) in a new format that 0.5 refuses. Before
+it does so for the first time, it keeps the old file as `sources.v2.json`. To go back:
+
+1. In 0.6, separate the games you merged (`clipdump sources separate`), so their copies move
+   back to their old folders. Finish or undo any interrupted move. Close clipdump.
+2. In `<output folder>\.clipdump`, rename `sources.json` to `sources.v3.json` and copy
+   `sources.v2.json` to `sources.json`.
+3. Install 0.5. **Check the number of days for deleting held originals before you compress or replace
+   anything:** the old file brings back the setting from before the update.
+
+The list is then as it was before the update, so folders you added and names you changed since have
+to be entered again. No clip or copy is lost: a copy that 0.5 does not find at its place stays where
+it is, and the clip only counts as not compressed.
 
 ## The command line
 
@@ -97,6 +129,21 @@ clipdump sources add D:\Captures --out E:\Compressed --as collection
 clipdump sources add "D:\Old\Minecraft" --out E:\Compressed --as game --name "Minecraft (old)"
 clipdump sources remove D:\Captures --out E:\Compressed     # deletes no clip and no copy
 ```
+
+Game folders with exactly the same name are one game and share one folder in the output folder. Other
+names can be put together, and taken apart again:
+
+```powershell
+clipdump sources merge "D:\Captures\Valheim" "D:\Old\Valheim modded" --name Valheim --out E:\Compressed --dry-run
+clipdump sources merge "D:\Captures\Valheim" "D:\Old\Valheim modded" --name Valheim --out E:\Compressed
+clipdump sources separate "D:\Old\Valheim modded" --out E:\Compressed
+```
+
+Both show which compressed copies move (only inside the output folder, never over another file) and
+ask first; `--dry-run` only shows it. `clipdump sources` suggests games that look like one
+(less certain ones under "Maybe"), with the command to merge them. If two
+folders of a game have a different clip at the same path inside, the one with the finished copy keeps
+it and the other is not compressed until you rename it or separate the folders.
 
 ### Scan a library (read-only)
 
@@ -210,7 +257,7 @@ actually free the space:
 
 ```powershell
 clipdump replace --out E:\Compressed            # shows the plan, then asks
-clipdump replace --out E:\Compressed --game "Rocket League" --game Valorant
+clipdump replace --out E:\Compressed --game "Rocket League" --game Valorant   # all their folders
 clipdump quarantine --out E:\Compressed         # what is held, and the retention period
 clipdump quarantine --out E:\Compressed --retention-days 30
 clipdump purge --out E:\Compressed --dry-run    # what a purge would delete
@@ -232,6 +279,9 @@ clipdump restore --out E:\Compressed D:\Clips\Valorant\match.mp4
   Both moves are renames on the same drive: if the output folder or the quarantine is on
   another drive, the file is not offered (a copy could be cut off midway). If the second move
   fails, the first is undone.
+- **A restore never overwrites.** If you merged games after replacing, the compressed copy of another
+  clip can be where this clip's copy has to go. Then the original stays in quarantine, and the
+  message names that clip and the `sources separate` command that makes room.
 - **Retention is yours to set, and off by default.** With it off, quarantined originals are
   kept forever. With `--retention-days N`, any `compress`, `replace`, `quarantine` or `purge`
   run deletes originals that have been in quarantine longer than N days, and lists each one
@@ -250,6 +300,33 @@ clipdump restore --out E:\Compressed D:\Clips\Valorant\match.mp4
 - The quarantine folder holds `manifest.json`, the record of every move. With the files
   themselves, it is the source of truth; the vault only logs the moves. `scan` and
   `compress` never look inside the quarantine, and `compress` never re-encodes a replaced file.
+
+### Undo compressing
+
+```powershell
+clipdump undo --out E:\Compressed D:\Clips\Valorant\match.mp4 --dry-run   # what it would do
+clipdump undo --out E:\Compressed D:\Clips\Valorant\match.mp4
+clipdump undo --out E:\Compressed --game Hades
+```
+
+The original is back in its place and clipdump's copy is removed, in one step, also for originals
+you replaced. It lists the files and sizes and asks once. Removed copies go to the Recycle Bin; on a
+drive without one (a network drive, a USB stick) it asks again before deleting for good. A copy is
+never removed if it is the only file left for its clip, for example after the original was purged.
+If it is cut short, `undo --resume` finishes it, or `undo --cancel` gives it up without removing
+anything.
+
+### Don't compress something again
+
+```powershell
+clipdump exclude --out E:\Compressed D:\Clips\Hades\bossfight.mp4
+clipdump exclude --out E:\Compressed --game Valorant
+clipdump exclude --out E:\Compressed                     # what is excluded
+clipdump include --out E:\Compressed --game Valorant     # take it back
+```
+
+`compress` leaves these alone and says so. `clipdump scan <folder> --out E:\Compressed` shows them
+as skipped; the app shows them as "Excluded".
 
 ### Presets
 
@@ -319,12 +396,16 @@ source's timing.
 - Moving or renaming a source makes the vault forget it.
 - Changing a clip's modified time (or, on FAT32, a daylight-saving change) turns its existing
   copy into a conflict. Two different clips with the same modified time and length look alike.
+- If a game has folders on two drives and one is unplugged, its clips cannot be seen. A clip with
+  the same path in the other folder may then get the copy's place; the first one is reported as a
+  conflict when it is back.
 - Skipped files are not copied to the output folder.
 - Only the first video stream is kept, subtitle and data streams are dropped, and 10-bit sources
   become 8-bit.
 - MPEG-TS sources with a start offset, and MKVs written with a timestamp offset, fail
   verification (nothing is kept; the source is untouched).
-- `replace` needs the output folder on the same drive as the clips.
+- `replace` needs the output folder on the same drive as the clips. With one output folder, clips
+  on other drives can be compressed but not replaced.
 - `compile --max-size` on clips that don't match encodes twice.
 
 ## Development
@@ -333,6 +414,7 @@ source's timing.
 pip install -e ".[dev]"
 ruff format . ; ruff check . ; pyright ; pytest -m "not slow"   # before a commit
 pytest                                                         # everything, as CI does
+pytest -m recycle_bin                                          # on request: uses the real Recycle Bin
 ```
 
 Tests generate their own tiny clips with FFmpeg and never touch real recordings. Design notes and

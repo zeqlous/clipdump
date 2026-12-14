@@ -33,7 +33,6 @@ from clipdump.core.quarantine import (
     deletion_time,
     load_entries,
     load_retention,
-    log_to_vault,
     plan_replace,
     purge,
     restore,
@@ -43,6 +42,7 @@ from clipdump.core.sources import Layout
 from clipdump.core.units import format_size
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.gui import confirm, dialogs
+from clipdump.gui.clip_actions import ClipActions, Targets, log_moves
 from clipdump.gui.controls import (
     Segments,
     Tile,
@@ -60,12 +60,16 @@ from clipdump.gui.controls import (
 )
 from clipdump.gui.pages.base import ActionBar, Page
 from clipdump.gui.session import Session
+from clipdump.gui.steps import NAMES, Step
 from clipdump.gui.table import ROW_IN_DIALOG, Cell, Column, Row, Table, table_card
 from clipdump.gui.tasks import ConfirmBridge, Report, Task
 from clipdump.gui.theme import XS, L, M
-from clipdump.gui.words import plural
+from clipdump.gui.words import listing, plural
 
-PURPOSE = "Swap originals for their compressed copies, and get them back if you change your mind."
+PURPOSE = (
+    "Optional: swap originals for their compressed copies. You can get them back until they are "
+    "deleted."
+)
 READY_COLUMNS = [
     Column("Game", stretch=True),
     Column("Originals", "number"),
@@ -93,18 +97,6 @@ class QuarantineState:
 
 
 # --- Background work (no Qt) -------------------------------------------------------------------
-
-
-def _log(out_dir: Path, action: str, results: list[MoveResult]) -> str | None:
-    """Log to the vault if there is one; never creates it, never fails the action."""
-    vault_path = default_vault_path(out_dir)
-    if not results or not vault_path.is_file():
-        return None
-    try:
-        with Vault.open(vault_path) as vault:
-            return log_to_vault(vault, out_dir, action, results)
-    except Exception as exc:
-        return f"could not log to the vault: {exc}"
 
 
 def read_state(out_dir: Path, _token: CancelToken, _report: Report) -> QuarantineState:
@@ -141,9 +133,9 @@ def run_replace(
     replace. `ask` is the confirmation callback; the core refuses without the typed word."""
     with output_lock(out_dir, "replace"):
         purged = purge(out_dir)
-        _log(out_dir, "purge", [r for r in purged.results if r.ok])
+        log_moves(out_dir, "purge", [r for r in purged.results if r.ok])
         results = confirm_and_replace(plan, confirm=ask, on_result=lambda r: report(("moved", r)))
-        warning = _log(out_dir, "replace", results)
+        warning = log_moves(out_dir, "replace", results)
     return ReplaceOutcome(purged, tuple(results), warning)
 
 
@@ -152,7 +144,7 @@ def run_restore(
 ) -> list[MoveResult]:
     with output_lock(out_dir, "restore"):
         results = restore(out_dir, targets)
-        _log(out_dir, "restore", [r for r in results if r.entry is not None])
+        log_moves(out_dir, "restore", [r for r in results if r.entry is not None])
     return results
 
 
@@ -160,7 +152,7 @@ def run_purge(out_dir: Path, _t: CancelToken, _r: Report) -> PurgeReport:
     """The ordinary purge of everything due (`clipdump purge`)."""
     with output_lock(out_dir, "purge"):
         result = purge(out_dir)
-        _log(out_dir, "purge", [r for r in result.results if r.ok])
+        log_moves(out_dir, "purge", [r for r in result.results if r.ok])
     return result
 
 
@@ -173,7 +165,7 @@ def run_set_retention(
     with output_lock(out_dir, "quarantine settings"):
         preview = retention_preview(out_dir, days)
         result = confirm_and_set_retention(out_dir, days, preview, confirm=ask)
-        _log(out_dir, "purge", [r for r in result.results if r.ok])
+        log_moves(out_dir, "purge", [r for r in result.results if r.ok])
     return result
 
 
@@ -181,13 +173,14 @@ def run_set_retention(
 
 
 class QuarantinePage(Page):
-    title = "Quarantine"
+    title = NAMES[Step.FREE]
+    step = Step.FREE
 
     def __init__(self, session: Session) -> None:
         super().__init__(session)
         self.state: QuarantineState | None = None
         self.plan: ReplacePlan | None = None
-        self.game: Path | None = None  # the game whose clips are listed; None: the list of games
+        self.game: str | None = None  # the game whose clips are listed; None: the list of games
         self.bridge = ConfirmBridge(self._ask)
         self._stale = True  # the plan has to be worked out again
         self._looking: Task | None = None
@@ -203,7 +196,18 @@ class QuarantinePage(Page):
 
         # What has to be done first, what went wrong, what was done.
         self.problem_text = text("", wrap=True)
-        self.problem = notice("Look at this first", self.problem_text)
+        self.problem_button = button("", self._go_missing)
+        self.problem_button.hide()
+        self._missing = Step.ADD  # where `problem_button` leads
+        self.problem = notice("Look at this first", self.problem_text,
+                              holder(row(self.problem_button, None)))  # fmt: skip
+        self.apart = text("", "small", "warn", wrap=True)
+        self.apart.hide()
+        self.waiting_button = button("", self._go_missing)
+        self.waiting_text = text("", wrap=True)
+        self.waiting = notice("Nothing to free up yet", self.waiting_text,
+                              holder(row(self.waiting_button, None)))  # fmt: skip
+        self.waiting.hide()
         self.problem.hide()
         self.status = text("", wrap=True)
         self.progress = progress_bar()
@@ -217,23 +221,33 @@ class QuarantinePage(Page):
         self.restore_all_button = button("Restore all", self.restore_all)
         self.restore_button = button("Restore", self.restore_selected, kind="primary")
         self.bar = ActionBar(self.restore_all_button, self.restore_button, self.replace_button)
+        self.ticked = ClipActions(self)
         self.compose(
             self.title,
             PURPOSE,
             row(self.view, None),
             self.problem,
             self.status_card,
+            self.apart,
+            self.waiting,
             (self.ready_box, 1),
             (self.held_box, 1),
+            self.ticked,
             right=(self.check_button,),
             crumb=holder(row(self.back, None)),
             bar=self.bar,
             gap=L,
         )
         self.busy_changed.connect(lambda _busy: self._show_actions())
+        self.busy_changed.connect(self._ended)
         session.library_changed.connect(self._outdated)
         session.folders_changed.connect(self._outdated)
+        session.steps_changed.connect(self._show_steps)
         self._show_view()
+
+    def _ended(self, busy: bool) -> None:
+        if not busy:
+            self.session.set_running(Step.FREE, None)
 
     def _build_ready(self) -> QWidget:
         steps = [
@@ -272,7 +286,8 @@ class QuarantinePage(Page):
         self.games.opened.connect(self._open_game)
         self.games.checked_changed.connect(self._show_actions)
         self.games_card = table_card(self.games)
-        self.clips = Table(CLIP_COLUMNS, sort=(1, True))
+        self.clips = Table(CLIP_COLUMNS, mode="one", sort=(1, True))
+        self.clips.current_changed.connect(self._show_actions)
         self.clips_card = table_card(self.clips)
         self.skipped_text = text("", "small")
         self.skipped_link = button("See which", self.show_skipped, kind="link")
@@ -335,7 +350,8 @@ class QuarantinePage(Page):
         """Read the manifests again (cheap), and the plan if files changed since."""
         out = self.session.out_dir
         if out is None or not self.session.ready:
-            self._nothing_to_show("Choose your folders first, on the Folders page.")
+            self._nothing_to_show("Add your clip folders first, in step 1.")
+            self._offer(Step.ADD)
             return
         if self.session.layout_error is not None:
             self._nothing_to_show(str(self.session.layout_error))
@@ -373,7 +389,43 @@ class QuarantinePage(Page):
         self._show_held()
         self._show_view()
 
+    def _offer(self, step: Step) -> None:
+        """One button to the step that is missing."""
+        self._missing = step
+        self.problem_button.setText(f"Go to {NAMES[step]}")
+        self.problem_button.show()
+
+    def _go_missing(self) -> None:
+        self.step_wanted.emit(self._missing)
+
+    def _show_steps(self) -> None:
+        """What the steps know: nothing to do yet (and which step is missing), or copies whose
+        originals are on another drive."""
+        steps = self.session.steps
+        free = steps.journey.free if steps is not None else None
+        nothing = (
+            free is not None
+            and self.session.ready
+            and not (free.ready or free.replaced or free.apart_bytes)
+        )
+        self.waiting.setVisible(nothing)
+        if nothing:
+            scanned = self.session.overview is not None
+            self._missing = Step.COMPRESS if scanned else Step.REVIEW
+            self.waiting_text.setText(
+                "No clip has a checked copy yet." if scanned else "Nothing is scanned yet."
+            )
+            self.waiting_button.setText(f"Go to {NAMES[self._missing]}")
+        self.apart.setVisible(free is not None and free.apart_bytes > 0)
+        if free is not None and free.apart_bytes > 0:
+            drives = listing(sorted({p.drive or p.anchor for p in free.apart}))
+            self.apart.setText(
+                f"{format_size(free.apart_bytes)} on {drives} cannot be freed yet: those clips "
+                "are on another drive than your library."
+            )
+
     def _say_problem(self, why: str) -> None:
+        self.problem_button.hide()
         self.problem_text.setText(why)
         self.problem.setVisible(bool(why))
 
@@ -447,22 +499,22 @@ class QuarantinePage(Page):
         left_out = before - set(self.games.checked())
         self.plan = plan if isinstance(plan, ReplacePlan) else None
         self._show_ready()
-        homes = {c.home for c in self.plan.candidates} if self.plan is not None else set()
+        games = {c.game for c in self.plan.candidates} if self.plan is not None else set()
         # Everything is ticked at first; what the user unticked stays that way.
-        self.games.set_checked(homes if first else homes - left_out)
+        self.games.set_checked(games if first else games - left_out)
         self._show_view()
 
     def _show_ready(self) -> None:
         plan, looking = self.plan, self._looking is not None
         candidates = plan.candidates if plan is not None else ()
         if not looking and not self._stale:  # while checking, the old list stays
-            by_game: dict[Path, list[Candidate]] = {}
+            by_game: dict[str, list[Candidate]] = {}
             for c in candidates:
-                by_game.setdefault(c.home, []).append(c)
-            self.games.set_rows(_game_row(home, found) for home, found in by_game.items())
+                by_game.setdefault(c.game, []).append(c)
+            self.games.set_rows(_game_row(game, found) for game, found in by_game.items())
             if self.game not in by_game:
                 self.game = None
-            self.clips.set_rows(_clip_row(c) for c in by_game.get(self.game or Path(), []))
+            self.clips.set_rows(_clip_row(c) for c in by_game.get(self.game or "", []))
         label = "Ready to replace" + (f" {len(candidates):,}" if plan is not None else "")
         self.view.set_label("ready", label)
         skipped = plan.skipped if plan is not None else ()
@@ -489,8 +541,8 @@ class QuarantinePage(Page):
         )
         self._show_actions()
 
-    def _open_game(self, home: object) -> None:
-        self.game = Path(str(home))
+    def _open_game(self, game: object) -> None:
+        self.game = str(game)
         self._show_ready()
         self._show_view()
 
@@ -533,8 +585,8 @@ class QuarantinePage(Page):
         """What the Replace button is about: the open game, else the ticked games."""
         if self.plan is None:
             return None
-        homes = [self.game] if self.game is not None else self.games.checked()
-        return self.plan.limited_to(Path(str(home)) for home in homes)
+        games = [self.game] if self.game is not None else self.games.checked()
+        return self.plan.limited_to(str(game) for game in games)
 
     def replace(self) -> None:
         out, plan = self.session.out_dir, self.chosen()
@@ -555,6 +607,8 @@ class QuarantinePage(Page):
                 self._moved_count += 1
                 self.progress.setValue(self._moved_count)
                 set_text(self.status, f"{self._moved_count:,} done: {result.path.name}")
+                words = f"{self._moved_count:,} of {self.progress.maximum():,} replaced"
+                self.session.set_running(Step.FREE, words)
             case _:
                 pass
 
@@ -738,7 +792,7 @@ class QuarantinePage(Page):
         ready = self.view.value == "ready"
         inside = ready and self.game is not None
         self.back.setVisible(inside)
-        self.title_label.setText(self.game.name if inside and self.game else self.title)
+        self.title_label.setText(self.game if inside and self.game else self.title)
         self.purpose_label.setText(
             "Originals that can be swapped for their compressed copies." if inside else PURPOSE
         )
@@ -752,8 +806,30 @@ class QuarantinePage(Page):
         self.replace_button.setVisible(ready)
         self._show_actions()
 
+    def _show_clip_actions(self) -> None:
+        """Undo and "don't compress again": for the ticked games or originals, or in an open
+        game for the clip that is picked (else for the whole game)."""
+        if self.view.value == "held":
+            ids = set(self.held.checked())
+            entries = self.state.entries if self.state is not None else ()
+            files = tuple(Path(e.original) for e in entries if e.id in ids)
+            targets = Targets(files=files)
+            words = f"{plural(len(files), 'original')} ticked"
+        elif self.game is not None:
+            picked = self.clips.current_key()
+            if isinstance(picked, Path):
+                targets, words = Targets(files=(picked,)), picked.name
+            else:
+                targets, words = Targets(games=(self.game,)), "The whole game"
+        else:
+            games = tuple(str(game) for game in self.games.checked())
+            targets = Targets(games=games)
+            words = f"{plural(len(games), 'game')} ticked"
+        self.ticked.show_for(targets, words, can_undo=bool(targets))
+
     def _show_actions(self) -> None:
         """What can be pressed now, and what it would do."""
+        self._show_clip_actions()
         state, free = self.state, not self.busy and self.state is not None
         plan = self.chosen()
         files = len(plan.candidates) if plan is not None else 0
@@ -783,7 +859,7 @@ class QuarantinePage(Page):
             else:
                 self.bar.say("Nothing selected", "Tick the originals you want back")
         elif files and plan is not None:
-            games = len({c.home for c in plan.candidates})
+            games = len({c.game for c in plan.candidates})
             self.bar.say(
                 f"{plural(files, 'original')} in {plural(games, 'game')}, "
                 f"{format_size(plan.source_bytes)}",
@@ -800,12 +876,12 @@ def _bytes(count: int) -> Cell:
     return Cell(format_size(count), count)
 
 
-def _game_row(home: Path, found: Sequence[Candidate]) -> Row:
+def _game_row(game: str, found: Sequence[Candidate]) -> Row:
     before, after = sum(c.source_bytes for c in found), sum(c.output_bytes for c in found)
     return Row(
-        home,
+        game,
         (
-            Cell(home.name, tip=str(home)),
+            Cell(game, tip="\n".join(dict.fromkeys(str(c.home) for c in found))),
             Cell(f"{len(found):,}", len(found)),
             _bytes(before),
             _bytes(after),
@@ -831,9 +907,10 @@ def _day(when: datetime) -> date:
     return when.astimezone().date()
 
 
-def _game_of(entry: Entry, layout: Layout) -> Path:
+def _game_of(entry: Entry, layout: Layout) -> str:
     folder = Path(entry.original).parent
-    return layout.game_folder(folder) or folder
+    game = layout.game_folder(folder)
+    return folder.name if game is None else layout.name_of(game).name
 
 
 def _held_row(entry: Entry, layout: Layout, deleted: datetime | None) -> Row:
@@ -844,7 +921,7 @@ def _held_row(entry: Entry, layout: Layout, deleted: datetime | None) -> Row:
         entry.id,
         (
             Cell(name, tip=f"{entry.original}\nHeld at {entry.quarantined}"),
-            Cell(_game_of(entry, layout).name),
+            Cell(_game_of(entry, layout)),
             _bytes(entry.original_bytes),
             Cell(_day(entry.replaced_time).isoformat(), entry.replaced_at),
             Cell(_day(deleted).isoformat() if deleted is not None else "never"),

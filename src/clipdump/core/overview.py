@@ -16,8 +16,8 @@ Each file's status comes from, in order of authority:
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection, Iterable
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -27,8 +27,8 @@ from clipdump.core.batch import BatchError, FileResult, Status, existing_output
 from clipdump.core.cancel import CancelToken, check
 from clipdump.core.paths import path_key
 from clipdump.core.presets import Preset
-from clipdump.core.quarantine import Entry, State, replacements
-from clipdump.core.scan import VideoFile, output_path, scan_layout
+from clipdump.core.quarantine import Entry, State, replacements, taken
+from clipdump.core.scan import EXCLUDED, VideoFile, output_path, scan_layout
 from clipdump.core.sources import Layout, SourcesError, load_layout
 from clipdump.core.vault import LastOutcome, Vault, VaultError, fingerprint
 
@@ -38,6 +38,7 @@ class FileState(StrEnum):
     REPLACED = "replaced"  # clipdump put its output here; the original is in quarantine
     TO_DO = "not compressed"  # compress would encode it
     SKIPPED = "skipped"  # skip-smart leaves it alone
+    EXCLUDED = "excluded"  # the user said not to compress it
     LARGER = "larger"  # last time, the output was not smaller (vault)
     FAILED = "failed"  # last time, it failed (vault), or the source can't be checked
     CONFLICT = "conflict"  # a different file is where its output goes
@@ -92,8 +93,10 @@ class FileStatus:
 
 @dataclass(frozen=True, slots=True)
 class GameOverview:
+    """One game, with every game folder that has its name."""
+
     game: str
-    folder: Path
+    folders: tuple[Path, ...]
     files: int
     size_bytes: int  # what the game's files take on disk now
     estimated_saving: int  # from files not compressed yet
@@ -106,6 +109,12 @@ class GameOverview:
     saved_bytes: int = 0  # originals minus their copies, replaced or not
     replaced: int = 0  # of `compressed`: the original was replaced
     name_problem: str = ""  # the game needs an output name before it can be compressed
+    excluded: int = 0  # without a copy, and the user said not to compress them
+
+    @property
+    def folder(self) -> Path:
+        """Its first folder: what a list can know the game by."""
+        return self.folders[0]
 
     @property
     def compressed_share(self) -> float:
@@ -121,9 +130,15 @@ class LibraryOverview:
     games: tuple[GameOverview, ...]
     vault_warning: str | None = None  # the vault could not be read; history is missing
     scanned_at: datetime | None = None  # when the files were looked at
+    # The one the clips are judged by.
+    preset: Preset | None = field(default=None, compare=False)
 
-    def files_of(self, folder: Path) -> list[FileStatus]:
-        return [f for f in self.files if f.video.game_folder == folder]
+    def game_with(self, folder: Path | None) -> GameOverview | None:
+        """The game that this game folder belongs to."""
+        return next((g for g in self.games if folder in g.folders), None)
+
+    def files_of(self, game: GameOverview) -> list[FileStatus]:
+        return [f for f in self.files if f.video.game_folder in game.folders]
 
     def pick(self, targets: Iterable[Path]) -> list[FileStatus]:
         """The clips of these game folders, and these single clips."""
@@ -133,7 +148,25 @@ class LibraryOverview:
     def for_preset(self, preset: Preset) -> LibraryOverview:
         """The same scan judged by another preset: what it would skip, and the estimates."""
         files = tuple(for_preset(self.files, preset))
-        return replace(self, files=files, games=games_of(files, self.layout))
+        return replace(self, files=files, games=games_of(files, self.layout), preset=preset)
+
+    def with_exclusions(self, layout: Layout) -> LibraryOverview:
+        """The same scan with what `layout` excludes now, which may have changed since."""
+        files: list[FileStatus] = []
+        changed = False
+        for status in self.files:
+            video = status.video
+            reason = EXCLUDED[layout.exclusion(video.path)]
+            if reason != video.excluded:
+                changed = True
+                analysis = replace(status.analysis, video=replace(video, excluded=reason))
+                status = replace(status, analysis=analysis)
+                if self.preset is not None:
+                    status = for_preset([status], self.preset)[0]
+            files.append(status)
+        if not changed:
+            return self
+        return replace(self, files=tuple(files), games=games_of(files, self.layout))
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,15 +211,19 @@ def decide(
             original_bytes=replaced.original_bytes,
             original_deleted=gone,
         )
+    excluded = analysis.video.excluded
+    if existing is not None and existing.status is Status.RESUMED:
+        return FileStatus(
+            analysis,
+            FileState.COMPRESSED,
+            "verified output exists",
+            existing.output,
+            existing.output_bytes,
+        )
+    # The user's "don't compress" says more than what else is wrong with a clip without a copy.
+    if excluded:
+        return FileStatus(analysis, FileState.EXCLUDED, excluded)
     if existing is not None:
-        if existing.status is Status.RESUMED:
-            return FileStatus(
-                analysis,
-                FileState.COMPRESSED,
-                "verified output exists",
-                existing.output,
-                existing.output_bytes,
-            )
         state = FileState.CONFLICT if existing.status is Status.CONFLICT else FileState.FAILED
         return FileStatus(analysis, state, existing.detail)
     if analysis.error is not None:
@@ -206,37 +243,48 @@ def decide(
 
 
 def for_preset(files: Iterable[FileStatus], preset: Preset) -> list[FileStatus]:
-    """The same clips judged by another preset. Only "not compressed" and "skipped" depend on
-    it; everything else is about what happened already."""
+    """The same clips judged by another preset (and by what is excluded now). Only "not
+    compressed" and "skipped" depend on the preset; "excluded" on the list of exclusions.
+    Everything else is about what happened already."""
     judged: list[FileStatus] = []
+    done = (FileState.COMPRESSED, FileState.REPLACED)
     for status in files:
         info = status.analysis.info
-        if info is None:
-            judged.append(status)
-            continue
-        analysis = judge(status.video, info, preset)
-        status = replace(status, analysis=analysis)
-        if status.state in (FileState.TO_DO, FileState.SKIPPED):
+        if info is not None:
+            status = replace(status, analysis=judge(status.video, info, preset))
+        analysis = status.analysis
+        if status.video.excluded and status.state not in done:
+            status = replace(status, state=FileState.EXCLUDED, detail=status.video.excluded)
+        elif info is None:
+            if status.state is FileState.EXCLUDED:
+                why = analysis.error or ""
+                status = replace(status, state=FileState.UNREADABLE, detail=why)
+        elif status.state in (FileState.TO_DO, FileState.SKIPPED, FileState.EXCLUDED):
             state = FileState.TO_DO if analysis.skip is None else FileState.SKIPPED
             status = replace(status, state=state, detail=analysis.skip or "")
         judged.append(status)
     return judged
 
 
-def summarize(files: Iterable[FileStatus]) -> list[GameOverview]:
-    """One row per game, in the order games first appear."""
-    grouped: dict[Path, list[FileStatus]] = {}
+def summarize(
+    files: Iterable[FileStatus], unnamed: Collection[Path] = frozenset()
+) -> list[GameOverview]:
+    """One row per game, in the order games first appear. Folders with one output name are one
+    game, apart from the `unnamed`: what those are called here is not an output name."""
+    grouped: dict[Path | str, list[FileStatus]] = {}
     for status in files:
-        grouped.setdefault(status.video.game_folder, []).append(status)
+        folder = status.video.game_folder
+        key = folder if folder in unnamed else status.video.game.casefold()
+        grouped.setdefault(key, []).append(status)
     done = (FileState.COMPRESSED, FileState.REPLACED)
     bad = (FileState.FAILED, FileState.CONFLICT, FileState.UNREADABLE)
     rows: list[GameOverview] = []
-    for folder, items in grouped.items():
+    for items in grouped.values():
         compressed = [f for f in items if f.state in done]
         rows.append(
             GameOverview(
                 game=items[0].video.game,
-                folder=folder,
+                folders=tuple(dict.fromkeys(f.video.game_folder for f in items)),
                 files=len(items),
                 size_bytes=sum(f.video.size_bytes for f in items),
                 estimated_saving=sum(f.estimated_saving for f in items),
@@ -247,6 +295,7 @@ def summarize(files: Iterable[FileStatus]) -> list[GameOverview]:
                 failed=sum(1 for f in items if f.state in bad),
                 skipped=sum(1 for f in items if f.state is FileState.SKIPPED),
                 saved_bytes=sum(f.saved_bytes for f in items),
+                excluded=sum(1 for f in items if f.state is FileState.EXCLUDED),
                 replaced=sum(1 for f in items if f.state is FileState.REPLACED),
             )
         )
@@ -254,8 +303,12 @@ def summarize(files: Iterable[FileStatus]) -> list[GameOverview]:
 
 
 def games_of(files: Iterable[FileStatus], layout: Layout) -> tuple[GameOverview, ...]:
+    files = list(files)
+    folders = dict.fromkeys(f.video.game_folder for f in files)
+    problems = {f: problem for f in folders if (problem := layout.name_of(f).problem)}
     return tuple(
-        replace(game, name_problem=layout.name_of(game.folder).problem) for game in summarize(files)
+        replace(game, name_problem=problems.get(game.folder, ""))
+        for game in summarize(files, problems)
     )
 
 
@@ -303,8 +356,8 @@ def build_overview(
         except SourcesError as exc:
             raise BatchError(str(exc)) from exc
     out = layout.out_dir
-    files = scan_layout(layout)
     replaced = replacements(layout.quarantine_homes())
+    files = scan_layout(layout, taken=taken(layout, replaced.values()))
     history, warning = _vault_history(vault)
 
     probed = {f.video.path: f.analysis for f in known.files} if known is not None else {}
@@ -332,4 +385,5 @@ def build_overview(
         games=games_of(statuses, layout),
         vault_warning=warning,
         scanned_at=datetime.now().astimezone(),
+        preset=preset,
     )

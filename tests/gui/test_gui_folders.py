@@ -21,6 +21,7 @@ from clipdump.core.outputs import tag_args
 from clipdump.core.setup import no_output_yet
 from clipdump.core.sources import (
     Kind,
+    Layout,
     Source,
     detect_kind,
     load_layout,
@@ -38,11 +39,12 @@ from clipdump.gui.folder_dialogs import (
     NameDialog,
 )
 from clipdump.gui.main_window import MainWindow
+from clipdump.gui.pages.add import AddClipsPage
 from clipdump.gui.pages.folders import FoldersPage
 from clipdump.gui.session import Session
 
-from .conftest import Shown
-from .support import cut_texts, make_names, press, settle, texts
+from .conftest import REAL_FOLDER_DIALOGS, Shown
+from .support import cut_texts, make_names, press, settle, settle_steps, texts
 
 Answer = Callable[[QDialog], bool]
 
@@ -53,6 +55,9 @@ def pick(monkeypatch: pytest.MonkeyPatch) -> Callable[[Path | None], None]:
 
     def choose(folder: Path | None) -> None:
         monkeypatch.setattr(dialogs, "ask_folder", lambda *_a, **_k: folder)
+        # "Change..." on the Folders page asks first what to switch to.
+        browse = folder_dialogs.BROWSE
+        monkeypatch.setattr(folder_dialogs, "ask_library", lambda *_a, **_k: browse)
 
     return choose
 
@@ -74,7 +79,19 @@ def answers(monkeypatch: pytest.MonkeyPatch, qtbot: QtBot) -> list[Answer]:
         return codes.Accepted if accepted else codes.Rejected
 
     monkeypatch.setattr(Dialog, "exec", run)
+    # These tests answer the real dialogs (the default stubs would cancel them).
+    for name, real in REAL_FOLDER_DIALOGS.items():
+        monkeypatch.setattr(folder_dialogs, name, real)
     return queue
+
+
+def open_add_page(qtbot: QtBot, session: Session) -> AddClipsPage:
+    page = AddClipsPage(session)
+    qtbot.addWidget(page)
+    page.resize(848, 720)
+    page.show()
+    settle(qtbot, page)
+    return page
 
 
 def open_page(qtbot: QtBot, session: Session) -> FoldersPage:
@@ -104,11 +121,12 @@ def test_first_start(
     pick: Callable[[Path | None], None],
     answers: list[Answer],
     shown: Shown,
+    videos: Path,
 ) -> None:
     captures = make_names(tmp_path / "Captures", "Anno/a.mp4", "Anno/b.mp4", "Halo/c.mp4")
     out = (tmp_path / "out").resolve()
-    page = open_page(qtbot, session)
-    assert "Welcome to clipdump" in texts(page)
+    page = open_add_page(qtbot, session)
+    assert "Two choices and you are ready" in texts(page)
     assert not page.scan_button.isEnabled()
 
     def check(dialog: QDialog) -> bool:
@@ -126,11 +144,16 @@ def test_first_start(
     press(page, "Add a folder...")
     settle(qtbot, page)
     assert "2 games, 3 clips" in texts(page)
-    assert not page.scan_button.isEnabled()
+
+    settle(qtbot, page)
+    assert str(videos / "clipdump") in texts(page)  # suggested as soon as there is a folder
+    assert "new folder on the same drive" in texts(page) and "The copies need up to" in texts(page)
+    assert page.scan_button.isEnabled() and not (videos / "clipdump").exists()
 
     pick(out)
-    press(page, "Choose...")
-    assert page.scan_button.isEnabled()
+    press(page, "Change...")
+    settle(qtbot, page)
+    assert "Chosen by you" in texts(page) and page.scan_button.isEnabled()
     assert not out.exists() and not session.ready  # nothing is saved before the last step
     with qtbot.waitSignal(page.setup_done):
         press(page, "Scan my clips")
@@ -145,14 +168,15 @@ def test_a_new_setup_from_the_start_screen_ends_with_a_scan(
     window = MainWindow(session)
     qtbot.addWidget(window)
     assert window.current_page is window.start
-    press(window.start, "Add folders for a new setup...")
-    assert window.current_page is window.folders
-    setup = window.folders.setup
+    settle_steps(qtbot, session)
+    press(window.start, "Add clips")
+    assert window.current_page is window.add
+    setup = window.add.setup
     assert setup is not None
     setup.layout = no_output_yet().with_source(make_names(tmp_path / "Anno", "a.mp4"), Kind.GAME)
-    window.folders._use_output(tmp_path / "out")
-    window.folders.finish_setup()
-    assert window.current_page is window.overview and window.nav[0].isChecked()
+    window.add._use_output(tmp_path / "out")
+    window.add.finish_setup()
+    assert window.current_page is window.overview and window.nav[2].isChecked()
     settle(qtbot, window.overview)  # "Scan my clips" asked for it
     assert session.overview is not None and len(session.recent()) == 1
     window.close()
@@ -169,7 +193,7 @@ def test_choosing_a_used_output_folder_brings_its_list(
     captures = make_names(tmp_path / "Captures", "Anno/a.mp4")
     out = (tmp_path / "out").resolve()
     save_layout(load_layout(out).with_source(captures, Kind.COLLECTION))
-    page = open_page(qtbot, session)
+    page = open_add_page(qtbot, session)
     pick(out)
     press(page, "Choose...")
     settle(qtbot, page)
@@ -236,9 +260,22 @@ def test_an_unsure_folder_is_shown_as_a_question(
     assert ready.layout.sources[-1] == Source(odd, Kind.GAME)
 
 
-def test_a_same_name_folder_needs_another_name(
+def test_a_same_name_folder_joins_the_game(
     qtbot: QtBot, ready: Session, tmp_path: Path, answers: list[Answer]
 ) -> None:
+    second = make_names(tmp_path / "Old" / "Anno", "a.mp4")
+    page = open_page(qtbot, ready)
+    answers.append(accept)  # only the dialog that adds it: no question about the name
+    page.add(second)
+    settle(qtbot, page)
+    assert ready.layout.name_of(second).name == "Anno"
+    assert "Anno needs a name" not in texts(page)
+
+
+def test_a_name_given_to_another_folder_needs_another_name(
+    qtbot: QtBot, ready: Session, tmp_path: Path, answers: list[Answer]
+) -> None:
+    name_taken(ready, tmp_path)
     second = make_names(tmp_path / "Old" / "Anno", "a.mp4")
     page = open_page(qtbot, ready)
 
@@ -264,9 +301,18 @@ def test_a_same_name_folder_needs_another_name(
     assert "Anno 2019" in texts(page)
 
 
+def name_taken(session: Session, tmp_path: Path) -> None:
+    """The listed game is in a folder called Recordings, and the user named it Anno."""
+    folder = make_names(tmp_path / "Recordings", "a.mp4")
+    layout = Layout(session.layout.out_dir, (Source(folder, Kind.GAME),))
+    save_layout(layout.with_name(folder, "Anno"))
+    session.reload()
+
+
 def test_a_game_left_without_a_name_is_marked(
     qtbot: QtBot, ready: Session, tmp_path: Path, answers: list[Answer]
 ) -> None:
+    name_taken(ready, tmp_path)
     old = make_names(tmp_path / "Old", "Anno/a.mp4", "Tekken/b.mp4")
     page = open_page(qtbot, ready)
     answers += [accept, refuse]  # add the collection, "Not now" for the name
@@ -522,6 +568,7 @@ def test_nothing_is_cut_at_the_smallest_window(
     qtbot: QtBot, qapp: QApplication, ready: Session, tmp_path: Path, dark: bool
 ) -> None:
     theme.apply(qapp, dark=dark)
+    name_taken(ready, tmp_path)
     many = make_names(
         tmp_path / "A rather long folder name for old recordings from the laptop",
         "Anno/a.mp4", *[f"Game number {i}/a.mp4" for i in range(12)],
@@ -538,8 +585,9 @@ def test_nothing_is_cut_at_the_smallest_window(
     assert "Anno needs a name" in texts(window.folders)
     assert cut_texts(window.folders) == []
     ready.set_out_dir(None)
-    settle(qtbot, window.folders)
-    assert "Welcome" in texts(window.folders)
+    window.show_page(AddClipsPage)
+    settle(qtbot, window.add)
+    assert "Two choices" in texts(window.add)
     assert cut_texts(window) == []
     window.close()
 

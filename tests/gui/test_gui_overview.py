@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -19,7 +18,7 @@ from clipdump.core.overview import FileState
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.sources import Kind, load_layout, marker_path, save_layout, sources_path
 from clipdump.core.verify import VerifyOptions
-from clipdump.gui import theme
+from clipdump.gui import folder_dialogs, theme
 from clipdump.gui.main_window import MainWindow
 from clipdump.gui.pages.compress import CompressPage
 from clipdump.gui.pages.folders import FoldersPage
@@ -28,7 +27,7 @@ from clipdump.gui.session import Session
 from clipdump.gui.table import HEADER, ROW
 
 from .conftest import Shown
-from .support import cut_texts, press, settle, texts
+from .support import cut_texts, press, settle, settle_steps, texts
 
 OPTIONS = BatchOptions(
     encode=EncodeOptions(get_preset("archive"), Encoder.CPU),
@@ -101,7 +100,7 @@ def test_opening_a_game_lists_its_clips(qtbot: QtBot, ready: Session) -> None:
     page.clip_search.setText("B.MP4")
     assert [r.cells[0].text for r in page.clips.rows] == ["clip b.mp4"]
     page.go_back()
-    assert page.title_label.text() == "Overview" and page.games_box.isVisible()
+    assert page.title_label.text() == "Review library" and page.games_box.isVisible()
 
 
 def test_no_folders_yet(qtbot: QtBot, session: Session, shown: Shown) -> None:
@@ -109,8 +108,8 @@ def test_no_folders_yet(qtbot: QtBot, session: Session, shown: Shown) -> None:
     assert "Choose your folders first" in texts(page) and not page.busy
     page.scan()
     assert not page.busy and shown.messages == []
-    with qtbot.waitSignal(page.folders_wanted):
-        press(page, "Open Folders")
+    with qtbot.waitSignal(page.step_wanted):
+        press(page, "Go to Add clips")
 
 
 def test_a_damaged_list_of_folders_is_explained(
@@ -184,21 +183,22 @@ def no_probing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(core_overview, "analyze_file", refuse)
 
 
-def test_the_app_starts_and_opens_a_folder_without_scanning(
+def test_the_app_starts_and_opens_its_pages_without_scanning(
     qtbot: QtBot, ready: Session, shown: Shown, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     no_probing(monkeypatch)
     window = MainWindow(ready)
     qtbot.addWidget(window)
     window.show()
+    settle_steps(qtbot, ready)
     assert window.current_page is window.start
-    assert "Clips from " in texts(window.start)
-    press(window.start, "Open")
-    assert window.current_page is window.overview and not window.overview.busy
-    assert "Not scanned yet" in texts(window.overview)
-    assert window.overview.scan_button.text() == "Scan now"
+    assert "Review your library" in texts(window.start)
     window.show_page(OverviewPage)
+    assert not window.overview.busy and "Not scanned yet" in texts(window.overview)
+    assert window.overview.scan_button.text() == "Scan now"
     ready.library_changed.emit()  # nothing to bring up to date
+    for page in window.pages:
+        window._show(window.pages.index(page))
     assert not window.overview.busy and shown.messages == []
     window.close()
 
@@ -219,8 +219,8 @@ def test_the_last_scan_is_shown_again_without_scanning(
     assert page.scanned.text().startswith("Scanned today at")
 
 
-def test_recent_folders_can_be_removed_from_the_list(
-    qtbot: QtBot, ready: Session, tmp_path: Path
+def test_folders_used_before_are_offered_when_the_library_is_changed(
+    qtbot: QtBot, ready: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     out = ready.layout.out_dir
     other = (tmp_path / "other").resolve()
@@ -230,21 +230,23 @@ def test_recent_folders_can_be_removed_from_the_list(
     window = MainWindow(ready)
     qtbot.addWidget(window)
     window.show()
-    assert "Last opened today at" in texts(window.start)
-    files = files_in(other)
-    press(window.start, "Remove from list")  # the first one, which is open
-    assert [e.out for e in ready.recent()] == [out] and ready.out_dir is None
-    assert files_in(other) == files  # only the list changed
-    shutil.rmtree(out)
-    window.start.refresh()
-    QApplication.processEvents()  # the new cards are shown
-    assert "The folder is not there now" in texts(window.start)
-    press(window.start, "Add folders for a new setup...")
-    assert window.current_page is window.folders and window.folders.setup is not None
+    window.show_page(FoldersPage)
+    settle(qtbot, window.folders)
+    offered: list[folder_dialogs.UsedFolder] = []
+
+    def answer(
+        _parent: object, _out: Path, _copies: int | None,
+        used: list[folder_dialogs.UsedFolder], _forget: object,
+    ) -> Path:  # fmt: skip
+        offered.extend(used)
+        return used[0].out
+
+    monkeypatch.setattr(folder_dialogs, "ask_library", answer)
+    files = files_in(out)
+    press(window.folders, "Change...")
+    assert [u.out for u in offered] == [out] and offered[0].there
+    assert ready.out_dir == out and files_in(out) == files
     window.close()
-
-
-# --- Choosing what to compress ----------------------------------------------------------------
 
 
 def test_several_games_can_be_chosen_at_once(qtbot: QtBot, ready: Session) -> None:
@@ -310,16 +312,42 @@ def test_the_folder_filter(qtbot: QtBot, ready: Session, library: Path) -> None:
     assert [r.key for r in page.games.rows] == [game]
 
 
+def test_a_game_with_two_folders_is_one_row(
+    qtbot: QtBot, ready: Session, library: Path, tmp_path: Path
+) -> None:
+    one, twin = (library / "Game One").resolve(), (tmp_path / "Old" / "Game One").resolve()
+    twin.mkdir(parents=True)
+    (twin / "old.mp4").write_bytes((library / "Game One" / "clip a.mp4").read_bytes())
+    save_layout(ready.layout.with_source(twin, Kind.GAME))
+    ready.reload()
+    page = open_page(qtbot, ready)
+    assert len(page.games.rows) == 3
+    key = folder_of(page, "Game One")
+    page.games.set_checked([key])
+    assert set(page.selection()) == {one, twin}
+    assert page.compress_button.text() == "Compress 1 game"
+    assert page.bar.note.text().startswith("3 clips not compressed yet")
+    for source in (twin, library.resolve()):  # both folders lead to it
+        page.folder.setCurrentIndex(page.folder.findData(str(source)))
+        assert key in [r.key for r in page.games.rows]
+    page.open_game(key)
+    assert len(page.clips.rows) == 3
+    page.clips.set_checked([twin / "old.mp4"])
+    assert page.selection() == (twin / "old.mp4",)
+
+
 def test_same_name_games_are_pointed_out(
     qtbot: QtBot, ready: Session, library: Path, tmp_path: Path
 ) -> None:
-    twin = tmp_path / "Old" / "Game One"
+    """A folder called like the name the user gave to another one."""
+    twin = tmp_path / "Old" / "My game"
     twin.mkdir(parents=True)
     (twin / "clip a.mp4").write_bytes((library / "Game One" / "clip a.mp4").read_bytes())
-    save_layout(ready.layout.with_source(twin.resolve(), Kind.GAME))
+    named = ready.layout.with_name((library / "Game One").resolve(), "My game")
+    save_layout(named.with_source(twin.resolve(), Kind.GAME))
     ready.reload()
     page = open_page(qtbot, ready)
-    assert "Game One needs a name of its own" in texts(page)
+    assert "My game needs a name of its own" in texts(page)
     assert page.games.shown(twin.resolve())[6] == "1"
 
 
@@ -362,7 +390,7 @@ def test_the_window_hands_the_selection_over(qtbot: QtBot, ready: Session) -> No
     window = MainWindow(ready)
     qtbot.addWidget(window)
     page = window.overview
-    window.open_library(ready.layout.out_dir)
+    window.show_page(OverviewPage)
     assert window.current_page is page
     page.scan()
     settle(qtbot, page)
@@ -421,7 +449,7 @@ def test_a_long_list_scrolls_inside_its_table_and_a_single_game_takes_one_row(
     overview = ready.overview
     assert overview is not None
     (only,) = [g for g in overview.games if g.game == "Valorant"]
-    files = tuple(overview.files_of(only.folder))
+    files = tuple(overview.files_of(only))
     ready.set_overview(replace(overview, games=(only,), files=files))
     qtbot.wait(50)
     assert page.games.height() == HEADER + ROW

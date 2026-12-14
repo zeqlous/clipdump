@@ -1,29 +1,26 @@
 """The main window: the sidebar with the pages, and the page that is open.
 
-Opens on the start screen, which scans nothing. Ctrl+0 opens it again, Ctrl+1 to Ctrl+7 the
-other pages, Ctrl+F goes to a page's search field, Esc goes back inside a
-page.
+Opens on the start screen, which scans nothing. The four steps come first in the sidebar, then
+the tools, then the configuration. Ctrl+0 is Start, Ctrl+1 to Ctrl+4 the steps, Ctrl+5 to Ctrl+8
+the other pages, Ctrl+F goes to a page's search field, Esc goes back inside a page.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QCloseEvent, QFocusEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
     QMainWindow,
-    QPushButton,
-    QSizePolicy,
     QStackedWidget,
     QWidget,
 )
 
 from clipdump import __version__
-from clipdump.gui import theme
-from clipdump.gui.controls import Item, box, rule, set_property, text
+from clipdump.core.journey import StepState
+from clipdump.gui.controls import Item, box, rule, text
+from clipdump.gui.pages.add import AddClipsPage
 from clipdump.gui.pages.base import Page
 from clipdump.gui.pages.compress import CompressPage
 from clipdump.gui.pages.edit import EditPage
@@ -34,26 +31,11 @@ from clipdump.gui.pages.savings import SavingsPage
 from clipdump.gui.pages.settings import SettingsPage
 from clipdump.gui.pages.start import StartPage
 from clipdump.gui.session import Session
-from clipdump.gui.theme import XL, XS, L
+from clipdump.gui.sidebar import NavButton, StepButton
+from clipdump.gui.steps import Step, is_next, state_of, status_line
+from clipdump.gui.theme import XL, XS, L, M
 
-SIDEBAR = 200
-
-
-class NavButton(QPushButton):
-    """A page in the sidebar. The focus ring only shows for someone using the keyboard: after a
-    click the highlighted page already says where you are."""
-
-    def focusInEvent(self, event: QFocusEvent) -> None:
-        tabbed = event.reason() in (
-            Qt.FocusReason.TabFocusReason,
-            Qt.FocusReason.BacktabFocusReason,
-        )
-        set_property(self, "ring", "true" if tabbed else "false")
-        super().focusInEvent(event)
-
-    def focusOutEvent(self, event: QFocusEvent) -> None:
-        set_property(self, "ring", "false")
-        super().focusOutEvent(event)
+SIDEBAR = 232
 
 
 class MainWindow(QMainWindow):
@@ -64,30 +46,34 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1080, 720)
         self.resize(1280, 800)
 
-        self.folders = FoldersPage(self.session)
+        self.start = StartPage(self.session)
+        self.add = AddClipsPage(self.session)
         self.overview = OverviewPage(self.session)
         self.compress = CompressPage(self.session)
-        self.start = StartPage(self.session)
-        self.pages: list[Page] = [
+        self.free = QuarantinePage(self.session)
+        self.folders = FoldersPage(self.session)
+        self.pages: list[Page] = [  # in the order of the sidebar: the index is the Ctrl number
+            self.start,
+            self.add,
             self.overview,
             self.compress,
+            self.free,
             EditPage(self.session),
-            QuarantinePage(self.session),
             SavingsPage(self.session),
             self.folders,
             SettingsPage(self.session),
-            self.start,  # last here, first in the sidebar
         ]
         self.stack = QStackedWidget()
-        self.nav: list[QPushButton] = []
+        self.nav: list[NavButton] = []
+        self.steps: dict[Step, StepButton] = {}
         self._group = QButtonGroup(self)
         for index, page in enumerate(self.pages):
             self.stack.addWidget(page)
-            self.nav.append(self._nav_button(page.title, index))
-            number = 0 if page is self.start else index + 1
-            self.nav[-1].setToolTip(f"Ctrl+{number}")
-            shortcut = QShortcut(QKeySequence(f"Ctrl+{number}"), self)
+            widget = self._nav_button(page, index)
+            widget.setToolTip(f"Ctrl+{index}")
+            shortcut = QShortcut(QKeySequence(f"Ctrl+{index}"), self)
             shortcut.activated.connect(lambda i=index: self._show(i))
+            page.step_wanted.connect(self.go_to)
         self._group.idClicked.connect(self._show)
         QShortcut(QKeySequence.StandardKey.Find, self).activated.connect(
             lambda: self.current_page.focus_search()
@@ -96,9 +82,11 @@ class MainWindow(QMainWindow):
             lambda: self.current_page.go_back()
         )
 
-        *main, folders, settings, start = self.nav
-        items: list[Item] = [text("clipdump", "section"), L, start, *main, None, rule(), XS]
-        items += [folders, settings, text(f"Version {__version__}", "small")]
+        start, *rest = self.nav
+        main, config = rest[:6], rest[6:]
+        items: list[Item] = [text("clipdump", "section"), L, start, M, *main[:4]]
+        items += [XS, rule(), XS, *main[4:], None, rule(), XS]
+        items += [*config, text(f"Version {__version__}", "small")]
         self.sidebar = box("sidebar", *items, gap=XS, margin=(L, XL, L, L))
         self.sidebar.setFixedWidth(SIDEBAR)
         central = QWidget()
@@ -109,41 +97,81 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(central)
 
-        self.folders.setup_done.connect(self._scan_new_setup)
-        self.start.open_wanted.connect(self.open_library)
-        self.start.new_wanted.connect(self.new_setup)
+        self.add.setup_done.connect(self._scan)
+        self.start.scan_wanted.connect(self._scan)
+        self.start.update_wanted.connect(self._update_library)
         self.overview.compress_wanted.connect(lambda: self.show_page(CompressPage))
         self.compress.overview_wanted.connect(lambda: self.show_page(OverviewPage))
         self.compress.replace_wanted.connect(lambda: self.show_page(QuarantinePage))
         self.overview.folders_wanted.connect(lambda: self.show_page(FoldersPage))
+        self.overview.matches_wanted.connect(self._check_matches)
+        session = self.session
+        session.steps_changed.connect(self._show_steps)
+        session.folders_changed.connect(session.update_steps)
+        session.overview_changed.connect(session.update_steps)
+        session.library_changed.connect(session.update_steps)
+        self._show_steps()
         self.show_page(StartPage)
 
-    def _nav_button(self, title: str, index: int) -> QPushButton:
-        widget = NavButton(title)
-        widget.setProperty("kind", "nav")
-        widget.setFont(theme.font())
-        widget.setAutoDefault(False)
-        widget.setCheckable(True)
-        widget.setFixedHeight(40)
-        widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    def _nav_button(self, page: Page, index: int) -> NavButton:
+        if page.step:
+            step = Step(page.step)
+            widget: NavButton = StepButton(step)
+            self.steps[step] = widget
+        else:
+            widget = NavButton(page.title)
+        self.nav.append(widget)
         self._group.addButton(widget, index)
         return widget
 
-    def open_library(self, out: Path) -> None:
-        """Open an output folder from the start screen: its last scan, nothing new."""
-        self.session.set_out_dir(out)
-        self.show_page(OverviewPage if self.session.ready else FoldersPage)
-        # An output folder made by an older version, or a move that was cut short.
-        self.folders.offer_update()
+    def _show_steps(self) -> None:
+        steps, running = self.session.steps, self.session.running
+        for step, widget in self.steps.items():
+            if step in running:
+                widget.show_status(running[step], "text2", "next")
+                continue
+            if steps is None:
+                widget.show_status("", "text2", "idle")
+                continue
+            journey = steps.journey
+            words, tone = status_line(journey, step)
+            state = state_of(journey, step)
+            if state is StepState.NEEDS_YOU:
+                look = "warn"
+            elif state is StepState.DONE:
+                look = "done"
+            else:
+                look = "next" if is_next(journey, step) else "idle"
+            widget.show_status(words, tone, look)
 
-    def new_setup(self) -> None:
-        self.session.set_out_dir(None)
-        self.show_page(FoldersPage)
+    def go_to(self, step: object) -> None:
+        """Open a step's page; None: the Folders page."""
+        kinds: dict[object, type[Page]] = {
+            Step.ADD: AddClipsPage,
+            Step.REVIEW: OverviewPage,
+            Step.COMPRESS: CompressPage,
+            Step.FREE: QuarantinePage,
+            None: FoldersPage,
+        }
+        self.show_page(kinds[step])
 
-    def _scan_new_setup(self) -> None:
-        """The setup ends with "Scan my clips", so this scan was asked for."""
+    def _scan(self) -> None:
+        """A button that says "scan" was pressed."""
         self.show_page(OverviewPage)
         self.overview.scan()
+
+    def _update_library(self) -> None:
+        """An output folder made by an older version, or a move that was cut short."""
+        self.show_page(FoldersPage)
+        self.folders.offer_update()
+
+    def offer_unfinished_undo(self) -> None:
+        """Asked once, when the app starts."""
+        self.overview.ticked.offer_unfinished()
+
+    def _check_matches(self) -> None:
+        self.show_page(FoldersPage)
+        self.folders.check_matches()
 
     @property
     def current_page(self) -> Page:
@@ -160,10 +188,12 @@ class MainWindow(QMainWindow):
         self.nav[index].setFocus()  # the focus ring belongs to the open page
         self.stack.setCurrentIndex(index)
         self.pages[index].refresh()
+        self.session.update_steps()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Closing while work runs cancels it first: ffmpeg is stopped and partial files are
         removed, exactly as for a Cancel button press."""
         for page in self.pages:
             page.shutdown()
+        self.session.shutdown()
         event.accept()

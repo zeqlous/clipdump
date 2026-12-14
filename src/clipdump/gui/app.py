@@ -33,4 +33,5 @@ def main(argv: list[str] | None = None) -> int:
             "read and encode clips. Install FFmpeg (for example `winget install ffmpeg`), "
             "then restart clipdump.",
         )
+    window.offer_unfinished_undo()
     return app.exec()

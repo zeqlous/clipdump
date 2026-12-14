@@ -31,7 +31,7 @@ from clipdump.gui.pages.settings import SettingsPage
 from clipdump.gui.session import Recent, Session
 
 from .conftest import GAMES, Shown
-from .support import cut_texts, make_names, settle
+from .support import cut_texts, make_names, settle, settle_steps
 
 CPU_ONLY = HardwareReport(listed=frozenset({Encoder.CPU}), working=frozenset({Encoder.CPU}))
 GB = 2**30
@@ -145,7 +145,10 @@ def test_no_page_cuts_text_at_the_default_size(
     session._write_recent([*session.recent(), Recent(tmp_path / "missing drive", None)])
     session.set_out_dir(out)
     window.start.refresh()
+    settle_steps(qtbot, session)
     check("start")
+    open_page(window.add)
+    check("add clips, set up")
     open_page(window.folders)
     check("folders")
     open_page(window.page(SettingsPage))
@@ -175,6 +178,11 @@ def test_no_page_cuts_text_at_the_default_size(
     page._show_results()
     page._show_view()
     check("compress, results")
+    page._view = View.DONE
+    page._show_view()
+    page.results.set_checked([row.key for row in page.results.rows[:3]])
+    assert page.ticked.isVisible() and page.ticked.targets.files
+    check("compress, results ticked")
 
     cut = window.page(edit.EditPage)
     assert isinstance(cut, edit.EditPage)
@@ -183,6 +191,15 @@ def test_no_page_cuts_text_at_the_default_size(
     settle(qtbot, cut)
     cut.player.set_marks(0.5, 2.0)
     check("edit, same quality")
+    cut.player.zoom_to_selection()
+    check("edit, zoomed")
+    cut.player._duration_changed(3_600_000)  # an hour: the long note and the longest times
+    cut.player.timeline.zoom_in()
+    check("edit, long clip, zoomed")
+    cut.player._error(cut.player.player.error(), "unsupported format")
+    check("edit, preview cannot play")
+    cut.player.status.hide()
+    cut.player.timeline.set_view(None)
     cut.make.choose("share")
     cut._toggle_more()
     cut.limit.combo.setCurrentIndex(cut.limit.combo.findData(None))  # "other": a field shows
@@ -195,7 +212,7 @@ def test_no_page_cuts_text_at_the_default_size(
     settle(qtbot, cut)
     check("edit, join")
 
-    held = next(p for p in window.pages if p.title == "Quarantine")
+    held = window.free
     open_page(held)
     state, plan = held_and_ready(root, out)
     held._stale = False  # type: ignore[attr-defined]
@@ -204,9 +221,15 @@ def test_no_page_cuts_text_at_the_default_size(
     check("quarantine, ready")
     held.games.opened.emit(held.games.rows[0].key)  # type: ignore[attr-defined]
     check("quarantine, one game")
+    assert held.ticked.targets.games == (held.game,)  # type: ignore[attr-defined]
+    held.clips.set_current(held.clips.rows[0].key)  # type: ignore[attr-defined]
+    held._show_actions()  # type: ignore[attr-defined]
+    assert held.ticked.targets.files == (held.clips.rows[0].key,)  # type: ignore[attr-defined]
+    check("quarantine, one clip")
     held.go_back()
     held.view.choose("held")  # type: ignore[attr-defined]
     held.held.set_checked([row.key for row in held.held.rows])  # type: ignore[attr-defined]
+    assert len(held.ticked.targets.files) == len(GAMES)  # type: ignore[attr-defined]
     check("quarantine, held")
 
     savings = next(p for p in window.pages if p.title == "Savings")

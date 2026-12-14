@@ -7,13 +7,14 @@ an optional callback.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from clipdump.core.cancel import CancelToken, check
 from clipdump.core.presets import Preset, estimate_output_size, skip_reason
 from clipdump.core.probe import MediaInfo, ProbeError, probe
-from clipdump.core.scan import VideoFile, scan
+from clipdump.core.scan import EXCLUDED, VideoFile, scan
+from clipdump.core.sources import Layout
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +65,7 @@ def judge(video: VideoFile, info: MediaInfo, preset: Preset) -> FileAnalysis:
     return FileAnalysis(
         video,
         info=info,
-        skip=skip_reason(info, preset),
+        skip=video.excluded or skip_reason(info, preset),
         estimated_bytes=estimate_output_size(info, preset),
     )
 
@@ -74,13 +75,17 @@ def analyze_library(
     preset: Preset,
     *,
     exclude: Path | str | None = None,
+    layout: Layout | None = None,
     on_file: Callable[[int, int, VideoFile], None] | None = None,
     cancel: CancelToken | None = None,
     ffprobe: str = "ffprobe",
 ) -> list[FileAnalysis]:
-    """Scan `path` and analyze every video in it. Raises ScanError for a bad path, and
+    """Scan `path` and analyze every video in it. With the `layout` of an output folder, what it
+    excludes counts as skipped. Raises ScanError for a bad path, and
     Cancelled if `cancel` is cancelled (checked before each file; nothing is written)."""
     files = scan(path, exclude=exclude)
+    if layout is not None:
+        files = [replace(v, excluded=EXCLUDED[layout.exclusion(v.path.resolve())]) for v in files]
     analyses: list[FileAnalysis] = []
     for index, video in enumerate(files, start=1):
         check(cancel)

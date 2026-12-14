@@ -130,6 +130,6 @@ that need you.
 
 ## Keyboard and focus
 
-Every control can be reached with Tab and shows a 2 px accent ring. Ctrl+1 to Ctrl+6 switch pages,
+Every control can be reached with Tab and shows a 2 px accent ring. Ctrl+0 to Ctrl+8 switch pages,
 Ctrl+F goes to the search field, Esc closes a dialog without doing anything. In the replace and
 delete dialogs Enter still means *Cancel* until the word is typed, as today.

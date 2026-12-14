@@ -7,8 +7,10 @@ quarantine folder. The copies themselves come from a real compress run.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
+import random
 import shutil
 import sqlite3
 from collections.abc import Callable
@@ -35,6 +37,7 @@ from clipdump.core.migrate import (
 from clipdump.core.overview import FileState, build_overview
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.quarantine import (
+    Entry,
     QuarantineError,
     confirm_and_replace,
     load_retention,
@@ -43,12 +46,16 @@ from clipdump.core.quarantine import (
     quarantine_root,
     restore,
     retention_preview,
+    save_manifest,
 )
+from clipdump.core.scan import output_path, scan_layout
 from clipdump.core.sources import (
+    Game,
     Kind,
     Layout,
     Source,
     SourcesError,
+    backup_path,
     journal_path,
     load_layout,
     marker_path,
@@ -56,6 +63,7 @@ from clipdump.core.sources import (
     save_layout,
     sources_path,
 )
+from clipdump.core.suggest import suggestions
 from clipdump.core.vault import MIGRATIONS, Vault, default_vault_path
 from clipdump.core.verify import VerifyOptions
 
@@ -570,13 +578,13 @@ def test_splitting_a_game_off_and_joining_it_again(new: Old) -> None:
 
 
 def test_changing_the_kind_and_the_name(new: Old) -> None:
-    """As a collection, the folder Anno inside Anno is a game too: same name, so it is flagged
-    and its copy stays until it has a name."""
+    """As a collection, the folder Anno inside Anno is a game too: same name, so they share one
+    folder, and the two clips called a.mp4 would share a path. So that copy stays."""
     changed = load_layout(new.out).with_source(new.root, Kind.COLLECTION)
     plan = plan_edit(changed)
     assert {m.new.as_posix() for m in plan.moves} == {"2025/c.mp4"}
     assert [x.path.as_posix() for x in plan.left] == ["Anno/Anno/a.mp4"]
-    assert "already called" in plan.left[0].reason
+    assert "wants, the same place" in plan.left[0].reason
     named = plan_edit(changed.with_name(new.root / "Anno", "Inner"))
     assert apply(named).moved == 2
     assert "Inner/a.mp4" in new.copies()
@@ -640,3 +648,313 @@ def test_a_name_on_record_still_says_whose_copies_these_are(new: Old) -> None:
     save_layout(listed.without_source(new.root))
     back = load_layout(new.out).with_source(new.root, Kind.GAME).with_name(new.root, "Again")
     assert {m.new.parts[0] for m in plan_edit(back).moves} == {"Again"}
+
+
+# --- Games with several folders ---------------------------------------------------------------
+
+
+class Shared:
+    """Two folders of one game, listed as A then B, each with a name of its own at first:
+    `Rust` and `Rust (B)`. Copies are placeholders: their modified time says whose they are."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.root = tmp_path.resolve()
+        self.out = self.root / "out"
+        self.a, self.b = self.root / "A" / "Rust", self.root / "B" / "Rust"
+        sources = (Source(self.a, Kind.GAME), Source(self.b, Kind.GAME))
+        self.apart = Layout(self.out, sources).with_name(self.b, "Rust (B)")
+        self.apart = self.apart.with_recorded([self.a])
+        self.together = self.apart.merged([self.a, self.b], "Rust")
+
+    def put(self, name: str, second: int, content: bytes = b"x") -> Path:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        stamp = 1_700_000_000_000_000_000 + second * 1_000_000_000
+        os.utime(path, ns=(stamp, stamp))
+        return path
+
+    def copies(self) -> dict[str, int]:
+        return {
+            p.relative_to(self.out).as_posix(): p.stat().st_mtime_ns // 10**9 - 1_700_000_000
+            for p in self.out.rglob("*.mp4")
+        }
+
+    def done(self) -> set[str]:
+        """The clips that have their finished copy."""
+        layout = load_layout(self.out)
+        return {
+            v.path.relative_to(self.root).as_posix()
+            for v in scan_layout(layout)
+            if not v.problem
+            and output_path(v, self.out).exists()
+            and output_path(v, self.out).stat().st_mtime_ns == v.mtime_ns
+        }
+
+
+@pytest.fixture
+def shared(tmp_path: Path) -> Shared:
+    """a: only in A. b, 2025/c: only in B. both: a different clip in each."""
+    game = Shared(tmp_path)
+    for name, second in {"a": 1, "both": 2}.items():
+        game.put(f"A/Rust/{name}.mp4", second)
+        game.put(f"out/Rust/{name}.mp4", second, b"copy")
+    for name, second in {"b": 3, "2025/c": 4, "both": 5}.items():
+        game.put(f"B/Rust/{name}.mp4", second)
+        game.put(f"out/Rust (B)/{name}.mp4", second, b"copy")
+    save_layout(game.apart)
+    return game
+
+
+APART = {
+    "Rust/a.mp4": 1,
+    "Rust/both.mp4": 2,
+    "Rust (B)/b.mp4": 3,
+    "Rust (B)/2025/c.mp4": 4,
+    "Rust (B)/both.mp4": 5,
+}
+TOGETHER = {
+    "Rust/a.mp4": 1,
+    "Rust/both.mp4": 2,
+    "Rust/b.mp4": 3,
+    "Rust/2025/c.mp4": 4,
+    "Rust (B)/both.mp4": 5,  # its place belongs to A's clip
+}
+
+
+def test_merging_moves_the_copies_together(shared: Shared) -> None:
+    assert shared.copies() == APART and len(shared.done()) == 5
+    plan = plan_edit(shared.together)
+    assert [x.path.as_posix() for x in plan.left] == ["Rust (B)/both.mp4"]
+    assert str(shared.a / "both.mp4") in plan.left[0].reason
+    assert apply(plan).moved == 2
+    assert shared.copies() == TOGETHER
+    assert shared.done() == {"A/Rust/a.mp4", "A/Rust/both.mp4", "B/Rust/b.mp4", "B/Rust/2025/c.mp4"}
+
+
+def test_separating_gives_every_folder_its_copies_back(shared: Shared) -> None:
+    apply(plan_edit(shared.together))
+    apply(plan_edit(load_layout(shared.out).with_name(shared.b, "Rust (B)")))
+    assert shared.copies() == APART and len(shared.done()) == 5
+
+
+def test_separating_by_giving_the_first_folder_another_name(shared: Shared) -> None:
+    apply(plan_edit(shared.together))
+    plan = plan_edit(load_layout(shared.out).with_name(shared.a, "Mine"))
+    assert {m.new.as_posix() for m in plan.moves} == {"Mine/a.mp4", "Mine/both.mp4"}
+
+
+def test_a_new_name_for_the_whole_game_moves_every_copy(shared: Shared) -> None:
+    """Even a copy whose path two clips want: they wanted the same one before. And a copy whose
+    original is gone, since all folders of the game lead to the same new path."""
+    apply(plan_edit(shared.together))
+    (shared.a / "a.mp4").unlink()
+    shutil.copyfile(shared.a / "both.mp4", shared.b / "a.mp4")
+    os.utime(shared.b / "a.mp4", ns=(10**18, 10**18))
+    renamed = load_layout(shared.out).merged([shared.b], "Rust 2")
+    plan = plan_edit(renamed)
+    assert {m.new.as_posix() for m in plan.moves} == {
+        "Rust 2/both.mp4",
+        "Rust 2/b.mp4",
+        "Rust 2/2025/c.mp4",
+    }
+    # a.mp4 has no tag (it is a placeholder) and no original: not known to be clipdump's.
+    assert [(x.path.as_posix(), x.reason) for x in plan.left] == [
+        ("Rust/a.mp4", "clipdump did not make it")
+    ]
+
+
+def test_a_copy_of_unknown_origin_stays_when_games_are_separated(
+    shared: Shared, compressed: tuple[Path, Path]
+) -> None:
+    shared.put("B/Rust/twice.mp4", 7)
+    shared.put("A/Rust/twice.mp4", 7)
+    shared.put("out/Rust/twice.mp4", 7, b"copy")
+    apply(plan_edit(shared.together))
+    gone = shared.out / "Rust" / "gone.mp4"
+    shutil.copyfile(compressed[1], gone)  # a real copy, with the tag, whose original is deleted
+    plan = plan_edit(load_layout(shared.out).with_name(shared.b, "Rust (B)"))
+    left = {x.path.as_posix(): x.reason for x in plan.left}
+    assert "its original is gone" in left["Rust/gone.mp4"]
+    assert "more than one clip fits it" in left["Rust/twice.mp4"]
+    apply(plan)
+    assert gone.is_file() and (shared.out / "Rust" / "twice.mp4").is_file()
+
+
+def test_merging_does_not_take_the_place_of_a_replaced_clip(shared: Shared) -> None:
+    """A's clip was replaced, and the compressed file is not there either: only the manifest
+    knows that a restore will need that place."""
+    original, held = shared.a / "gone.mp4", quarantine_root(shared.a) / "gone.mp4"
+    shared.put("B/Rust/gone.mp4", 8)
+    shared.put("out/Rust (B)/gone.mp4", 8, b"copy")
+    shared.put(held.relative_to(shared.root).as_posix(), 9)
+    entry = Entry(
+        id="1", original=str(original), quarantined=str(held), replacement=str(original),
+        output=str(shared.out / "Rust" / "gone.mp4"), original_bytes=1, replacement_bytes=1,
+        original_mtime_ns=0, replaced_at="2026-12-01T00:00:00+00:00", state="replaced",
+    )  # fmt: skip
+    save_manifest(shared.a, [entry])
+    plan = plan_edit(shared.together)
+    reasons = {x.path.as_posix(): x.reason for x in plan.left}
+    assert str(original) in reasons["Rust (B)/gone.mp4"]
+    (quarantine_root(shared.a) / "manifest.json").write_text("damaged", "utf-8")
+    with pytest.raises(MigrationError, match="damaged"):
+        plan_edit(shared.together)
+
+
+@pytest.mark.parametrize("undo", [False, True], ids=["resume", "rollback"])
+@pytest.mark.parametrize("separate", [False, True], ids=["merge", "separate"])
+@pytest.mark.parametrize("done", range(3))
+def test_a_crash_while_merging_or_separating(
+    shared: Shared, monkeypatch: pytest.MonkeyPatch, done: int, separate: bool, undo: bool
+) -> None:
+    if separate:
+        apply(plan_edit(shared.together))
+    before, recorded = shared.copies(), load_layout(shared.out)
+    after = APART if separate else TOGETHER
+    target = recorded.with_name(shared.b, "Rust (B)") if separate else shared.together
+    plan = plan_edit(target)
+    assert len(plan.moves) == 2
+    with monkeypatch.context() as patched:
+        crash_after(patched, done)
+        with pytest.raises(Crash):
+            apply(plan)
+    assert sorted(shared.copies().values()) == [1, 2, 3, 4, 5]  # nothing is lost
+    assert load_layout(shared.out).needs_update
+    if undo:
+        rollback(shared.out)
+        assert shared.copies() == before and load_layout(shared.out) == recorded
+    else:
+        resume(shared.out)
+        assert shared.copies() == after and not load_layout(shared.out).needs_update
+
+
+def test_random_merges_lose_nothing_and_can_be_taken_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every copy survives, and separating gives every clip back the copy it had. Half of the
+    moves are cut short somewhere and finished or undone."""
+    rng = random.Random(7)
+    blocked = 0
+
+    def edit(layout: Layout) -> None:
+        plan = plan_edit(layout)
+        if plan.moves and rng.random() < 0.5:
+            before = game.copies()
+            with monkeypatch.context() as patched:
+                crash_after(patched, rng.randint(0, len(plan.moves)))
+                with pytest.raises(Crash):
+                    apply(plan)
+            if rng.random() < 0.5:
+                assert resume(game.out).problems == ()
+                return
+            rollback(game.out)
+            assert game.copies() == before
+            plan = plan_edit(layout)
+        assert apply(plan).problems == ()
+
+    for number in range(40):
+        game = Shared(tmp_path / str(number))
+        for second in range(rng.randint(2, 10)):
+            folder, output = rng.choice([("A", "Rust"), ("B", "Rust (B)")])
+            name = f"{rng.choice(['', '2025/'])}{rng.choice('wxyz')}.mp4"
+            game.put(f"{folder}/Rust/{name}", second)  # a later one overwrites an earlier one
+            game.put(f"out/{output}/{name}", second, b"copy")
+        save_layout(game.apart)
+        copies, finished = game.copies(), game.done()
+        assert len(finished) == len(copies)
+        edit(game.together)
+        assert sorted(game.copies().values()) == sorted(copies.values())
+        blocked += len(finished - game.done())
+        edit(load_layout(game.out).with_name(game.b, "Rust (B)"))
+        assert game.copies() == copies and game.done() == finished
+    assert blocked > 10
+
+
+# --- A folder, and a journal, of clipdump 0.5 -------------------------------------------------
+
+
+def as_version_2(data: dict[str, object]) -> dict[str, object]:
+    return {k: v for k, v in data.items() if k != "kept_apart"} | {"version": 2}
+
+
+def left_by_0_5(shared: Shared, monkeypatch: pytest.MonkeyPatch, *, at_the_end: bool) -> bytes:
+    """0.5 was renaming B's game when the power went out. Returns the list it had on disk."""
+    path = sources_path(shared.out)
+    plan = plan_edit(shared.apart.with_name(shared.b, "Other"))
+    with monkeypatch.context() as patched:
+        crash_after(patched, 3 if at_the_end else 1)
+        with pytest.raises(Crash):
+            apply(plan)
+    journal = json.loads(journal_path(shared.out).read_text("utf-8"))
+    journal["layout"] = as_version_2(journal["layout"])
+    journal["before"]["layout"] = as_version_2(journal["before"]["layout"])
+    journal_path(shared.out).write_text(json.dumps(journal), "utf-8")
+    now = journal["layout"] if at_the_end else journal["before"]["layout"]
+    path.write_text(json.dumps(now), "utf-8")
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize("at_the_end", [False, True])
+def test_undoing_a_move_that_0_5_began_keeps_the_copy_for_going_back(
+    shared: Shared, monkeypatch: pytest.MonkeyPatch, at_the_end: bool
+) -> None:
+    """The list in `sources.v2.json` has to be the one that fits the copies after the undo, also
+    if 0.5 had written the new list already."""
+    left_by_0_5(shared, monkeypatch, at_the_end=at_the_end)
+    rollback(shared.out)
+    assert shared.copies() == APART
+    assert load_layout(shared.out) == dataclasses.replace(shared.apart, kept_apart=())
+    kept = json.loads(backup_path(shared.out).read_text("utf-8"))
+    assert kept["version"] == 2 and {"folder": str(shared.b), "output": "Rust (B)"} in kept["games"]
+
+
+def test_an_undo_that_cannot_keep_the_copy_can_be_tried_again(
+    shared: Shared, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left_by_0_5(shared, monkeypatch, at_the_end=False)
+
+    def fail(*_args: object) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("clipdump.core.sources.move_new", fail)
+        with pytest.raises(MigrationError, match="try again"):
+            rollback(shared.out)
+    assert is_interrupted(shared.out)
+    assert json.loads(sources_path(shared.out).read_text("utf-8"))["version"] == 2
+    rollback(shared.out)
+    assert backup_path(shared.out).exists() and not is_interrupted(shared.out)
+
+
+def test_finishing_a_move_that_0_5_began(shared: Shared, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = left_by_0_5(shared, monkeypatch, at_the_end=False)
+    assert resume(shared.out).problems == ()
+    assert len(shared.done()) == 5
+    assert {p.split("/")[0] for p in shared.copies()} == {"Rust", "Other"}
+    assert backup_path(shared.out).read_bytes() == before
+
+
+def test_opening_a_0_5_folder_with_two_folders_of_one_name_moves_nothing(shared: Shared) -> None:
+    """0.5 made the user name the second one. 0.6 may suggest merging them, not do it."""
+    data = as_version_2(json.loads(sources_path(shared.out).read_text("utf-8")))
+    sources_path(shared.out).write_text(json.dumps(data), "utf-8")
+    layout = load_layout(shared.out)
+    plan = plan_edit(layout)
+    assert plan.moves == () and plan.left == ()
+    assert [s.folders for s in suggestions(layout)] == [(shared.a, shared.b)]
+    apply(plan)
+    assert shared.copies() == APART and len(shared.done()) == 5
+
+
+def test_copies_from_a_folder_that_scans_skip_now_still_move(tmp_path: Path) -> None:
+    """0.5 compressed what was in `replay_cache`. Merging the game must not leave that behind."""
+    out, folder = (tmp_path / "out").resolve(), (tmp_path / "Valheim modded").resolve()
+    for file in (folder / "replay_cache" / "a.mp4", out / folder.name / "replay_cache" / "a.mp4"):
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"x")
+        os.utime(file, (1_700_000_000, 1_700_000_000))
+    old = Layout(out, (Source(folder, Kind.GAME),), (Game(folder, folder.name),))
+    save_layout(old)
+    (move,) = plan_edit(old.merged([folder], "Valheim")).moves
+    assert move.new == Path("Valheim", "replay_cache", "a.mp4")

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, QStandardPaths, Signal
@@ -25,6 +26,9 @@ from clipdump.core.presets import DEFAULT_PRESET, PRESETS, get_preset
 from clipdump.core.setup import no_output_yet
 from clipdump.core.sources import SourcesError, load_layout
 from clipdump.core.vault import default_vault_path
+from clipdump.gui.journey_task import Steps, read_steps
+from clipdump.gui.steps import Step
+from clipdump.gui.tasks import Task
 
 ORGANIZATION = "clipdump"
 APPLICATION = "clipdump-gui"
@@ -51,6 +55,7 @@ class Session(QObject):
     overview_changed = Signal()  # a new scan result (or none) for the current folders
     library_changed = Signal()  # files were written or moved: the last scan is out of date
     selection_changed = Signal()  # what the Overview page chose to compress
+    steps_changed = Signal()  # `steps` or `running` changed
 
     def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
@@ -61,6 +66,11 @@ class Session(QObject):
         # Game folders and single clips chosen on the Overview page, for the Compress page.
         self.selection: tuple[Path, ...] = ()
         self.cache_dir = _cache_dir(self.settings)
+        self.steps: Steps | None = None  # the four steps, once read (`update_steps`)
+        self.running: dict[Step, str] = {}  # what a page is doing right now, in words
+        self._steps_task: Task | None = None
+        self._steps_done: Task | None = None
+        self._steps_again = False
         self.reload()
         self._note_recent()
         self.overview = self._saved_scan()
@@ -86,6 +96,7 @@ class Session(QObject):
         self.settings.setValue("folders/output", str(out_dir) if out_dir else "")
         if changed:
             self.selection = ()
+            self.steps = None  # they are another library's
             self.set_overview(None)  # a scan of other folders no longer applies
         self.reload()
         if self.ready and out_dir is not None:
@@ -164,6 +175,57 @@ class Session(QObject):
     def select(self, targets: tuple[Path, ...]) -> None:
         self.selection = targets
         self.selection_changed.emit()
+
+    # --- The four steps ---
+
+    def update_steps(self) -> None:
+        """Read the state of the steps again, in the background. Never scans."""
+        if self._steps_task is not None:
+            self._steps_again = True
+            return
+        out, layout, overview = self.out_dir, self.layout, self.overview
+        scanned_before = False
+        if out is not None and overview is None:
+            scanned_before = overview_cache.cache_path(self.cache_dir, out).is_file()
+        task = Task(partial(read_steps, out, layout, overview, scanned_before))
+        task.succeeded.connect(self._steps_read)
+        task.ended.connect(self._steps_ended)
+        self._steps_task = task
+        task.start()
+
+    @property
+    def reading_steps(self) -> bool:
+        return self._steps_task is not None
+
+    def _steps_read(self, steps: object) -> None:
+        assert isinstance(steps, Steps)
+        if not self._steps_again:  # else: already out of date
+            self.steps = steps
+            self.steps_changed.emit()
+
+    def _steps_ended(self) -> None:
+        task, self._steps_task = self._steps_task, None
+        if task is not None:
+            task.wait()
+        self._steps_done = task  # not freed inside its own signal
+        if self._steps_again:
+            self._steps_again = False
+            self.update_steps()
+
+    def set_running(self, step: Step, words: str | None) -> None:
+        """What is running for a step right now; None when it has ended."""
+        if self.running.get(step) == words:
+            return
+        if words is None:
+            del self.running[step]
+        else:
+            self.running[step] = words
+        self.steps_changed.emit()
+
+    def shutdown(self) -> None:
+        self._steps_again = False
+        if self._steps_task is not None:
+            self._steps_task.wait()
 
     # --- Settings ---
 

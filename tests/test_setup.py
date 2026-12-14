@@ -10,8 +10,18 @@ from types import SimpleNamespace
 import pytest
 
 from clipdump.core import setup
+from clipdump.core.analyze import FileAnalysis
 from clipdump.core.lock import LockError
-from clipdump.core.setup import check_output, no_output_yet, preview_add
+from clipdump.core.overview import FileState, FileStatus, LibraryOverview
+from clipdump.core.scan import VideoFile
+from clipdump.core.setup import (
+    check_output,
+    estimate_space,
+    no_output_yet,
+    preview_add,
+    suggest_output,
+    videos_folder,
+)
 from clipdump.core.sources import Kind, Source, SourcesError, load_layout, save_layout
 
 
@@ -36,12 +46,48 @@ def test_adding_a_collection_shows_its_games_and_what_is_listed_already(tmp_path
     assert [g.name for g in second.new] == ["Halo"] and second.flagged == ()
 
 
-def test_a_same_name_folder_comes_with_its_rival_and_a_free_name(tmp_path: Path) -> None:
+def test_a_same_name_folder_joins_the_game(tmp_path: Path) -> None:
     first = touch(tmp_path / "Captures" / "Anno", "a.mp4")
-    second = touch(tmp_path / "Old" / "Anno", "a.mp4")
+    second = touch(tmp_path / "Old" / "anno", "a.mp4")
     layout = preview_add(no_output_yet(), first, Kind.GAME).layout
+    (tmp_path / "Empty" / "Anno").mkdir(parents=True)  # no clips: nothing to join
+    layout = layout.with_source((tmp_path / "Empty" / "Anno").resolve(), Kind.GAME)
+    preview = preview_add(layout, second, Kind.GAME)
+    assert preview.flagged == () and [g.name for g in preview.games] == ["Anno"]
+    assert preview.games[0].joins == (first,)
+    halo = touch(tmp_path / "Halo", "a.mp4")
+    assert preview_add(layout, halo, Kind.GAME).games[0].joins == ()
+
+
+def test_a_name_given_to_another_folder_comes_with_its_rival_and_a_free_name(
+    tmp_path: Path,
+) -> None:
+    first = touch(tmp_path / "Captures" / "Recordings", "a.mp4")
+    second = touch(tmp_path / "Old" / "Anno", "a.mp4")
+    layout = preview_add(no_output_yet(), first, Kind.GAME).layout.with_name(first, "Anno")
     (game,) = preview_add(layout, second, Kind.GAME).flagged
     assert (game.rival, game.suggestion) == (first, "Anno (Old)")
+
+
+def test_merged_games_move_to_the_output_folder_too(tmp_path: Path) -> None:
+    """Names, merges and "keep separate" come along. What is on record there already wins."""
+    names = ["A/Anno", "B/Anno", "C/Anno modded", "D/Halo"]
+    folders = [touch(tmp_path / name, "a.mp4") for name in names]
+    chosen = no_output_yet()
+    for folder in folders:
+        chosen = chosen.with_source(folder, Kind.GAME)
+    chosen = chosen.merged(folders[:3], "Anno").with_kept_apart([(folders[0], folders[3])])
+    found = check_output(tmp_path / "new", chosen).layout
+    assert found.folders_called("Anno") == folders[:3]
+    assert found.kept_apart == chosen.kept_apart
+
+    used = load_layout(tmp_path / "used").with_source(folders[0], Kind.GAME)
+    save_layout(used.with_recorded(folders[:1]))
+    assert check_output(used.out_dir, chosen).layout.folders_called("Anno") == folders[:3]
+    save_layout(used.with_name(folders[0], "Mine"))
+    both = check_output(used.out_dir, chosen).layout
+    assert both.folders_called("Mine") == folders[:1]
+    assert both.folders_called("Anno") == folders[1:3]
 
 
 def test_the_chosen_folders_move_to_the_output_folder(tmp_path: Path) -> None:
@@ -102,3 +148,91 @@ def test_the_choice_is_recorded_under_the_lock(
 def test_a_folder_that_is_not_there_cannot_be_added(tmp_path: Path) -> None:
     with pytest.raises(SourcesError):
         preview_add(no_output_yet(), tmp_path / "missing", Kind.GAME)
+
+
+# --- Where the copies could go ----------------------------------------------------------------
+
+
+def test_the_library_is_suggested_in_videos_on_the_same_drive(tmp_path: Path) -> None:
+    clips = touch(tmp_path / "Captures", "Anno/a.mp4")
+    videos = tmp_path / "Videos"
+    videos.mkdir()
+    assert suggest_output([clips], videos=videos) == videos / "clipdump"
+    assert not (videos / "clipdump").exists()  # only a suggestion
+
+
+def test_a_folder_that_holds_something_else_gets_a_number(tmp_path: Path) -> None:
+    clips = touch(tmp_path / "Captures", "Anno/a.mp4")
+    videos = touch(tmp_path / "Videos", "clipdump/holiday.txt")
+    (videos / "clipdump 2").write_text("a file, not a folder")
+    assert suggest_output([clips], videos=videos) == videos / "clipdump 3"
+
+
+@pytest.mark.parametrize("contents", [(), (".clipdump/sources.json", "Anno/a.mp4")])
+def test_an_empty_folder_or_clipdumps_own_is_used(
+    tmp_path: Path, contents: tuple[str, ...]
+) -> None:
+    clips = touch(tmp_path / "Captures", "Anno/a.mp4")
+    videos = tmp_path / "Videos"
+    (videos / "clipdump").mkdir(parents=True)
+    touch(videos / "clipdump", *contents)
+    assert suggest_output([clips], videos=videos) == videos / "clipdump"
+
+
+def test_a_source_folder_is_never_suggested_as_the_output(tmp_path: Path) -> None:
+    videos = tmp_path / "Videos"
+    clips = touch(videos / "clipdump" / "Anno", "a.mp4")  # empty apart from the recordings
+    (videos / "clipdump" / ".clipdump").mkdir()
+    assert suggest_output([clips.parent], videos=videos) == videos / "clipdump 2"  # it is one
+    assert suggest_output([clips], videos=videos) == videos / "clipdump 2"  # inside it
+    assert suggest_output([videos.resolve()], videos=videos) == videos / "clipdump"  # around it
+
+
+@pytest.mark.parametrize("why", ["other drive", "no Videos folder"])
+def test_otherwise_the_top_of_the_clips_drive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    clips = touch(tmp_path / "Captures", "Anno/a.mp4")
+    videos = tmp_path / "Videos"
+    if why == "other drive":
+        videos.mkdir()
+        monkeypatch.setattr(setup, "on_other_drive", lambda folder, out: True)
+    # What is at the top of the real drive must not matter here, and is not looked at.
+    monkeypatch.setattr(setup, "_free_for_library", lambda out, sources: True)
+    assert suggest_output([clips], videos=videos) == Path(clips.anchor) / "clipdump"
+
+
+def test_the_videos_folder_is_a_full_path() -> None:
+    assert videos_folder().is_absolute()
+
+
+def test_space_before_a_scan_is_all_clips_at_the_best_quality_ratio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clips = touch(tmp_path / "Captures", "Anno/a.mp4", "Halo/b.mp4")
+    (clips / "Halo" / "b.mp4").write_bytes(b"x" * 999)
+    layout = preview_add(no_output_yet(), clips, Kind.COLLECTION).layout
+    monkeypatch.setattr(setup.shutil, "disk_usage", lambda path: SimpleNamespace(free=10_000))
+    found = estimate_space(tmp_path / "new library", layout)
+    assert (found.needed, found.free, found.at_most, found.short) == (780, 10_000, True, False)
+    monkeypatch.setattr(setup.shutil, "disk_usage", lambda path: SimpleNamespace(free=779))
+    assert estimate_space(tmp_path / "new library", layout).short
+
+
+def test_space_after_a_scan_counts_only_the_clips_still_to_do(tmp_path: Path) -> None:
+    video = VideoFile(tmp_path / "a.mp4", tmp_path, 100, 0)
+    files = tuple(
+        FileStatus(FileAnalysis(video, estimated_bytes=size), state)
+        for state, size in (
+            (FileState.TO_DO, 50),
+            (FileState.FAILED, 20),
+            (FileState.COMPRESSED, 1_000),
+            (FileState.SKIPPED, 2_000),
+            (FileState.UNREADABLE, None),
+        )
+    )
+    layout = no_output_yet()
+    overview = LibraryOverview(layout, layout.out_dir, files, ())
+    found = estimate_space(tmp_path, layout, overview)
+    assert (found.needed, found.at_most) == (70, False)
+    assert found.free is not None

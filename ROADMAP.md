@@ -86,6 +86,7 @@ Files are never deleted or replaced unless the user opts in. When they do:
 | 0.4.0 | PySide6 app over the same core; hardening after a critical review | `docs/history/v0.4-*` |
 | 0.5.0 | Usability: source folders (output paths depend on the clip), one-time update of old output folders, a redesigned app | `docs/history/v0.5-*`, `docs/ux/` |
 | 0.5.1 | Polish: smooth preview, start screen that never scans unasked, quality hint for size caps, playback controls and timeline zoom, theme setting | `docs/v0.5.1-decisions.md`, `docs/product.md` |
+| 0.6.0 | One library and a clear workflow: four numbered steps, several game folders as one game (merge and separate), Undo and "don't compress again", one play bar with a zoomable timeline | `docs/history/v0.6-progress.md`, `docs/ux/v0.6-proposal.md` |
 
 Open leftovers from these versions (those not already under v0.7):
 - MPEG-TS with a start offset fails SSIM measurement, and an MKV with `-output_ts_offset` fails
@@ -96,20 +97,9 @@ Open leftovers from these versions (those not already under v0.7):
 - Smarter audio mix than `amix` scaling each track down.
 - The preview steps by one frame's duration, so on VFR clips a step can land between frames.
 - Savings estimates: balanced AMF and QSV ratios are not measured yet.
+- Undo has no Cancel button or progress bar in the app.
 
-## Next: v0.6, one library and a clear workflow
-
-Design: `docs/ux/v0.6-proposal.md` (approved; progress in `docs/v0.6-progress.md`). From the author's test of 0.5.1
-on a real library:
-1. Navigation as four numbered steps (add clips, review library, compress, free up space); Start
-   continues with the next one.
-2. One main output folder with one folder per game title. Several game folders can be one game:
-   exact same names automatically, similar ones when the user confirms.
-3. A standard play bar, and an overview strip for the zoomed timeline.
-4. Preview rendering: measure today's way, OpenGL and Qt Quick; the best becomes the default, with a
-   fallback.
-
-## Then: v0.7, packaging and encoder choice
+## Next: v0.7, packaging and encoder choice
 
 The plan is `docs/v0.7-plan.md` (written for v0.5, moved twice). Recommended scope:
 1. Windows `.exe` with PyInstaller, with and without ffmpeg included.

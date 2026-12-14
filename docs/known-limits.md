@@ -84,7 +84,7 @@
 - GUI preview: QMediaPlayer cannot step decoded frames; frame step seeks by 1/fps.
 - GUI preview draws through `QGraphicsVideoItem`. Don't go back to `QVideoWidget`: it showed about
   100 of a 120 fps clip's frames a second (measurements in `docs/v0.5.1-decisions.md`). Qt Quick
-  used about a third of the CPU in v0.6 but held more pictures too long (`docs/v0.6-progress.md`).
+  used about a third of the CPU in v0.6 but held more pictures too long (`docs/history/v0.6-progress.md`).
 - GUI preview: the keys in the player's menu are only shown there; `keyPressEvent` handles them, so
   a new action needs both (`ACTIONS` and `_action_for`).
 - Qt stores StrEnum values in combo boxes as plain `str`: store `.value`, convert back.

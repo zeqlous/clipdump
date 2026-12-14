@@ -8,8 +8,7 @@ unless you ask clipdump to replace them and type `replace` to confirm, every tim
 clips, makes them small enough to share (10 MB for Discord, say), and joins several into one. It is
 built for big libraries: hundreds of GB, dozens of games, recordings of an hour.
 
-> Version 0.5.0. Windows only. The app is new in 0.4/0.5; NVIDIA encoding has never been tested on
-> real hardware.
+> Version 0.6.0. Windows only. NVIDIA encoding has never been tested on real hardware.
 
 ## The app
 
@@ -405,7 +404,8 @@ source's timing.
   become 8-bit.
 - MPEG-TS sources with a start offset, and MKVs written with a timestamp offset, fail
   verification (nothing is kept; the source is untouched).
-- `replace` needs the output folder on the same drive as the clips.
+- `replace` needs the output folder on the same drive as the clips. With one output folder, clips
+  on other drives can be compressed but not replaced.
 - `compile --max-size` on clips that don't match encodes twice.
 
 ## Development

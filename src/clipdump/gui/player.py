@@ -75,7 +75,7 @@ class VideoView(QGraphicsView):
     """The picture. A QGraphicsVideoItem rather than a QVideoWidget: measured on screen,
     QVideoWidget showed only about 100 of a 120 fps clip's frames a second and held others too
     long, which looked like stutter (docs/v0.5.1-decisions.md). Measured again for v0.6 against
-    an OpenGL viewport and Qt Quick (docs/v0.6-progress.md): this one stayed."""
+    an OpenGL viewport and Qt Quick (docs/history/v0.6-progress.md): this one stayed."""
 
     clicked = Signal()
 

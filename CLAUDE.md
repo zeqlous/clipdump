@@ -9,8 +9,7 @@ Read ROADMAP.md for the decisions made so far, what each version added and what 
 feedback.
 
 ## Scope
-- **v0.6 (in progress, design approved):** `docs/v0.6-progress.md`, `docs/ux/v0.6-proposal.md`.
-- **v0.7:** `docs/v0.7-plan.md`.
+- **v0.6.0 is finished** (design: `docs/ux/v0.6-proposal.md`). **Next, v0.7:** `docs/v0.7-plan.md`.
 - The record of each finished version (decisions, run log, reviews) is in `docs/history/`. While a
   version is being built, its files are `docs/vX.Y-*.md`.
 - All logic lives in the UI-free core (`clipdump.core`). `cli.py` and `gui/` are thin clients.

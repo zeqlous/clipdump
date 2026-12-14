@@ -191,6 +191,15 @@ def test_no_page_cuts_text_at_the_default_size(
     settle(qtbot, cut)
     cut.player.set_marks(0.5, 2.0)
     check("edit, same quality")
+    cut.player.zoom_to_selection()
+    check("edit, zoomed")
+    cut.player._duration_changed(3_600_000)  # an hour: the long note and the longest times
+    cut.player.timeline.zoom_in()
+    check("edit, long clip, zoomed")
+    cut.player._error(cut.player.player.error(), "unsupported format")
+    check("edit, preview cannot play")
+    cut.player.status.hide()
+    cut.player.timeline.set_view(None)
     cut.make.choose("share")
     cut._toggle_more()
     cut.limit.combo.setCurrentIndex(cut.limit.combo.findData(None))  # "other": a field shows

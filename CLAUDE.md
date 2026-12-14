@@ -108,7 +108,8 @@ src/clipdump/
   gui/clip_actions.py  the row under a list: Undo and "don't compress again" for what is ticked
   gui/undo_dialogs.py  the questions of Undo (invariant 14)
   gui/confirm.py     the typed-word dialog for replace/purge (invariant 7)
-  gui/player.py      QtMultimedia preview: video view, zoomable timeline, skip/step, in/out marks
+  gui/player.py      QtMultimedia preview: video view, one row of controls, menu and keys, marks
+  gui/timeline.py    the timeline, the overview strip while zoomed, the zoom arithmetic (pure)
   gui/pages/         start, add, overview (step 2), compress, quarantine (step 4), edit, savings,
                      folders, settings (one Page each; the shared frame with the action bar and the
                      "next" card is in base.py, what add and folders share in folder_base.py)

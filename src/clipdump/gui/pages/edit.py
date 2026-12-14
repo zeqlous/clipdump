@@ -70,7 +70,7 @@ from clipdump.gui.player import ClipPlayer
 from clipdump.gui.session import Session
 from clipdump.gui.table import Cell, Column, Row, Table, table_card
 from clipdump.gui.tasks import Report, Work
-from clipdump.gui.theme import XL, XS, L, M
+from clipdump.gui.theme import XS, L, M
 from clipdump.gui.words import ENCODERS, codec, listing, picture, plural
 
 SIZES: list[tuple[str, object]] = [
@@ -408,6 +408,9 @@ class EditPage(Page):
         self.clip_info = text("Open a recording, or a copy clipdump made.", "small", wrap=True)
         self.player = ClipPlayer()
         self.player.marks_changed.connect(self._marks_changed)
+        if self.session.choice("zoom_hint", "show") == "used":
+            self.player.forget_hint()
+        self.player.zoomed.connect(lambda: self.session.remember("zoom_hint", "used"))
 
         self.in_edit = QLineEdit()
         self.out_edit = QLineEdit()
@@ -482,8 +485,8 @@ class EditPage(Page):
             self.clip_info,
             (self.player, 1),
         )
-        side = holder(column(part, what, None, gap=L), width=376)
-        return holder(row((left, 1), side, gap=XL))
+        side = holder(column(part, what, None, gap=L), width=344)
+        return holder(row((left, 1), side, gap=L))
 
     def _build_join(self) -> QWidget:
         self.clips = Table(

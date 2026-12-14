@@ -36,7 +36,7 @@ holds that game's clips from every source folder, wherever they were recorded.
   space next to the space the copies need.
 
 (Author's decisions for v0.6, 2026-12-12; `docs/ux/v0.6-proposal.md`. The steps and the one
-library are built; merging in the app is not yet.)
+library and merging in the app are built.)
 
 ## UX principles
 

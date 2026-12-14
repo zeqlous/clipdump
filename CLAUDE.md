@@ -50,6 +50,7 @@ src/clipdump/
   core/claims.py     who has an output path that several clips want: the one rule used by scan,
                      batch, replace and migrate (invariant 13)
   core/suggest.py    which games look like the same one under two names (from names only)
+  core/merging.py    what a merge would move and which clips would be left alone; "keep separate"
   core/scan.py       find the clips of the source folders, output path per clip
   core/migrate.py    move finished copies when their address changes: the update of old (0.4)
                      output folders and edits of the source folders (also merging and
@@ -101,7 +102,11 @@ src/clipdump/
   gui/charts.py      bars and the line chart, painted with QPainter
   gui/words.py       states, results, sizes and dates in words
   gui/dialogs.py     the Dialog frame, error/info dialogs (`describe` maps core errors to words)
-  gui/folder_dialogs.py  add a folder, same name, rename, update, interrupted move
+  gui/folder_dialogs.py  add a folder, same name, rename, separate, update, interrupted move,
+                     change the library
+  gui/merge_dialogs.py  the matches to merge, and merging by hand
+  gui/clip_actions.py  the row under a list: Undo and "don't compress again" for what is ticked
+  gui/undo_dialogs.py  the questions of Undo (invariant 14)
   gui/confirm.py     the typed-word dialog for replace/purge (invariant 7)
   gui/player.py      QtMultimedia preview: video view, zoomable timeline, skip/step, in/out marks
   gui/pages/         start, add, overview (step 2), compress, quarantine (step 4), edit, savings,
@@ -199,7 +204,7 @@ runner, so most logic is unit-tested without ffmpeg.
 - Core errors are shown with `dialogs.show_error` (plain message, details folded away), never
   as tracebacks.
 - Tests: `QT_QPA_PLATFORM=offscreen`; `tests/gui/conftest.py` stubs every dialog entry point
-  (dialogs, folder_dialogs, confirm, file pickers: they record and answer "cancelled"; a test that
+  (dialogs, folder_dialogs, merge_dialogs, undo_dialogs, confirm, file pickers: they record and answer "cancelled"; a test that
   needs another answer overrides the stub) and makes any real modal (`QDialog.exec`, `QMessageBox`,
   `QFileDialog`, ...) fail the test at once, naming it. New dialog functions go into that stub list.
   stdin is a guard that raises, so `input()` never waits; patch it for a test that needs an answer.

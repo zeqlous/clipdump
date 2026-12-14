@@ -74,7 +74,12 @@
   excluded through its folders and their name.
 - After an Undo, `replace` lists the clip as skipped ("its output is gone"): the vault still has
   the old record.
-- The app has no Undo or exclude yet, and shows an excluded clip as "Already small enough".
+- App: Undo planning and Undo itself have no Cancel button or progress bar. Closing the app waits
+  for them; an Undo that is cut short is offered again at the next start.
+- App: the merge dialog works out each match on its own. Two matches cannot share a clip, so the
+  total after "Merge 3 games" is the same, but it is moved as one journaled move.
+- App: Savings counts excluded clips under "Excluded", also if a saved scan is older than the
+  exclusion.
 - The lock file stays behind, empty, after a run; its existence means nothing (see `lock.py`).
 - GUI preview: QMediaPlayer cannot step decoded frames; frame step seeks by 1/fps.
 - GUI preview draws through `QGraphicsVideoItem`. Don't go back to `QVideoWidget`: it showed about

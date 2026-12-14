@@ -20,15 +20,19 @@ the tools, then the configuration.
 | --- | --- |
 | **Start** | Continue where you left off: the next step with its button, the four steps, what was saved, and where your library is. |
 | **1 Add clips** | Say where your recordings are. The first time also: where the compressed copies go, with a suggestion and the room they need. |
-| **2 Review library** | Every game with its size, how much is compressed and what can still be saved, and anything that needs a look. Click rows to select games, then *Compress 3 games*. Open a game (double click or Enter) to see its clips. |
+| **2 Review library** | Every game with its size, how much is compressed and what can still be saved, and anything that needs a look: games that look like one (*Check matches...*) and clips that are left alone (*See which*). Click rows to select games, then *Compress 3 games*. Open a game (double click or Enter) to see its clips. |
 | **3 Compress** | The chosen games, how much each quality would save, and *Start compressing*. *Preview* shows the plan without writing anything. *Cancel* keeps finished copies and removes the unfinished one. |
 | **4 Free up space** | Optional. Swap originals for their compressed copies, game by game. Originals are set aside in quarantine first; get them back with *Restore*, or let clipdump delete them after a number of days you choose. |
 | **Edit clips** | Cut a clip (without quality loss, or at the exact frame), make it small enough to share, or join several. `I` and `O` mark the start and end, `Space` plays, `P` plays the marked part, `Home` jumps to the start, the arrow keys step (`Shift` 1 s, `Ctrl` 5 s), and the timeline zooms for long recordings. When sharing, it says how good the clip will look at the size limit. Always makes a new file. |
 | **Savings** | What you saved, what is already free on your disk, and what you can still save: per game, per run and over time. |
-| **Folders** | Your game folders and collections, the output folder, and the output folders used before. |
+| **Folders** | Your game folders and collections, merging and separating games, and the output folder. *Change...* switches to another one, also to one used before. |
 | **Settings** | Theme: System, Light or Dark. |
 
 `Ctrl+0` opens Start, `Ctrl+1` to `Ctrl+4` the steps, `Ctrl+5` to `Ctrl+8` the other pages.
+
+Wherever clips or games are ticked (steps 2, 3 and 4), a row under the list offers *Undo
+compressing...* and *Don't compress again* (and *Allow compressing* to take that back). Undo shows
+every file and size and asks once; see [Undo compressing](#undo-compressing).
 
 The app has the same core and the same safety rules as
 the command line, and both can work on the same output folder (not at the same moment).
@@ -323,7 +327,7 @@ clipdump include --out E:\Compressed --game Valorant     # take it back
 ```
 
 `compress` leaves these alone and says so. `clipdump scan <folder> --out E:\Compressed` shows them
-as skipped.
+as skipped; the app shows them as "Excluded".
 
 ### Presets
 

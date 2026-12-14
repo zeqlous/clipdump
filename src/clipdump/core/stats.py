@@ -308,12 +308,13 @@ def savings_of_report(report: StatsReport, entries: Iterable[Entry]) -> Savings:
     )
 
 
-# The six groups every clip falls into, for "Clips by status".
+# The groups every clip falls into, for "Clips by status".
 STATUS_GROUPS: Mapping[str, tuple[FileState, ...]] = {
     "Not compressed yet": (FileState.TO_DO,),
     "Compressed, original still there": (FileState.COMPRESSED,),
     "Compressed, original replaced": (FileState.REPLACED,),
     "Already small enough": (FileState.SKIPPED,),
+    "Excluded": (FileState.EXCLUDED,),
     "Did not get smaller": (FileState.LARGER,),
     "Failed or blocked": (FileState.FAILED, FileState.CONFLICT, FileState.UNREADABLE),
 }

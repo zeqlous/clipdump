@@ -125,13 +125,13 @@ def test_scan_and_journey(lib: Library, tmp_path: Path) -> None:
 
     after = build_overview(lib.out, PRESET)
     by_game = {g.game: g for g in after.games}
-    assert (by_game["Game"].to_do, by_game["Game"].skipped) == (0, 2)
+    assert (by_game["Game"].to_do, by_game["Game"].excluded) == (0, 2)
     assert by_game["Game"].estimated_saving == 0 and by_game["Other"].to_do == 1
     # A scan from before the change, shown or loaded again, says the same.
     assert journey(layout, before).compress.to_do == 1
     loaded = overview_cache.load(cache, layout, PRESET)
     assert loaded is not None
-    assert [f.state for f in loaded.files].count(FileState.SKIPPED) == 2
+    assert [f.state for f in loaded.files].count(FileState.EXCLUDED) == 2
 
     overview_cache.save(cache, after)
     set_excluded(lib.out, games=["Game"], excluded=False)

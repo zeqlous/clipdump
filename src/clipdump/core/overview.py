@@ -38,6 +38,7 @@ class FileState(StrEnum):
     REPLACED = "replaced"  # clipdump put its output here; the original is in quarantine
     TO_DO = "not compressed"  # compress would encode it
     SKIPPED = "skipped"  # skip-smart leaves it alone
+    EXCLUDED = "excluded"  # the user said not to compress it
     LARGER = "larger"  # last time, the output was not smaller (vault)
     FAILED = "failed"  # last time, it failed (vault), or the source can't be checked
     CONFLICT = "conflict"  # a different file is where its output goes
@@ -108,6 +109,7 @@ class GameOverview:
     saved_bytes: int = 0  # originals minus their copies, replaced or not
     replaced: int = 0  # of `compressed`: the original was replaced
     name_problem: str = ""  # the game needs an output name before it can be compressed
+    excluded: int = 0  # without a copy, and the user said not to compress them
 
     @property
     def folder(self) -> Path:
@@ -209,15 +211,19 @@ def decide(
             original_bytes=replaced.original_bytes,
             original_deleted=gone,
         )
+    excluded = analysis.video.excluded
+    if existing is not None and existing.status is Status.RESUMED:
+        return FileStatus(
+            analysis,
+            FileState.COMPRESSED,
+            "verified output exists",
+            existing.output,
+            existing.output_bytes,
+        )
+    # The user's "don't compress" says more than what else is wrong with a clip without a copy.
+    if excluded:
+        return FileStatus(analysis, FileState.EXCLUDED, excluded)
     if existing is not None:
-        if existing.status is Status.RESUMED:
-            return FileStatus(
-                analysis,
-                FileState.COMPRESSED,
-                "verified output exists",
-                existing.output,
-                existing.output_bytes,
-            )
         state = FileState.CONFLICT if existing.status is Status.CONFLICT else FileState.FAILED
         return FileStatus(analysis, state, existing.detail)
     if analysis.error is not None:
@@ -237,17 +243,23 @@ def decide(
 
 
 def for_preset(files: Iterable[FileStatus], preset: Preset) -> list[FileStatus]:
-    """The same clips judged by another preset. Only "not compressed" and "skipped" depend on
-    it; everything else is about what happened already."""
+    """The same clips judged by another preset (and by what is excluded now). Only "not
+    compressed" and "skipped" depend on the preset; "excluded" on the list of exclusions.
+    Everything else is about what happened already."""
     judged: list[FileStatus] = []
+    done = (FileState.COMPRESSED, FileState.REPLACED)
     for status in files:
         info = status.analysis.info
-        if info is None:
-            judged.append(status)
-            continue
-        analysis = judge(status.video, info, preset)
-        status = replace(status, analysis=analysis)
-        if status.state in (FileState.TO_DO, FileState.SKIPPED):
+        if info is not None:
+            status = replace(status, analysis=judge(status.video, info, preset))
+        analysis = status.analysis
+        if status.video.excluded and status.state not in done:
+            status = replace(status, state=FileState.EXCLUDED, detail=status.video.excluded)
+        elif info is None:
+            if status.state is FileState.EXCLUDED:
+                why = analysis.error or ""
+                status = replace(status, state=FileState.UNREADABLE, detail=why)
+        elif status.state in (FileState.TO_DO, FileState.SKIPPED, FileState.EXCLUDED):
             state = FileState.TO_DO if analysis.skip is None else FileState.SKIPPED
             status = replace(status, state=state, detail=analysis.skip or "")
         judged.append(status)
@@ -283,6 +295,7 @@ def summarize(
                 failed=sum(1 for f in items if f.state in bad),
                 skipped=sum(1 for f in items if f.state is FileState.SKIPPED),
                 saved_bytes=sum(f.saved_bytes for f in items),
+                excluded=sum(1 for f in items if f.state is FileState.EXCLUDED),
                 replaced=sum(1 for f in items if f.state is FileState.REPLACED),
             )
         )

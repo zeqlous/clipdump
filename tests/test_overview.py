@@ -11,7 +11,7 @@ import pytest
 
 from clipdump.core import hwdetect
 from clipdump.core import overview as overview_module
-from clipdump.core.analyze import FileAnalysis
+from clipdump.core.analyze import FileAnalysis, judge
 from clipdump.core.batch import BatchError, BatchOptions, FileResult, Status, run_batch
 from clipdump.core.cancel import Cancelled, CancelToken
 from clipdump.core.encoder import EncodeOptions
@@ -330,3 +330,18 @@ def test_the_work_in_a_selection(library: Path, tmp_path: Path) -> None:
     larger = dataclasses.replace(one, state=FileState.LARGER)
     assert work_in([failed, larger]).clips == 1  # a failed clip gets another try
     assert work_in([failed, larger], retry_larger=True).clips == 2
+
+
+def test_an_excluded_clip_has_a_state_of_its_own() -> None:
+    """Not "already small enough": and taking the exclusion back gives the old state again."""
+    preset = get_preset("balanced")
+    stream = VideoStream(0, "h264", 2560, 1440, 60.0, 30_000_000, "yuv420p", None)
+    info = MediaInfo(Path("a.mp4"), "mov", 60.0, 225_000_000, 30_000_000, (stream,), (), {})
+    video = VideoFile(Path("G/a.mp4"), Path("G"), 225_000_000, 1)
+    kept = dataclasses.replace(video, excluded="you excluded it")
+    status = decide(judge(kept, info, preset), replaced=None, existing=None, last=None)
+    assert status.state is FileState.EXCLUDED and status.detail == "you excluded it"
+    [game] = summarize([status])
+    assert game.excluded == 1 and game.skipped == 0 and game.to_do == 0
+    back = dataclasses.replace(status, analysis=judge(video, info, preset))
+    assert for_preset([back], preset)[0].state is FileState.TO_DO

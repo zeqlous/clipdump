@@ -171,7 +171,7 @@ def test_savings_add_up(tmp_path: Path) -> None:
     assert s.reduction == pytest.approx(1900 / 3000)
     assert savings_of([]).reduction == 0.0
     counts = count_by_status(files)
-    assert list(counts.values()) == [1, 1, 2, 0, 1, 1] and sum(counts.values()) == len(files)
+    assert list(counts.values()) == [1, 1, 2, 0, 0, 1, 1] and sum(counts.values()) == len(files)
     assert {state for group in STATUS_GROUPS.values() for state in group} == set(FileState)
 
 

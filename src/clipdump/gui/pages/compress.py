@@ -693,11 +693,14 @@ class CompressPage(Page):
         wanted = Status.PLANNED if self._dry_run else Status.COMPRESSED
         kept = sum(r.status is wanted for r in results)
         before = sum(r.status is Status.RESUMED for r in results)
-        small = sum(r.status is Status.SKIPPED for r in results)
+        skipped = [r for r in results if r.status is Status.SKIPPED]
+        excluded = sum(bool(r.video.excluded) for r in skipped)
+        small = len(skipped) - excluded
         saved = sum(r.saved_bytes for r in results if r.status is wanted)
         self.saved.show_value(size(saved), "in your output folder")
         rest = [f"{before:,} done before"] if before else []
         rest += [f"{small:,} already small"] if small else []
+        rest += [f"{excluded:,} excluded"] if excluded else []
         ready = "not compressed yet" if self._dry_run else "checked and kept"
         self.kept.show_value(f"{kept:,}", ", ".join(rest) or ready)
         self.larger.show_value(f"{larger:,}")

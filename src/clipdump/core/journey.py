@@ -108,6 +108,8 @@ def journey(
     outdated = overview is None and scanned_before
     if overview is not None and _changed(overview, layout):
         overview, outdated = None, True
+    if overview is not None:
+        overview = overview.with_exclusions(layout)
     add = _add(layout)
     review = _review(layout, overview, outdated)
     compress = _compress(overview)

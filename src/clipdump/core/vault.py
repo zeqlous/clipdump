@@ -533,7 +533,7 @@ class Vault:
         ):
             outcomes.setdefault(row["run_id"], []).append(row)
         runs = self._conn.execute(
-            "SELECT * FROM runs WHERE preset NOT IN ('replace', 'restore', 'purge')"
+            "SELECT * FROM runs WHERE preset NOT IN ('replace', 'restore', 'purge', 'undo')"
             " ORDER BY id DESC"
         ).fetchall()
         records: list[RunRecord] = []

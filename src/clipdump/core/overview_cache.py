@@ -63,7 +63,7 @@ def load(path: Path, layout: Layout, preset: Preset) -> LibraryOverview | None:
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return overview.for_preset(preset)
+    return overview.for_preset(preset).with_exclusions(layout)
 
 
 def _folders(layout: Layout) -> dict[str, list[list[str]]]:

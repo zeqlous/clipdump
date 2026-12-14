@@ -26,6 +26,7 @@ from clipdump.core.paths import (
 from clipdump.core.sources import Kind, Layout, Source, detect_kind
 
 __all__ = [
+    "EXCLUDED",
     "KEEP_CONTAINERS",
     "QUARANTINE_DIRNAME",
     "VIDEO_EXTENSIONS",
@@ -36,6 +37,14 @@ __all__ = [
     "scan",
     "scan_layout",
 ]
+
+
+# By what `Layout.exclusion` answers. Said wherever a clip is left out for it.
+EXCLUDED = {
+    "": "",
+    "clip": "you asked not to compress this clip",
+    "game": "you asked not to compress this game",
+}
 
 
 class ScanError(Exception):
@@ -50,6 +59,7 @@ class VideoFile:
     mtime_ns: int  # with path and size, the vault's fingerprint of this exact file version
     output_name: str | None = None  # the game's name in the output folder, if not its folder's
     problem: str = ""  # why it has no safe output path; it is reported and never compressed
+    excluded: str = ""  # why the user does not want it compressed (see `EXCLUDED`)
     # Only for looking at an output folder that still needs the update: its old library root.
     legacy_root: Path | None = None
 
@@ -162,6 +172,7 @@ class _Finder:
             stat.st_mtime_ns,
             name.name,
             problem,
+            EXCLUDED[self.layout.exclusion(path)],
             self.layout.legacy_root,
         )
 

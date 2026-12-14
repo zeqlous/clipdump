@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Collection, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -28,7 +28,7 @@ from clipdump.core.cancel import CancelToken, check
 from clipdump.core.paths import path_key
 from clipdump.core.presets import Preset
 from clipdump.core.quarantine import Entry, State, replacements, taken
-from clipdump.core.scan import VideoFile, output_path, scan_layout
+from clipdump.core.scan import EXCLUDED, VideoFile, output_path, scan_layout
 from clipdump.core.sources import Layout, SourcesError, load_layout
 from clipdump.core.vault import LastOutcome, Vault, VaultError, fingerprint
 
@@ -128,6 +128,8 @@ class LibraryOverview:
     games: tuple[GameOverview, ...]
     vault_warning: str | None = None  # the vault could not be read; history is missing
     scanned_at: datetime | None = None  # when the files were looked at
+    # The one the clips are judged by.
+    preset: Preset | None = field(default=None, compare=False)
 
     def game_with(self, folder: Path | None) -> GameOverview | None:
         """The game that this game folder belongs to."""
@@ -144,7 +146,25 @@ class LibraryOverview:
     def for_preset(self, preset: Preset) -> LibraryOverview:
         """The same scan judged by another preset: what it would skip, and the estimates."""
         files = tuple(for_preset(self.files, preset))
-        return replace(self, files=files, games=games_of(files, self.layout))
+        return replace(self, files=files, games=games_of(files, self.layout), preset=preset)
+
+    def with_exclusions(self, layout: Layout) -> LibraryOverview:
+        """The same scan with what `layout` excludes now, which may have changed since."""
+        files: list[FileStatus] = []
+        changed = False
+        for status in self.files:
+            video = status.video
+            reason = EXCLUDED[layout.exclusion(video.path)]
+            if reason != video.excluded:
+                changed = True
+                analysis = replace(status.analysis, video=replace(video, excluded=reason))
+                status = replace(status, analysis=analysis)
+                if self.preset is not None:
+                    status = for_preset([status], self.preset)[0]
+            files.append(status)
+        if not changed:
+            return self
+        return replace(self, files=tuple(files), games=games_of(files, self.layout))
 
 
 @dataclass(frozen=True, slots=True)
@@ -352,4 +372,5 @@ def build_overview(
         games=games_of(statuses, layout),
         vault_warning=warning,
         scanned_at=datetime.now().astimezone(),
+        preset=preset,
     )

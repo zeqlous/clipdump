@@ -50,6 +50,7 @@ from clipdump.core.paths import (
 SOURCES_FILENAME = "sources.json"
 MARKER_FILENAME = "library-root"  # clipdump 0.2 to 0.4
 JOURNAL_FILENAME = "migration.json"  # see migrate.py
+UNDO_FILENAME = "undo.json"  # an unfinished Undo, see undo.py
 BACKUP_FILENAME = "sources.v2.json"  # the list as clipdump 0.5 left it, to go back to 0.5
 _FORMAT_VERSION = 3  # 2 (clipdump 0.5): no two games shared a name, and no `kept_apart`
 _READABLE = (2, _FORMAT_VERSION)
@@ -137,6 +138,9 @@ class Layout:
     old_homes: tuple[Path, ...] = ()
     # Pairs of game folders the user does not want to be asked about again (`suggestions`).
     kept_apart: tuple[tuple[Path, Path], ...] = ()
+    # What the user does not want compressed (again): single clips, and game folders.
+    excluded_clips: tuple[Path, ...] = ()
+    excluded_games: tuple[Path, ...] = ()
     legacy_root: Path | None = None  # made by clipdump 0.4 or older: needs the update
     interrupted: bool = False  # a layout move was cut short: finish or undo it first
     _dirs: dict[Path, Path | None] = field(
@@ -146,6 +150,7 @@ class Layout:
         default_factory=dict, init=False, repr=False, compare=False
     )
     _recorded: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _excluded: set[str] = field(default_factory=set[str], init=False, repr=False, compare=False)
 
     @property
     def needs_update(self) -> bool:
@@ -232,6 +237,37 @@ class Layout:
             return None
         inside = clip.relative_to(folder)
         return self.out_dir / name.name / inside.with_name(output_filename(inside.name))
+
+    # --- What is not to be compressed ---
+
+    def exclusion(self, clip: Path) -> str:
+        """ "clip" or "game" if the user does not want this clip compressed, else "". A game is
+        excluded as soon as one folder with its name is, so a folder merged into it later is
+        covered too."""
+        if self.excluded_clips and os.path.normcase(str(clip)) in self._excluded_keys():
+            return "clip"
+        folder = self.game_folder(clip.parent) if self.excluded_games else None
+        return "game" if folder is not None and self.game_excluded(folder) else ""
+
+    def game_excluded(self, folder: Path) -> bool:
+        if not self.excluded_games:
+            return False
+        keys = self._excluded_keys()
+        name = self.name_of(folder)
+        return path_key(folder) in keys or (
+            not name.problem and f"name:{name.name.casefold()}" in keys
+        )
+
+    def _excluded_keys(self) -> set[str]:
+        """Made once: resolving paths is slow. Names are marked so they cannot look like paths."""
+        if not self._excluded:
+            self._excluded.update(path_key(c) for c in self.excluded_clips)
+            for folder in self.excluded_games:
+                self._excluded.add(path_key(folder))
+                name = self.name_of(folder)
+                if not name.problem:
+                    self._excluded.add(f"name:{name.name.casefold()}")
+        return self._excluded
 
     def folders_by_name(self) -> dict[str, list[Path]]:
         """Output name (casefolded) -> every game folder whose copies are in that folder: in the
@@ -610,6 +646,10 @@ def journal_path(out_dir: Path | str) -> Path:
     return Path(out_dir) / VAULT_DIRNAME / JOURNAL_FILENAME
 
 
+def undo_journal_path(out_dir: Path | str) -> Path:
+    return Path(out_dir) / VAULT_DIRNAME / UNDO_FILENAME
+
+
 def _read(path: Path, what: str) -> Any | None:
     try:
         text = path.read_text(encoding="utf-8")
@@ -666,9 +706,11 @@ def layout_from_json(out_dir: Path, data: Any, where: str) -> Layout:
             raise ValueError("a game folder is listed twice")
         homes = tuple(_full(h) for h in data.get("old_quarantines", []))
         apart = tuple((_full(a), _full(b)) for a, b in data.get("kept_apart", []))
+        clips = tuple(_full(c) for c in data.get("excluded_clips", []))
+        left_out = tuple(_full(g) for g in data.get("excluded_games", []))
     except (KeyError, TypeError, ValueError) as exc:
         raise SourcesError(f"{where}: damaged list of source folders ({exc}). {_LOST}") from exc
-    return Layout(out_dir, sources, games, days, homes, apart)
+    return Layout(out_dir, sources, games, days, homes, apart, clips, left_out)
 
 
 def _full(text: Any) -> Path:
@@ -688,6 +730,10 @@ def layout_to_json(layout: Layout) -> dict[str, Any]:
         data["old_quarantines"] = [str(h) for h in layout.old_homes]
     if layout.kept_apart:
         data["kept_apart"] = [[str(a), str(b)] for a, b in layout.kept_apart]
+    if layout.excluded_clips:
+        data["excluded_clips"] = [str(c) for c in layout.excluded_clips]
+    if layout.excluded_games:
+        data["excluded_games"] = [str(g) for g in layout.excluded_games]
     return data
 
 

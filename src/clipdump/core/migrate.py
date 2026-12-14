@@ -62,6 +62,7 @@ from clipdump.core.sources import (
     read_marker,
     save_layout,
     sources_path,
+    undo_journal_path,
     write_sources,
 )
 from clipdump.core.vault import Vault, VaultError, default_vault_path
@@ -370,6 +371,8 @@ def apply(plan: MovePlan, *, on_move: OnMove | None = None) -> MoveReport:
     with output_lock(out, "update"):
         if journal_path(out).exists():
             raise MigrationError("an earlier update was interrupted: finish or undo that first")
+        if undo_journal_path(out).exists():
+            raise MigrationError("an Undo was not finished: run `clipdump undo --resume` first")
         if _recorded(out) != plan.before:
             raise MigrationError("the folders were changed since this was planned; try again")
         if not plan.moves:

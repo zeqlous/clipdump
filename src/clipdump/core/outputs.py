@@ -33,6 +33,11 @@ def is_clipdump_output(info: MediaInfo) -> bool:
     return OUTPUT_TAG in info.tags
 
 
+def is_compress_output(info: MediaInfo) -> bool:
+    """Made by `compress`, and not by trim, export or compile."""
+    return info.tags.get(OUTPUT_TAG, "").startswith("compress ")
+
+
 def move_new(source: Path, target: Path) -> None:
     """Move `source` to `target` on the same volume, never overwriting. Raises
     FileExistsError if `target` exists, OSError for anything else (including another drive).

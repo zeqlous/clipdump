@@ -11,7 +11,7 @@ from __future__ import annotations
 import contextlib
 import re
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -50,6 +50,7 @@ from clipdump.core.batch import (
 from clipdump.core.compile import CompileResult, compile_clips, plan_compile
 from clipdump.core.encoder import AudioMode, EncodeOptions
 from clipdump.core.encoder import Progress as EncodeProgress
+from clipdump.core.exclude import ExclusionChange, set_excluded
 from clipdump.core.export import Codec, ExportPlan, ExportResult, detect_export_encoders, export
 from clipdump.core.hwdetect import EncoderUnavailableError, detect_encoders, resolve_encoder
 from clipdump.core.job import JobError, JobFailed, JobHooks
@@ -89,7 +90,7 @@ from clipdump.core.quarantine import (
     retention_preview,
     terminal_confirmation,
 )
-from clipdump.core.scan import ScanError, VideoFile, scan_layout
+from clipdump.core.scan import EXCLUDED, ScanError, VideoFile, scan_layout
 from clipdump.core.setup import describe_games
 from clipdump.core.sources import (
     UPDATE_FIRST,
@@ -108,6 +109,16 @@ from clipdump.core.sources import (
 from clipdump.core.stats import StatsError, StatsReport, build_report, savings_of_report
 from clipdump.core.suggest import suggestions
 from clipdump.core.trim import trim
+from clipdump.core.undo import (
+    UndoError,
+    UndoItem,
+    UndoPlan,
+    UndoRefused,
+    cancel_undo,
+    plan_undo,
+    resume_undo,
+    undo,
+)
 from clipdump.core.units import (
     format_bitrate,
     format_duration,
@@ -341,9 +352,25 @@ def scan_cmd(
     summary: Annotated[
         bool, typer.Option("--summary", help="Only show the per-game summary.")
     ] = False,
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            "--out",
+            "-o",
+            file_okay=False,
+            resolve_path=True,
+            help="Output folder: what you excluded there is shown as skipped.",
+        ),
+    ] = None,
 ) -> None:
     """List videos with codec, bitrate and estimated savings. Read-only."""
     console = Console()
+    layout = None
+    if out is not None:
+        try:
+            layout = load_layout(out)
+        except SourcesError as exc:
+            _fail(str(exc))
     preset_obj = _load_preset(preset)
     progress = RichProgress(
         SpinnerColumn(),
@@ -361,7 +388,7 @@ def scan_cmd(
             progress.update(task, total=total, completed=index - 1)
 
         try:
-            analyses = analyze_library(path, preset_obj, on_file=on_file)
+            analyses = analyze_library(path, preset_obj, layout=layout, on_file=on_file)
         except ScanError as exc:
             _fail(str(exc))
     _print_scan(console, analyses, preset_obj.name, summary_only=summary)
@@ -535,11 +562,14 @@ def _print_plan(console: Console, result: BatchResult) -> None:
     console.print(table)
 
 
+_EXCLUDED_WHY = frozenset(filter(None, EXCLUDED.values()))
+
+
 def print_summary(console: Console, result: BatchResult) -> None:
     labels = (
         (Status.COMPRESSED, "compressed"),
         (Status.PLANNED, "would compress"),
-        (Status.SKIPPED, "skipped (already efficient)"),
+        (Status.SKIPPED, "skipped"),
         (Status.RESUMED, "already done"),
         (Status.LARGER, "kept original (output was not smaller)"),
         (Status.LARGER_KNOWN, "kept original (larger last time; --retry-larger to try again)"),
@@ -553,6 +583,14 @@ def print_summary(console: Console, result: BatchResult) -> None:
         count = result.count(status)
         if count:
             console.print(f"  {count:>5}  {label}")
+    excluded = sum(
+        1 for r in result.results if r.status is Status.SKIPPED and r.detail in _EXCLUDED_WHY
+    )
+    if excluded:
+        console.print(
+            f"  Of the skipped, {excluded} because you asked not to compress them "
+            "(`clipdump include` takes that back)."
+        )
 
     if result.processed_bytes:
         title = "Estimated space saved" if result.dry_run else "Space saved"
@@ -2053,3 +2091,173 @@ def restore_cmd(
         _log(default_vault_path(out), out, "restore", [r for r in results if r.entry is not None])
     if any(not r.ok for r in results):
         raise typer.Exit(1)
+
+
+# --- undo -------------------------------------------------------------------------------------
+
+
+def _yes(console: Console, question: str) -> bool:
+    try:
+        answer = input(f"{question} [y/N] ")
+    except EOFError:
+        answer = ""
+    return answer.strip().lower() in ("y", "yes")
+
+
+def _print_undo(console: Console, plan: UndoPlan) -> None:
+    for item in plan.items:
+        put_back = "put the original back, " if item.entry_id else ""
+        remove = (
+            "no copy to remove"
+            if item.copy is None
+            else f"remove the copy ({format_size(item.copy_bytes)})"
+        )
+        console.print(f"  {escape(str(item.original))}: {put_back}{remove}")
+        if item.note:
+            console.print(f"    [yellow]{escape(item.note)}[/]")
+    for skipped in plan.skipped:
+        console.print(f"  [yellow]left as it is:[/] {escape(str(skipped.path))}: "
+                      f"{escape(skipped.reason)}")  # fmt: skip
+    if plan.items:
+        console.print(
+            f"{len(plan.items)} clip(s), {plan.replaced} original(s) to put back, "
+            f"{format_size(plan.copy_bytes)} of copies to remove."
+        )
+
+
+@app.command("undo")
+def undo_cmd(
+    files: Annotated[
+        list[Path] | None,
+        typer.Argument(help="Clips whose compressing to undo.", show_default=False),
+    ] = None,
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ] = None,
+    game: Annotated[
+        list[str] | None, typer.Option("--game", help="Every clip of this game.")
+    ] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Only show what it would do.")] = False,
+    resume_it: Annotated[
+        bool, typer.Option("--resume", help="Finish an Undo that was cut short.")
+    ] = False,
+    cancel_it: Annotated[
+        bool, typer.Option("--cancel", help="Give up an Undo that was cut short. Removes nothing.")
+    ] = False,
+) -> None:
+    """Get the original back in its place and remove clipdump's compressed copy. Asks first."""
+    console = Console()
+    if out is None:
+        _fail("--out is required: the output folder that the compressed copies are in")
+    chosen = bool(files) or bool(game)
+    if resume_it + cancel_it + chosen != 1 or (files and game) or (dry_run and not chosen):
+        _fail("give the clips to undo, or --game, or --resume, or --cancel (one of them)")
+    _layout_for(out, allow_old=True)
+    results: list[MoveResult] = []
+
+    def show(result: MoveResult) -> None:
+        tag = "[green]undone[/]" if result.ok else "[bold red]NOT UNDONE[/]"
+        console.print(f"{tag} {escape(str(result.path))}: {escape(result.detail)}")
+
+    def confirm(plan: UndoPlan) -> bool:
+        return _yes(console, "Undo these?")
+
+    def confirm_permanent(items: Sequence[UndoItem]) -> bool:
+        console.print("[bold yellow]These copies cannot go to the Recycle Bin:[/]")
+        for item in items:
+            console.print(f"  {escape(str(item.copy))}: {escape(item.no_bin)}")
+        return _yes(console, "Delete them permanently?")
+
+    try:
+        if resume_it:
+            results = resume_undo(out, on_result=show)
+        elif cancel_it:
+            results = cancel_undo(out)
+            for r in results:
+                console.print(f"{escape(str(r.path))}: {escape(r.detail)}")
+            console.print("The unfinished Undo is given up. Nothing was removed.")
+        else:
+            plan = plan_undo(out, files, game)
+            _print_undo(console, plan)
+            if not plan.items:
+                console.print("Nothing to undo.")
+                raise typer.Exit(1 if plan.skipped else 0)
+            if dry_run:
+                console.print("Dry run: nothing was changed.")
+                return
+            if not _is_interactive():
+                _fail("Undo needs a yes in a terminal. Nothing was changed.")
+            results = undo(plan, confirm=confirm, confirm_permanent=confirm_permanent,
+                           on_result=show)  # fmt: skip
+    except UndoRefused:
+        console.print("Nothing was changed.")
+        raise typer.Exit(1) from None
+    except (UndoError, QuarantineError, LockError) as exc:
+        _fail(str(exc))
+    _log(default_vault_path(out), out, "undo", results)
+    if any(r.ok for r in results) and not cancel_it:
+        console.print(
+            "`compress` would compress these again; `clipdump exclude` stops that.",
+            soft_wrap=True,
+        )
+    if any(not r.ok for r in results):
+        raise typer.Exit(1)
+
+
+# --- exclude / include --------------------------------------------------------------------------
+
+
+def _change_exclusions(
+    files: list[Path] | None, out: Path | None, game: list[str] | None, *, excluded: bool
+) -> None:
+    console = Console()
+    if out is None:
+        _fail("--out is required: the output folder whose list to change")
+    layout = _layout_for(out)
+    if not files and not game:
+        if not excluded:
+            _fail("give the clips to include, or --game")
+        if not layout.excluded_clips and not layout.excluded_games:
+            console.print("Nothing is excluded.")
+        for folder in layout.excluded_games:
+            console.print(f"game  {escape(str(folder))}", soft_wrap=True)
+        for clip in layout.excluded_clips:
+            console.print(f"clip  {escape(str(clip))}", soft_wrap=True)
+        return
+    try:
+        change: ExclusionChange = set_excluded(out, files or (), game or (), excluded=excluded)
+    except (SourcesError, LockError) as exc:
+        _fail(str(exc))
+    for line in change.changed:
+        word = "Will not compress" if excluded else "Can be compressed again:"
+        console.print(f"{word} {escape(line)}", soft_wrap=True)
+    for line in change.unchanged:
+        console.print(f"[yellow]{escape(line)}[/]", soft_wrap=True)
+
+
+@app.command("exclude")
+def exclude_cmd(
+    files: Annotated[
+        list[Path] | None, typer.Argument(help="Clips not to compress.", show_default=False)
+    ] = None,
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ] = None,
+    game: Annotated[list[str] | None, typer.Option("--game", help="A whole game.")] = None,
+) -> None:
+    """Don't compress these clips or games (again). With none, list what is excluded."""
+    _change_exclusions(files, out, game, excluded=True)
+
+
+@app.command("include")
+def include_cmd(
+    files: Annotated[
+        list[Path] | None, typer.Argument(help="Clips to allow again.", show_default=False)
+    ] = None,
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", file_okay=False, resolve_path=True, help=OUT_HELP)
+    ] = None,
+    game: Annotated[list[str] | None, typer.Option("--game", help="A whole game.")] = None,
+) -> None:
+    """Take back `exclude`."""
+    _change_exclusions(files, out, game, excluded=False)

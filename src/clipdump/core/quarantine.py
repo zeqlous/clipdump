@@ -56,6 +56,7 @@ from clipdump.core.sources import (
     SourcesError,
     load_layout,
     save_layout,
+    undo_journal_path,
 )
 from clipdump.core.vault import CompressedOutput, Fingerprint, Outcome, Vault
 from clipdump.core.verify import check_duration
@@ -804,6 +805,9 @@ def _restore_one(entry: Entry, layout: Layout, now: datetime) -> MoveResult:
     replacement = Path(entry.replacement)
     restored = replace(entry, state=State.RESTORED, restored_at=_stamp(now))
     if not quarantined.exists():
+        # A crash after the original went back, before the manifest said so.
+        if _is_original(entry, original):
+            return MoveResult(original, True, "restored", restored)
         if entry.state == State.PENDING and original.exists():
             return MoveResult(original, True, "nothing to undo (it was never moved)", restored)
         return MoveResult(original, False, f"the quarantined original {quarantined} is missing")
@@ -847,6 +851,15 @@ def _restore_one(entry: Entry, layout: Layout, now: datetime) -> MoveResult:
         return MoveResult(original, False, f"not restored: could not move the original ({exc})")
     _remove_empty_parents(quarantined.parent)
     return MoveResult(original, True, "restored", restored)
+
+
+def _is_original(entry: Entry, path: Path) -> bool:
+    """Is the file at `path` the original (same size and modified time)?"""
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    return (stat.st_size, stat.st_mtime_ns) == (entry.original_bytes, entry.original_mtime_ns)
 
 
 def _is_replacement(entry: Entry, path: Path) -> bool:
@@ -963,9 +976,23 @@ def _purge(
     moment = now or _now()
     manifests = [(home, load_manifest(home)) for home in homes]  # a damaged one stops it here
     results: list[MoveResult] = []
+    undoing = _being_undone(layout.out_dir)
     for home, entries in manifests:
-        results += _purge_home(home, entries, layout.out_dir, moment, days, dry_run, only)
+        results += _purge_home(home, entries, layout.out_dir, moment, days, dry_run, only, undoing)
     return PurgeReport(days, tuple(results), dry_run)
+
+
+def _being_undone(out_dir: Path) -> frozenset[str]:
+    """Entry ids of an unfinished Undo: the user asked for those originals back."""
+    data = _read_json(undo_journal_path(out_dir))
+    if data is None:
+        return frozenset()
+    try:
+        return frozenset(str(row["entry_id"]) for row in data["items"])
+    except (KeyError, TypeError) as exc:
+        raise QuarantineError(
+            f"{undo_journal_path(out_dir)} is damaged ({exc}); nothing was purged"
+        ) from exc
 
 
 def _purge_home(
@@ -976,6 +1003,7 @@ def _purge_home(
     days: int,
     dry_run: bool,
     only: frozenset[str] | None,
+    undoing: frozenset[str],
 ) -> list[MoveResult]:
     q_root = quarantine_root(home)
     cutoff = moment - timedelta(days=days)
@@ -994,7 +1022,8 @@ def _purge_home(
         if not quarantined.is_file():
             results.append(MoveResult(path, False, "kept: the quarantined file is missing", entry))
             continue
-        why = _replacement_problem(entry)
+        undone = "an Undo of it was not finished" if entry.id in undoing else None
+        why = undone or _replacement_problem(entry)
         if why is not None:
             results.append(MoveResult(path, False, f"kept: {why}", entry))
             continue
@@ -1068,13 +1097,14 @@ def _ids(preview: PurgeReport) -> frozenset[str]:
 def log_to_vault(
     vault: Vault, out_dir: Path | str, action: str, results: Sequence[MoveResult]
 ) -> str | None:
-    """Log replace/restore/purge results in the vault, as a run of their own with one outcome
-    per file (status `replaced`, `restored`, `purged` or `<action>-failed`). The vault is only a
-    log here: returns a warning instead of raising if it cannot be written.
+    """Log replace/restore/purge/undo results in the vault, as a run of their own with one outcome
+    per file (status `replaced`, `restored`, `purged`, `undone` or `<action>-failed`). The vault
+    is only a log here: returns a warning instead of raising if it cannot be written.
     """
     if not results:
         return None
-    status = {"replace": "replaced", "restore": "restored", "purge": "purged"}[action]
+    names = {"replace": "replaced", "restore": "restored", "purge": "purged", "undo": "undone"}
+    status = names[action]
     try:
         layout = load_layout(out_dir)
         run_id = vault.start_run(out_dir=out_dir, preset=action, encoder="-", audio="-")

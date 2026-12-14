@@ -291,6 +291,10 @@ def process_file(
         detail = "replaced by clipdump (original in quarantine)"
         original = replaced[fp.path_key]
         return FileResult(video, Status.SKIPPED, detail, replaced_original_bytes=original)
+    # An excluded clip that has its copy already still counts as done, below.
+    if video.excluded and (video.problem or not output_path(video, out_dir).exists()):
+        return FileResult(video, Status.SKIPPED, video.excluded)
+
     if video.problem:  # another clip has, or wants, its output path (invariant 13)
         return FileResult(video, Status.CONFLICT, video.problem)
 

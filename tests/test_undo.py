@@ -2,7 +2,7 @@
 
 No video is encoded: a "compressed copy" is the original remuxed without its sound, carrying
 compress's tag and the original's modified time, which is all that undo (and replace) look at.
-The Recycle Bin is a folder, except in one test.
+The Recycle Bin is a folder, except in one test (marker `recycle_bin`, on request).
 """
 
 from __future__ import annotations
@@ -667,8 +667,10 @@ def test_windows_is_asked_to_recycle_and_to_warn(
 # --- The real Recycle Bin ----------------------------------------------------------------------
 
 
+@pytest.mark.recycle_bin
 def test_the_real_recycle_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Puts one tiny temp file into the Recycle Bin of this machine."""
+    """Puts one tiny temp file into the Recycle Bin of this machine. Runs only on request:
+    `pytest -m recycle_bin`."""
     monkeypatch.undo()  # the real functions
     target = tmp_path / "clipdump test file ü.txt"
     target.write_text("x", encoding="utf-8")

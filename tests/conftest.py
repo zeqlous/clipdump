@@ -39,6 +39,18 @@ class _NoInput(io.StringIO):
         raise AssertionError("a test read from stdin; give it an answer (monkeypatch input)")
 
 
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Tests that change something outside pytest's temp folder run only when asked for by
+    marker. A plain `-m "not slow"` must not count as asking, so the name is looked for."""
+    asked = str(config.getoption("-m"))
+    if "recycle_bin" in asked and "not recycle_bin" not in asked:
+        return
+    skip = pytest.mark.skip(reason="uses the real Recycle Bin; run with -m recycle_bin")
+    for item in items:
+        if item.get_closest_marker("recycle_bin") is not None:
+            item.add_marker(skip)
+
+
 @pytest.fixture(autouse=True)
 def no_waiting_for_input(monkeypatch: pytest.MonkeyPatch) -> None:
     """`input()` reads stdin, so stdin never waits for a person. A test that needs an answer

@@ -1,6 +1,6 @@
 """Undo compressing: the original is in its place again, and clipdump's copy is removed.
 
-This is the only part of clipdump that removes a file it made (invariant 14):
+This is the only part of clipdump that removes a finished file it made (invariant 14):
 - only after the caller's `confirm` callback said yes;
 - only while the original is in its place, as it was. A replaced original is put back first;
 - only a file that is provably `compress`'s copy of that clip;

@@ -410,6 +410,7 @@ source's timing.
 pip install -e ".[dev]"
 ruff format . ; ruff check . ; pyright ; pytest -m "not slow"   # before a commit
 pytest                                                         # everything, as CI does
+pytest -m recycle_bin                                          # on request: uses the real Recycle Bin
 ```
 
 Tests generate their own tiny clips with FFmpeg and never touch real recordings. Design notes and

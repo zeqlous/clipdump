@@ -168,9 +168,11 @@ runner, so most logic is unit-tested without ffmpeg.
     finished copies only through the confirmed, journaled layout move (invariant 2).**
     `sources.json` records the folders, names and merges; it is never used to decide whether a clip
     is done.
-14. clipdump deletes a file it made only through Undo, after the user confirmed, only while the
-    original is in its place (put back first if it was replaced, as one journaled action), and
-    moves it to the Recycle Bin where the volume has one. It never deletes an original.
+14. clipdump deletes a finished file it made only through Undo, after the user confirmed, only
+    while the original is in its place (put back first if it was replaced, as one journaled
+    action), and moves it to the Recycle Bin where the volume has one. Undo never deletes an
+    original. Giving up an unfinished Undo (`undo --cancel`) removes nothing and never puts an
+    original back into quarantine (that would be replacing it, invariant 7).
 
 ## GUI rules
 - No business logic in `gui/`: pages collect choices, call `clipdump.core` and show results.

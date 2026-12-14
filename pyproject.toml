@@ -67,6 +67,7 @@ timeout_method = "thread"
 markers = [
     "hardware: needs a hardware encoder (NVENC/AMF/QSV); skipped when unavailable",
     "slow: encodes or decodes real video with ffmpeg; left out before a commit (-m \"not slow\")",
+    "recycle_bin: puts a temp file into this machine's Recycle Bin; only with -m recycle_bin",
 ]
 
 [tool.pyright]

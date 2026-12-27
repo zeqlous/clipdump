@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -155,6 +156,18 @@ def column(*items: Item, gap: int = S, margin: int | Sequence[int] = 0) -> QVBox
     return layout
 
 
+def centered(left: QLayout, middle: QLayout, right: QLayout, *, gap: int = S) -> QGridLayout:
+    """One row whose middle is in the middle of the whole, however wide the sides are (as long
+    as there is room; a row with two stretches would only center it between them)."""
+    layout = QGridLayout()
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(gap)
+    for place, (part, stretch) in enumerate(((left, 1), (middle, 0), (right, 1))):
+        layout.addLayout(part, 0, place)
+        layout.setColumnStretch(place, stretch)
+    return layout
+
+
 def holder(layout: QLayout, *, width: int | None = None) -> QWidget:
     """A plain widget around a layout, so the whole can be hidden or given a width."""
     widget = QWidget()
@@ -207,7 +220,7 @@ def button(
     label: str, on_click: Callable[[], object] | None = None, *, kind: str = "", tip: str = ""
 ) -> QPushButton:
     """`kind`: "primary" (one per page), "link", "compact" (outlined with little padding, for a
-    group of small buttons), or "" for an outlined button."""
+    group of small buttons), "play" (round, for the player), or "" for an outlined button."""
     widget = QPushButton(label)
     widget.setProperty("kind", kind)
     widget.setFont(theme.font("strong" if kind == "primary" else "body"))

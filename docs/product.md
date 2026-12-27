@@ -59,7 +59,8 @@ library and merging in the app are all built, as of 0.6.0. The two areas: 2026-1
    long recordings), say so and offer a precise way that works (typed times). The timeline can
    be learned by moving the mouse over it: the cursor, a time label and a line of words say what a
    press does before it is made; the ends to pull are always there; and the buttons that act on it
-   are right under it, in the same panel. Rarer actions are in a menu and on keys.
+   are right under it, in the same panel. Actions are
+   not hidden behind a "...": they have a button, or are listed with their key under *All keys*.
 6. **Safe by default.** Originals are only read, unless the user opts in and confirms it that
    time. New files never overwrite existing ones.
 7. **Neutral examples.** Examples name varied games; none of them stands for "a game".

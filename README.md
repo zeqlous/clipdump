@@ -31,7 +31,7 @@ goes through, each with where it stands.
 
 | Page | What it is for |
 | --- | --- |
-| **Cut or share** | Cut a clip (without quality loss, or at the exact frame) or make it small enough to share. Drag the two ends of the timeline to the part to keep, or play to a moment and press *Start here* or *End here* (`I`, `O`). *Play part* plays only that. The *Zoom* buttons or the mouse wheel on the timeline zoom (`Shift`+wheel moves sideways); a strip below then shows the whole clip. The *...* menu lists every key. When sharing, it says how good the clip will look at the size limit. |
+| **Cut or share** | Cut a clip (without quality loss, or at the exact frame) or make it small enough to share. Drag the two ends of the timeline to the part to keep, or play to a moment and press *Start here* or *End here* (`I`, `O`). *Play part* plays only that. Point at anything to read what it does. The magnifier buttons or the mouse wheel on the timeline zoom (`Shift`+wheel moves sideways); a strip below then shows the whole clip. *All keys* lists every action and its key. When sharing, it says how good the clip will look at the size limit. |
 | **Join clips** | Put several clips together, in the order you choose. |
 
 Both always make a new file. They have a quality and an encoder of their own, apart from the ones

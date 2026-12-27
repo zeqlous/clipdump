@@ -266,7 +266,7 @@ def test_the_mark_buttons_show_on_the_timeline_what_they_do(player: ClipPlayer) 
     ):
         QApplication.sendEvent(button, QEvent(QEvent.Type.Enter))
         assert timeline.preview == mark and timeline.bubble() == (214, f"{name} 0:20.000")
-        assert player.hint.text() == HINTS[f"button_{mark}"]
+        assert player.hint.text() == HINTS[f"mark_{mark}"]
         QApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
         assert timeline.preview is None and timeline.bubble() is None
 
@@ -279,8 +279,61 @@ def test_the_buttons_are_right_under_the_timeline(qtbot: QtBot, player: ClipPlay
     assert player.panel.isAncestorOf(player.timeline)
     gap = player.mark_in_button.geometry().top() - player.timeline.geometry().bottom()
     assert 0 < gap <= 12
-    for button in (player.play_button, player.zoom_in_button, player.play_part_button):
+    for button in player._buttons:
         assert player.panel.isAncestorOf(button)
+
+
+def test_the_first_row_mirrors_the_timeline(qtbot: QtBot, player: ClipPlayer) -> None:
+    """Start at the left, playing exactly in the middle with back and forward beside it, end at
+    the right: at the narrowest and at a usual width."""
+    player._duration_changed(HOUR)
+    player.show()
+    for width in (player.minimumSizeHint().width(), 680):
+        player.resize(width, 640)
+        qtbot.wait(20)
+        middle = {b: b.geometry().center().x() for b in player._buttons}
+        line = player.timeline.geometry()
+        assert abs(middle[player.play_button] - line.center().x()) <= 2, width
+        order = [
+            player.mark_in_button, player.back_button, player.play_button, player.on_button,
+            player.mark_out_button,
+        ]  # fmt: skip
+        assert [middle[b] for b in order] == sorted(middle[b] for b in order)
+        assert len({b.geometry().center().y() for b in order}) == 1
+        assert order[0].geometry().left() - line.left() <= 2
+        assert line.right() - order[-1].geometry().right() <= 2
+        before = line.center().x() - middle[player.back_button]
+        assert abs(before - (middle[player.on_button] - line.center().x())) <= 2
+
+
+def test_every_button_says_what_it_does_and_does_it(
+    player: ClipPlayer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    played: list[bool] = []
+    monkeypatch.setattr(player.player, "play", lambda: played.append(True))
+    shown_keys = {e[0]: e[2] for e in ACTIONS if e is not None}
+    for name, button in player._named.items():
+        QApplication.sendEvent(button, QEvent(QEvent.Type.Enter))
+        said = player.hint.text()
+        assert said == HINTS[name] == button.toolTip()
+        assert f"Key: {shown_keys[name].split(' or ')[0]}" in said  # the key "All keys" lists
+        assert button.text() or button.accessibleName()
+        QApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
+        assert player.hint.text() == HINT
+    player.seek(30)
+    player.back_button.click()
+    assert player.position == 25.0
+    player.on_button.click()
+    player.frame_on_button.click()
+    assert player.position == pytest.approx(30.01)
+    player.frame_back_button.click()
+    assert player.position == pytest.approx(30.0)
+    player.play_button.click()
+    assert played == [True]
+    held = [b for b in player._named.values() if b.autoRepeat()]
+    assert held == [
+        player.back_button, player.on_button, player.frame_back_button, player.frame_on_button,
+    ]  # fmt: skip
 
 
 def test_play_part_clear_and_zoom_only_work_when_they_can(player: ClipPlayer) -> None:
@@ -330,7 +383,7 @@ def test_the_ruler_has_round_times_with_room_between_them() -> None:
 def test_the_menu_lists_every_action_with_its_key(player: ClipPlayer) -> None:
     listed = [a.text() for a in player.menu.actions() if not a.isSeparator()]
     assert listed == [f"{e[1]}\t{e[2]}" for e in ACTIONS if e is not None]
-    player.more_button.click()
+    player.keys_button.click()
     assert player.menu.isVisible()
     player.menu.hide()
 

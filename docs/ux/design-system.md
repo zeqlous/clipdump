@@ -140,14 +140,20 @@ that need you.
 
 ## Timeline
 
-1. The timeline and what acts on it are one card. Order: timeline, the part to keep, playing and
-   zooming, one line of explanation (the whole-clip strip while zoomed). No reserved empty space.
+1. The timeline and what acts on it are one card, without reserved empty space:
+   - The first row mirrors the timeline: *Start here* at the left, Play (round, larger) exactly in the
+     middle with 5 seconds back and forward beside it, *End here* at the right.
+   - The second row is for finer work: *Play part* and *Clear*, one frame back and forward around the
+     time, *All keys*.
+   - The last line explains what the pointer is on, or shows the whole clip while zoomed. The zoom
+     buttons are beside it, not among the playing buttons.
+   - No "..." menu: an action has a button, or it is in *All keys*, which lists every one.
 2. **Handles are always there**, at the clip's own ends while nothing is marked. They lie outside the
    part to keep, so the playhead never covers one; the playhead is taken by its grip in the ruler.
 3. **Cursors:** sideways arrows on a handle, open hand on the playhead (closed while held), pointing
    hand on the track. No clip open: the usual arrow, and nothing reacts.
 4. A label over the ruler gives the exact time of what is pointed at or dragged. The line below says
-   what a press does.
+   what a press does, also for every button, with its key.
 5. The icons of *Start here* and *End here* look like the handles. With the pointer on one of them,
    the timeline shows the handle where it would go.
 

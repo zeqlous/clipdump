@@ -24,7 +24,7 @@ Colors exist only in `theme.py`. No page sets a color, margin or font size of it
 | 24 | Between sections; page top and bottom; inside dialogs |
 | 32 | Page left and right |
 
-- Sidebar 200 px wide, its entries 40 px high with 12 px text inset.
+- Sidebar 232 px wide, its entries 40 px high (the steps 48) with 12 px text inset.
 - Every page is built the same way: title, one-line purpose, content, and (if the page has an
   action) a bar fixed at the bottom with *what is selected* on the left and the action on the right.
 - **One filled button per page**, bottom right. Everything else is outlined or a link.
@@ -128,8 +128,19 @@ that need you.
   the end of each line, and the exact values on hover. The same numbers are in the Runs table.
 - With fewer than 3 points there is no chart, but a sentence saying when it will appear.
 
+## Sidebar
+
+1. It shows the pages of one area: Storage optimization or Clip editing. Its name is at the top, the
+   switch to the other one at the bottom, with a line above it for work that runs over there.
+2. **The open page is the only strong mark:** a 4 px accent bar at the left, a `soft` background and a
+   bold name. The tint alone is too pale to be seen (1.2 to 1); the bar has 4.8 to 1 or more.
+3. **Badges are outlines, never filled:** grey number (not started), teal number (next), teal arc
+   (running), teal tick (done), amber number (needs you). The line below says the same in words.
+4. A page that is not in the sidebar highlights the entry it belongs to (Manage folders: step 1).
+
 ## Keyboard and focus
 
-Every control can be reached with Tab and shows a 2 px accent ring. Ctrl+0 to Ctrl+8 switch pages,
+Every control can be reached with Tab and shows a 2 px accent ring. In the sidebar, Tab goes to the
+open page's entry; Up and Down move the ring, Enter or Space opens. Ctrl+0 to Ctrl+8 switch pages,
 Ctrl+F goes to the search field, Esc closes a dialog without doing anything. In the replace and
 delete dialogs Enter still means *Cancel* until the word is typed, as today.

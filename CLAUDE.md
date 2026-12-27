@@ -9,7 +9,8 @@ Read ROADMAP.md for the decisions made so far, what each version added and what 
 feedback.
 
 ## Scope
-- **v0.6.0 is finished** (design: `docs/ux/v0.6-proposal.md`). **Next, v0.7:** `docs/v0.7-plan.md`.
+- **v0.6.0 is finished** (design: `docs/ux/v0.6-proposal.md`). **Now, v0.7:**
+  `docs/ux/v0.7-proposal.md` and `docs/v0.7-progress.md`. After that, v0.8: `docs/v0.8-plan.md`.
 - The record of each finished version (decisions, run log, reviews) is in `docs/history/`. While a
   version is being built, its files are `docs/vX.Y-*.md`.
 - All logic lives in the UI-free core (`clipdump.core`). `cli.py` and `gui/` are thin clients.
@@ -91,9 +92,10 @@ src/clipdump/
   gui/tasks.py       Task (QThread running a core call with a CancelToken), ConfirmBridge
   gui/session.py     what the pages share: output folder, source folders, last scan, selection;
                      QSettings persistence
-  gui/main_window.py the sidebar, shortcuts and which page opens first
-  gui/sidebar.py     the sidebar buttons; the four steps have a badge and a status line
-  gui/steps.py       the four steps in words (sidebar, Start, the "next" cards); pure
+  gui/main_window.py the pages of both areas, shortcuts, which page is open and which opens first
+  gui/sidebar.py     the two areas (Storage optimization, Clip editing), the sidebar of the one
+                     that is open, its entries, the steps' badges and the switch
+  gui/steps.py       the four steps in words (sidebar, summary, the "next" cards); pure
   gui/journey_task.py reads `core.journey` in the background for the sidebar and pages
   gui/theme.py       colors (light/dark, following Windows unless Settings says), fonts and the one style sheet
   gui/controls.py    building blocks: text, buttons, cards, tiles, segments, notices
@@ -109,9 +111,11 @@ src/clipdump/
   gui/confirm.py     the typed-word dialog for replace/purge (invariant 7)
   gui/player.py      QtMultimedia preview: video view, one row of controls, menu and keys, marks
   gui/timeline.py    the timeline, the overview strip while zoomed, the zoom arithmetic (pure)
-  gui/pages/         start, add, overview (step 2), compress, quarantine (step 4), edit, savings,
-                     folders, settings (one Page each; the shared frame with the action bar and the
+  gui/pages/         start (the summary), add, overview (step 2), compress, quarantine (step 4),
+                     edit (Clip editing), savings, folders (Manage folders, opened from step 1),
+                     settings (one Page each; the shared frame with the action bar and the
                      "next" card is in base.py, what add and folders share in folder_base.py)
+tools/make-shortcut.ps1  desktop shortcuts to the installed app, and to its test profile
 tests/               conftest.py generates fixture clips with ffmpeg (testsrc2 + sine)
 tests/gui/           pytest-qt tests (offscreen); conftest records dialogs instead of showing them
 ```
@@ -193,6 +197,9 @@ runner, so most logic is unit-tested without ffmpeg.
   size, light and dark, and `test_gui_layout.py` walks every page state at the default size. Add new
   pages, states and dialogs. Drop-downs come from `controls.combo` only. Zeros are shown as `0`.
 - After anything that changes files, emit `session.library_changed`; every page listens to it.
+- Two areas that never share a sidebar: Storage optimization and Clip editing (`sidebar.Area`). Clip
+  editing needs no library and uses no choice made for one (it has its own quality and encoder).
+  Exactly one sidebar entry is highlighted, the open page; badges are outlines, never filled.
 - The app has one library (`session.out_dir`). Pages ask the window for another page through
   `step_wanted`; the steps' states come from `session.steps`, never worked out in a page.
 - The app never scans on its own: not at launch and not when a page or a folder is opened. A scan

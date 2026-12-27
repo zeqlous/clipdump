@@ -88,7 +88,7 @@ Files are never deleted or replaced unless the user opts in. When they do:
 | 0.5.1 | Polish: smooth preview, start screen that never scans unasked, quality hint for size caps, playback controls and timeline zoom, theme setting | `docs/v0.5.1-decisions.md`, `docs/product.md` |
 | 0.6.0 | One library and a clear workflow: four numbered steps, several game folders as one game (merge and separate), Undo and "don't compress again", one play bar with a zoomable timeline | `docs/history/v0.6-progress.md`, `docs/ux/v0.6-proposal.md` |
 
-Open leftovers from these versions (those not already under v0.7):
+Open leftovers from these versions (those not already under v0.8):
 - MPEG-TS with a start offset fails SSIM measurement, and an MKV with `-output_ts_offset` fails
   the duration check. Both fail safe.
 - Cross-drive `replace`: copy to `.partial` on the library's drive, verify its hash, rename into
@@ -99,10 +99,22 @@ Open leftovers from these versions (those not already under v0.7):
 - Savings estimates: balanced AMF and QSV ratios are not measured yet.
 - Undo has no Cancel button or progress bar in the app.
 
-## Next: v0.7, packaging and encoder choice
+## Now: v0.7, two areas and a better opening
 
-The plan is `docs/v0.7-plan.md` (written for v0.5, moved twice). Recommended scope:
-1. Windows `.exe` with PyInstaller, with and without ffmpeg included.
+Design: `docs/ux/v0.7-proposal.md`; progress: `docs/v0.7-progress.md`. Three runs:
+1. Desktop shortcuts, Storage optimization and Clip editing as two areas with a sidebar each, and
+   one clear highlight for the open page (built).
+2. Home (choose an area on every start) and reopening: last clip, window place, one window.
+3. A first Windows `.exe` with PyInstaller. It uses the FFmpeg on PATH.
+
+**Decided: clip editing stays in this app.** Two apps would need the same core (encoding, checks,
+and the tag that keeps `compress` off edited clips) and two downloads, settings and releases. A
+second exe from this repo stays possible: the editing page needs no library.
+
+## Next: v0.8, encoder choice
+
+The plan is `docs/v0.8-plan.md` (written for v0.5, moved three times). Recommended scope:
+1. FFmpeg included in the `.exe` download, with its license files.
 2. Config file with the encoder order, and savings estimates per encoder.
 3. Exact frame step on VFR clips from a table of real timestamps.
 4. Scan uses the vault's probe cache.

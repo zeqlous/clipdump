@@ -12,22 +12,33 @@ built for big libraries: hundreds of GB, dozens of games, recordings of an hour.
 
 ## The app
 
-The sidebar shows the four steps a library goes through, each with where it stands. Then come
-the tools, then the configuration.
+The app has two areas, and a button at the bottom of the sidebar switches between them. Work that is
+running goes on when you switch.
+
+**Storage optimization** makes a whole library smaller. The sidebar shows the four steps a library
+goes through, each with where it stands.
 
 | Page | What it is for |
 | --- | --- |
-| **Start** | Continue where you left off: the next step with its button, the four steps, what was saved, and where your library is. |
-| **1 Add clips** | Say where your recordings are. The first time also: where the compressed copies go, with a suggestion and the room they need. |
+| **Summary** | Continue where you left off: the next step with its button, the four steps, what was saved, and where your library is. |
+| **1 Add clips** | Say where your recordings are. The first time also: where the compressed copies go, with a suggestion and the room they need. *Manage folders* opens your game folders and collections, merging and separating games, and the output folder (*Change...* switches to another one, also to one used before). |
 | **2 Review library** | Every game with its size, how much is compressed and what can still be saved, and anything that needs a look: games that look like one (*Check matches...*) and clips that are left alone (*See which*). Click rows to select games, then *Compress 3 games*. Open a game (double click or Enter) to see its clips. |
 | **3 Compress** | The chosen games, how much each quality would save, and *Start compressing*. *Preview* shows the plan without writing anything. *Cancel* keeps finished copies and removes the unfinished one. |
 | **4 Free up space** | Optional. Swap originals for their compressed copies, game by game. Originals are set aside in quarantine first; get them back with *Restore*, or let clipdump delete them after a number of days you choose. |
-| **Edit clips** | Cut a clip (without quality loss, or at the exact frame), make it small enough to share, or join several. *Start here* and *End here* (`I`, `O`) mark the part, and the marks can be dragged. The mouse wheel on the timeline zooms (`Shift`+wheel moves sideways); a strip below then shows the whole clip. The *...* menu lists every key. When sharing, it says how good the clip will look at the size limit. Always makes a new file. |
 | **Savings** | What you saved, what is already free on your disk, and what you can still save: per game, per run and over time. |
-| **Folders** | Your game folders and collections, merging and separating games, and the output folder. *Change...* switches to another one, also to one used before. |
-| **Settings** | Theme: System, Light or Dark. |
 
-`Ctrl+0` opens Start, `Ctrl+1` to `Ctrl+4` the steps, `Ctrl+5` to `Ctrl+8` the other pages.
+**Clip editing** works on single clips. It needs no folders and no scan.
+
+| Page | What it is for |
+| --- | --- |
+| **Cut or share** | Cut a clip (without quality loss, or at the exact frame) or make it small enough to share. *Start here* and *End here* (`I`, `O`) mark the part, and the marks can be dragged. The mouse wheel on the timeline zooms (`Shift`+wheel moves sideways); a strip below then shows the whole clip. The *...* menu lists every key. When sharing, it says how good the clip will look at the size limit. |
+| **Join clips** | Put several clips together, in the order you choose. |
+
+Both always make a new file. They have a quality and an encoder of their own, apart from the ones
+for the library. **Settings** (Theme: System, Light or Dark) is in both areas.
+
+`Ctrl+0` opens the summary, `Ctrl+1` to `Ctrl+4` the steps, `Ctrl+5` and `Ctrl+6` cutting and joining,
+`Ctrl+7` the savings and `Ctrl+8` the settings.
 
 Wherever clips or games are ticked (steps 2, 3 and 4), a row under the list offers *Undo
 compressing...* and *Don't compress again* (and *Allow compressing* to take that back). Undo shows
@@ -54,9 +65,13 @@ clipdump --version      # the command line tool
 
 Without the app (no PySide6): `pip install -e .`
 
+To open the app with a double-click, run `.\tools\make-shortcut.ps1` once. It puts two shortcuts on
+your desktop: **clipdump**, and **clipdump (test)**, which has settings of its own, for trying things
+out without opening your real library (`clipdump-gui --profile test`).
+
 ## First start
 
-The app opens on **Start**, and it never scans by itself. The first time, **Add clips** asks two
+The app opens on the **Summary**, and it never scans by itself. The first time, **Add clips** asks two
 things:
 
 1. **Where are your clips?** Pick the folder your recorder saves to. clipdump looks inside and says

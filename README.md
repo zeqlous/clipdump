@@ -71,6 +71,21 @@ To open the app with a double-click, run `.\tools\make-shortcut.ps1` once. It pu
 your desktop: **clipdump**, and **clipdump (test)**, which has settings of its own, for trying things
 out without opening your real library (`clipdump-gui --profile test`).
 
+### As an exe, without Python
+
+```powershell
+pip install -e ".[build]"
+.\tools\build-exe.ps1
+```
+
+This makes `dist\clipdump\clipdump.exe` in about half a minute, and the app then checks itself without
+opening a window. Copy the whole `dist\clipdump` folder to use it on another PC: the exe does not work
+without the files beside it. That PC needs no Python, but it needs FFmpeg on its `PATH`. The exe and the
+installed app share their settings and count as one app, so only one of them is open at a time.
+
+The exe has only the app, not the command line. There is no download yet: license texts and a bundled
+FFmpeg come first (see [ROADMAP.md](ROADMAP.md)).
+
 ## First start
 
 Choose **Storage optimization** on Home. The app never scans by itself. The first time, **Add clips** asks two

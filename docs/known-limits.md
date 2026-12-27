@@ -81,6 +81,11 @@
 - App: Savings counts excluded clips under "Excluded", also if a saved scan is older than the
   exclusion.
 - App: two clipdump windows open if the first one does not answer for 10 seconds (`gui/single.py`).
+- App: a very long folder path without spaces (about 130 characters) is cut off on the Summary.
+- The exe: PyInstaller's loader sets a DLL folder that ffmpeg would inherit. Every entry point that is
+  packed has to call `proc.keep_own_dlls_private` first (`gui/app.py` does).
+- The exe takes its version from what pip noted at install time: after changing the version in
+  `pyproject.toml`, install again (`build-exe.ps1` refuses otherwise).
 - App: a dropped folder is refused; only files with a known video extension are taken.
 - The lock file stays behind, empty, after a run; its existence means nothing (see `lock.py`).
 - GUI preview: QMediaPlayer cannot step decoded frames; frame step seeks by 1/fps.

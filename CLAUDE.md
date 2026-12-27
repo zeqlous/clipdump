@@ -32,7 +32,7 @@ feedback.
 ## Stack
 Python 3.12, hatchling, src layout, Typer + Rich, pytest, ruff, pyright. Stdlib `sqlite3` for
 the vault. GUI: PySide6 (optional extra `gui`, also in `dev`), QtMultimedia for the preview,
-pytest-qt and pytest-timeout (dev only). Subprocess calls to ffmpeg/ffprobe only (no ffmpeg wrappers). **Ask before adding
+pytest-qt and pytest-timeout (dev only), pyinstaller (extra `build`, only to build the exe). Subprocess calls to ffmpeg/ffprobe only (no ffmpeg wrappers). **Ask before adding
 any dependency.**
 
 ## Layout
@@ -80,7 +80,8 @@ src/clipdump/
                      ConfirmRequest + the confirmation callback (confirm_and_replace;
                      confirm_and_set_retention: a refused new period is not saved)
   core/proc.py       run_process/start_process: the only way to start ffmpeg/ffprobe (hides
-                     console windows when there is no console, i.e. the GUI exe)
+                     console windows when there is no console, i.e. the GUI exe; keeps the exe's own
+                     DLL folder from them)
   core/cancel.py     CancelToken / Cancelled: stops ffmpeg like Ctrl+C (GUI Cancel button)
   core/overview.py   per-file and per-game state over all source folders (backs Overview, Compress
                      and Savings)
@@ -90,6 +91,7 @@ src/clipdump/
                      (from the list, the last scan and the manifests; never scans)
   gui/app.py         `clipdump-gui` entry point and its arguments (clips, --profile);
                      gui/__main__.py for `python -m clipdump.gui`
+  gui/check.py       `clipdump.exe --check <report>`: the built exe tests itself, no window
   gui/single.py      one window per profile: a lock file and a local socket
   gui/tasks.py       Task (QThread running a core call with a CancelToken), ConfirmBridge
   gui/session.py     what the pages share: output folder, source folders, last scan, selection,
@@ -119,6 +121,9 @@ src/clipdump/
                      settings (one Page each; the shared frame with the action bar and the
                      "next" card is in base.py, what add and folders share in folder_base.py)
 tools/make-shortcut.ps1  desktop shortcuts to the installed app, and to its test profile
+tools/build-exe.ps1  builds dist\clipdump\clipdump.exe (what is packed: tools/clipdump.spec) and
+                     runs its check
+tools/make-icon.py   draws gui/icons/clipdump.svg into clipdump.ico
 tests/               conftest.py generates fixture clips with ffmpeg (testsrc2 + sine)
 tests/gui/           pytest-qt tests (offscreen); conftest records dialogs instead of showing them
 ```

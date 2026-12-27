@@ -105,7 +105,8 @@ Design: `docs/ux/v0.7-proposal.md`; progress: `docs/v0.7-progress.md`. Three run
 1. Desktop shortcuts, Storage optimization and Clip editing as two areas with a sidebar each, and
    one clear highlight for the open page (built).
 2. Home (choose an area on every start) and reopening: last clip, window place, one window (built).
-3. A first Windows `.exe` with PyInstaller. It uses the FFmpeg on PATH.
+3. An app icon and a first Windows `.exe` with PyInstaller, for the author's own PCs (built). It uses
+   the FFmpeg on PATH.
 
 **Decided: clip editing stays in this app.** Two apps would need the same core (encoding, checks,
 and the tag that keeps `compress` off edited clips) and two downloads, settings and releases. A

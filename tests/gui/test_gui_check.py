@@ -3,7 +3,9 @@ built and checked by tools/build-exe.ps1."""
 
 from __future__ import annotations
 
+import gc
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -28,8 +30,13 @@ def test_a_problem_is_reported_and_fails_the_build(
 ) -> None:
     monkeypatch.setattr(check, "missing_tools", lambda: ["ffprobe"])
     monkeypatch.setattr(theme, "ICONS", tmp_path)  # as if they had not been packed
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
     report = tmp_path / "report.txt"
     assert check.run(report) == 1
+    gc.collect()  # the settings are gone now, and have not come back as a file
+    assert list(temp.iterdir()) == []
     text = report.read_text(encoding="utf-8")
     assert "FAILED  icons: only 1 icons" in text
     assert "FAILED  ffmpeg: ffprobe not found on PATH" in text

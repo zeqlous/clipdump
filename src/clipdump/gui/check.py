@@ -81,6 +81,7 @@ def pages(folder: Path) -> str:
     _wait(lambda: not window.session.reading_steps, "the steps were never read")
     count = len(window.pages)
     window.close()
+    settings.sync()  # written now: later, it would bring the deleted temp folder back
     return f"{count} pages"
 
 

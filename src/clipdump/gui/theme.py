@@ -20,6 +20,7 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
 
 ICONS = Path(__file__).with_name("icons")
+APP_ICON = ICONS / "clipdump.ico"  # made from clipdump.svg by tools/make-icon.py
 
 LIGHT: Mapping[str, str] = {
     "page": "#F4F6F7",

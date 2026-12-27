@@ -23,6 +23,8 @@ if (-not (Test-Path $app)) {
     throw "$app is missing. Install the app first: pip install -e `".[gui]`""
 }
 
+$icon = Join-Path $repo 'src\clipdump\gui\icons\clipdump.ico'
+
 $shell = New-Object -ComObject WScript.Shell
 $shortcuts = [ordered]@{
     'clipdump'        = ''
@@ -34,6 +36,7 @@ foreach ($name in $shortcuts.Keys) {
     $link.TargetPath = $app
     $link.Arguments = $shortcuts[$name]
     $link.WorkingDirectory = $repo
+    $link.IconLocation = "$icon,0"
     $link.Description = 'Make clips smaller, and cut, share or join them'
     $link.Save()
     Write-Host "Made $path"

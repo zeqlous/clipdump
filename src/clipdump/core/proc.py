@@ -47,6 +47,28 @@ def creation_flags(extra: int = 0) -> int:
     return extra if has_console() else extra | CREATE_NO_WINDOW
 
 
+def own_dll_folder() -> str:
+    """The folder of ours that Windows searches for DLLs, also for the programs we start ("" if
+    there is none: only a PyInstaller exe has one)."""
+    if sys.platform != "win32":
+        return ""
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(32768)
+    ctypes.windll.kernel32.GetDllDirectoryW(len(buffer), buffer)
+    return buffer.value
+
+
+def keep_own_dlls_private() -> None:
+    """Call once when the app starts. The exe's loader tells Windows to look for DLLs in the exe's
+    own folder first, and a started program inherits that: ffmpeg and the graphics driver it loads
+    would get our copies of common DLLs instead of the ones they were made for."""
+    if sys.platform == "win32" and own_dll_folder():
+        import ctypes
+
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
+
+
 def run_process(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
     """`subprocess.run`, without a console window flashing up from a GUI."""
     kwargs["creationflags"] = creation_flags(kwargs.get("creationflags", 0))

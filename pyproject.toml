@@ -36,6 +36,11 @@ dev = [
     "pyright>=1.1.380",
     "PySide6>=6.7",
 ]
+# Only to build the Windows app (tools/build-exe.ps1); clipdump itself never imports it.
+build = [
+    "pyinstaller>=6.22",
+    "PySide6>=6.7",
+]
 
 [project.scripts]
 clipdump = "clipdump.cli:app"

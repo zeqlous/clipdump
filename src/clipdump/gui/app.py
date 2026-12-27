@@ -2,7 +2,8 @@
 
 Clips given as arguments are opened in Clip editing: that is what Windows does with files dropped
 on the desktop shortcut. `--profile test` starts it with settings of its own (see
-`session.open_settings`). A second start only brings the first window forward (`gui/single.py`)."""
+`session.open_settings`). A second start only brings the first window forward (`gui/single.py`).
+`--check <report.txt>` opens nothing: the built exe tests itself (`gui/check.py`)."""
 
 from __future__ import annotations
 
@@ -11,10 +12,12 @@ import re
 import sys
 from pathlib import Path
 
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from clipdump.core.hwdetect import missing_tools
 from clipdump.core.paths import VIDEO_EXTENSIONS
+from clipdump.core.proc import keep_own_dlls_private
 from clipdump.gui import dialogs, theme
 from clipdump.gui.main_window import MainWindow
 from clipdump.gui.session import APPLICATION, ORGANIZATION, Session, data_dir, open_settings
@@ -43,13 +46,30 @@ def read_arguments(argv: list[str]) -> tuple[str, list[Path], list[str]]:
     return known.profile, clips, [*argv[:1], *(a for a in rest if not _is_clip(a))]
 
 
+def _own_taskbar_button() -> None:
+    """Started by Python, the app would share Python's button and icon in the taskbar. The exe needs
+    nothing: Windows goes by the program, and an ID would part it from its pinned button."""
+    if sys.platform == "win32" and not getattr(sys, "frozen", False):
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("clipdump")
+
+
 def main(argv: list[str] | None = None) -> int:
-    profile, clips, qt_argv = read_arguments(argv if argv is not None else sys.argv)
+    argv = argv if argv is not None else sys.argv
+    keep_own_dlls_private()
+    if len(argv) == 3 and argv[1] == "--check":
+        from clipdump.gui import check  # only needed here
+
+        return check.run(Path(argv[2]))
+    _own_taskbar_button()
+    profile, clips, qt_argv = read_arguments(argv)
     app = QApplication.instance() or QApplication(qt_argv)
     assert isinstance(app, QApplication)
     app.setOrganizationName(ORGANIZATION)
     app.setApplicationName(APPLICATION)
     app.setApplicationDisplayName("clipdump")
+    app.setWindowIcon(QIcon(str(theme.APP_ICON)))
     settings = open_settings(profile)
     only = OneWindow(data_dir(settings) / f"window-{profile or 'main'}.lock")
     if not only.is_first(clips):

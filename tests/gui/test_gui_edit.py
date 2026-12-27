@@ -12,6 +12,7 @@ from pytestqt.qtbot import QtBot
 
 from clipdump.core.export import Codec
 from clipdump.core.hwdetect import HardwareReport
+from clipdump.core.job import JobError
 from clipdump.core.presets import Encoder
 from clipdump.gui import dialogs, theme
 from clipdump.gui.pages import edit
@@ -311,6 +312,20 @@ def test_an_unreadable_clip_is_not_joined(
     assert len(shown.errors) == 1
 
 
+def test_an_unreadable_clip_that_was_left_again_says_nothing(
+    qtbot: QtBot, page: EditPage, clip_single_audio: Path, tmp_path: Path, shown: Shown
+) -> None:
+    """Its answer may come after the next clip is open, and must not close that one."""
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"not a video")
+    page.open_clip(broken)
+    page.open_clip(clip_single_audio)
+    settle(qtbot, page)
+    assert shown.errors == []
+    assert page.info is not None and page.info.path == clip_single_audio
+    assert page.clip_label.text() == clip_single_audio.name
+
+
 def pick(box: QComboBox, value: str) -> None:
     """Choose an entry as a user does (code setting it does not send `activated`)."""
     box.setCurrentIndex(box.findData(value))
@@ -337,7 +352,14 @@ def test_editing_has_a_quality_and_encoder_of_its_own(
     assert (session.preset_name, session.choice("encoder", "")) == ("quality", "hevc_qsv")
 
     asked: list[edit.TrimRequest] = []
-    monkeypatch.setattr(edit, "run_trim", lambda request, _t, _r: asked.append(request) or 1 / 0)
+    jobs: list[str] = []
+
+    def run_trim(request: edit.TrimRequest, _token: object, _report: object) -> None:
+        asked.append(request)
+        jobs.append(session.clip_job)
+        raise JobError("not in this test")
+
+    monkeypatch.setattr(edit, "run_trim", run_trim)
     save_to(monkeypatch, clip_keyframes.with_name("never.mp4"))
     open_clip(qtbot, page, clip_keyframes)
     page.player.set_marks(1.0, 2.0)
@@ -345,6 +367,31 @@ def test_editing_has_a_quality_and_encoder_of_its_own(
     page.start_trim()
     run_job(qtbot, page)
     assert (asked[0].preset, asked[0].encoder) == ("archive", "cpu")
+    # The other area and the question before closing know about it while it runs, also if it fails.
+    assert jobs == ["starting"] and session.clip_job == ""
+
+
+def test_joining_uses_the_chosen_quality_and_encoder(
+    qtbot: QtBot, page: EditPage, clip_single_audio: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[edit.CompileRequest] = []
+
+    def run_compile(request: edit.CompileRequest, _token: object, _report: object) -> None:
+        asked.append(request)
+        raise JobError("not in this test")
+
+    monkeypatch.setattr(edit, "run_compile", run_compile)
+    paused: list[bool] = []
+    monkeypatch.setattr(page.player.player, "pause", lambda: paused.append(True))
+    page.show_view(edit.JOIN)
+    assert paused  # the clip to cut is not on screen any more
+    page.add_clip(clip_single_audio)
+    page.add_clip(clip_single_audio)
+    settle(qtbot, page)
+    save_to(monkeypatch, clip_single_audio.with_name("never.mp4"))
+    page.start_compile()
+    run_job(qtbot, page)
+    assert [(r.preset, r.encoder) for r in asked] == [("archive", "cpu")]
 
 
 def test_joining_asks_for_a_quality_only_if_something_is_encoded(

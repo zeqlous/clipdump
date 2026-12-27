@@ -12,13 +12,13 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
 from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDropEvent
-from PySide6.QtNetwork import QLocalSocket
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QWidget
 from pytestqt.qtbot import QtBot
 
 from clipdump.core.hwdetect import HardwareReport
 from clipdump.core.migrate import MoveReport
-from clipdump.core.overview import FileState, LibraryOverview
+from clipdump.core.overview import FileState, LibraryOverview, summarize
 from clipdump.core.presets import Encoder
 from clipdump.core.sources import Kind, Layout, save_layout
 from clipdump.gui import clip_actions, dialogs, folder_dialogs, theme
@@ -177,6 +177,17 @@ def test_the_last_clip_comes_back_with_its_marks(
     again.close()
 
 
+def test_a_late_answer_about_another_clip_changes_nothing(
+    window: MainWindow, tmp_path: Path
+) -> None:
+    window.session.set_last_clip(LastClip(tmp_path / "new.mp4"))
+    window.home._show_clips()
+    window.home._looked((tmp_path / "old.mp4", False))  # the clip before it is gone
+    assert window.home.continue_button.isEnabled()
+    window.home._looked((tmp_path / "new.mp4", False))
+    assert not window.home.continue_button.isEnabled()
+
+
 def test_marks_that_do_not_fit_the_clip_any_more_are_dropped() -> None:
     assert usable_marks((1.0, 2.0), 3.0) == (1.0, 2.0)
     assert usable_marks((1.0, None), 3.0) == (1.0, None)
@@ -203,8 +214,12 @@ def test_only_the_clip_asked_for_last_is_opened(
 # --- Dropped files --------------------------------------------------------------------------------
 
 
-def drop(target: QWidget, *files: Path, actions: Qt.DropAction | None = None) -> QDropEvent | None:
-    """Drag files from Explorer onto `target` and let go. None: they were refused."""
+def drop(
+    target: QWidget, *files: Path, actions: Qt.DropAction | None = None
+) -> Qt.DropAction | None:
+    """Drag files from Explorer onto `target` and let go. What Explorer is told was done with them;
+    None: they were refused."""
+    assert target.window().acceptDrops()  # without it, Qt never sends these events
     data = QMimeData()
     data.setUrls([QUrl.fromLocalFile(str(f)) for f in files])
     offered = actions or Qt.DropAction.MoveAction | Qt.DropAction.CopyAction
@@ -218,15 +233,14 @@ def drop(target: QWidget, *files: Path, actions: Qt.DropAction | None = None) ->
     event = QDropEvent(QPointF(5, 5), offered, data, left, none)
     event.setDropAction(Qt.DropAction.MoveAction)
     QApplication.sendEvent(target.window(), event)
-    return event
+    return event.dropAction()  # not the event: its files are gone when this returns
 
 
 def test_a_dropped_clip_opens_and_is_never_moved(
     qtbot: QtBot, window: MainWindow, clip_keyframes: Path
 ) -> None:
-    event = drop(window, clip_keyframes)
     # Explorer may delete the original when told "moved".
-    assert event is not None and event.dropAction() == Qt.DropAction.CopyAction
+    assert drop(window, clip_keyframes) == Qt.DropAction.CopyAction
     assert window.current_page is window.edit and window.edit.view == CUT
     settle(qtbot, window.edit)
     assert window.edit.info is not None and window.edit.info.path == clip_keyframes
@@ -316,13 +330,20 @@ def test_a_second_start_hands_its_clips_to_the_first(qtbot: QtBot, tmp_path: Pat
     finally:
         second.kill()
     assert out.strip() == b"False" and asked == [(clip,)]
-    # Another profile opens beside it.
+    # Another profile opens beside it, and its later starts do not end up in this window. The lock
+    # is what counts: `is_first` also says yes when it gave up waiting.
     other = OneWindow(tmp_path / "window-test.lock")
-    assert other.is_first(patience=0)
+    assert other.is_first(patience=0) and other._lock.isLocked()
+    assert other._name != first._name
     other.release()
     # Once it is closed, the next start is the first again.
     first.release()
-    assert OneWindow(lock).is_first(patience=0)
+    again = OneWindow(lock)
+    assert again.is_first(patience=0) and again._lock.isLocked()
+    # Other Windows users cannot hand it anything.
+    assert again._server is not None
+    assert again._server.socketOptions() == QLocalServer.SocketOption.UserAccessOption
+    again.release()
 
 
 def test_a_first_window_that_never_answers_does_not_lock_the_user_out(tmp_path: Path) -> None:
@@ -463,10 +484,16 @@ def test_an_unfinished_undo_waits_for_storage_optimization(
     window.show()
     window.open_editor(CUT)  # a clip was given at the start: the question has to wait
     qtbot.wait(50)
-    window.open_home()
+    window.open_area(Area.STORAGE)
+    window.open_home()  # left again before it could be asked
     qtbot.wait(50)
     assert shown.called("ask_unfinished") == []
+    question: list[QWidget | None] = [window]
+    monkeypatch.setattr(QApplication, "activeModalWidget", lambda: question[0])
     window.open_area(Area.STORAGE)
+    qtbot.wait(50)
+    assert shown.called("ask_unfinished") == []  # not on top of another question
+    question[0] = None
     qtbot.waitUntil(lambda: len(shown.called("ask_unfinished")) == 1)
     window.open_home()
     window.open_area(Area.STORAGE)
@@ -503,6 +530,15 @@ def test_edit_this_clip_leads_to_the_editor_and_back(
     assert not page.edit_button.isVisible()
     page.clips.set_checked(good[:1])
     assert page.edit_button.isVisible()
+    # A game with a single clip is still a game.
+    page.go_back()
+    only = tuple(f for f in overview.files if f.video.path == good[0])
+    session.set_overview(replace(overview, files=only, games=tuple(summarize(only))))
+    page.games.set_checked([page.games.rows[0].key])
+    assert page.ticked.isVisible() and not page.edit_button.isVisible()
+    session.set_overview(overview)
+    page.open_game(overview.games[0].folder)
+    page.clips.set_checked(good[:1])
     opened: list[Path] = []
     window.edit.open_clip = lambda path, marks=(None, None): opened.append(path)  # type: ignore[method-assign]
     page.edit_button.click()

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import ModuleType
 
+import pytest
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -20,6 +22,7 @@ from clipdump.gui import theme
 from clipdump.gui.controls import ElidedText
 from clipdump.gui.pages.base import Page
 from clipdump.gui.session import Session
+from clipdump.gui.steps import Step
 from clipdump.gui.table import PAD, Table
 
 
@@ -40,6 +43,22 @@ def settle_steps(qtbot: QtBot, session: Session) -> None:
     QApplication.processEvents()
     qtbot.waitUntil(lambda: not session.reading_steps, timeout=30_000)
     QApplication.processEvents()
+
+
+def watch_running(
+    monkeypatch: pytest.MonkeyPatch, module: ModuleType, name: str, session: Session
+) -> list[dict[Step, str]]:
+    """What the sidebar said was running each time `module.name` did its work. The question before
+    closing only knows what is announced there."""
+    seen: list[dict[Step, str]] = []
+    real = getattr(module, name)
+
+    def watched(*args: object, **kwargs: object) -> object:
+        seen.append(dict(session.running))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, watched)
+    return seen
 
 
 def texts(widget: QWidget) -> str:

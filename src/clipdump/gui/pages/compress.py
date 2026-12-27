@@ -538,6 +538,8 @@ class CompressPage(Page):
         self.kept.caption.setText("Would be compressed" if dry_run else "Compressed")
         self._show_results()
         self._show_view()
+        if not dry_run:
+            self.session.set_running(Step.COMPRESS, "Starting...")
         self.start(
             lambda token, report: run_compress(request, token, report),
             self._finished,

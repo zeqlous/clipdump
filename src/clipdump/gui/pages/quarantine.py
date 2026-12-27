@@ -671,6 +671,7 @@ class QuarantinePage(Page):
         if out is None:
             return
         self._say("Restoring...", total=0)
+        self.session.set_running(Step.FREE, "Restoring...")
         self.start(
             lambda t, r: run_restore(out, targets, t, r),
             self._restored,
@@ -708,6 +709,7 @@ class QuarantinePage(Page):
         # itself is only saved once the user confirmed. In the background, because finding out
         # what is due probes each of those files and its replacement.
         self._say("Checking what this would delete right away...", total=0)
+        self.session.set_running(Step.FREE, "Checking...")
         self.start(
             lambda t, r: run_set_retention(out, days, self.bridge.ask, t, r),
             lambda report: self._retention_set(days, report),
@@ -746,6 +748,7 @@ class QuarantinePage(Page):
         if not dialogs.ask_yes_no(self, "Delete now", question):
             return
         self._say("Deleting...", total=0)
+        self.session.set_running(Step.FREE, "Deleting...")
         self.start(lambda t, r: run_purge(out, t, r), self._purged, on_failed=self._action_failed)
 
     def _purged(self, report: object) -> None:

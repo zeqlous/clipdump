@@ -7,21 +7,29 @@ from fractions import Fraction
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
-from clipdump.gui.player import ACTIONS, ClipPlayer
+from clipdump.core.units import format_time
+from clipdump.gui import theme
+from clipdump.gui.player import ACTIONS, HINT, HINTS, NO_CLIP, ClipPlayer
 from clipdump.gui.timeline import (
+    LABEL_ROOM,
     MIN_WINDOW,
     MIN_ZOOM_MS,
+    RULER_STEPS,
+    ruler_label,
+    ruler_times,
     strip_drag,
     strip_part,
     strip_window,
     wheel_pan,
     wheel_zoom,
 )
+
+from .support import cut_texts
 
 HOUR = 3_600_000
 LEFT = Qt.MouseButton.LeftButton
@@ -85,7 +93,7 @@ def player(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> ClipPlayer:
     for button in widget._buttons:
         button.setEnabled(True)
     widget._duration_changed(60_000)  # not shown: the sizes set here stay
-    widget.timeline.resize(616, 28)
+    widget.timeline.resize(628, widget.timeline.height())  # 100 ms a pixel, from x 14
     widget.strip.resize(616, 20)
     return widget
 
@@ -100,22 +108,19 @@ def wheel(widget: object, x: float, notches: int, modifiers: Qt.KeyboardModifier
     return event.isAccepted()
 
 
-def test_wheel_on_timeline_and_strip_shows_the_strip_and_ends_the_hint(
+def test_wheel_on_timeline_and_strip_shows_the_strip(
     player: ClipPlayer,
 ) -> None:
-    zoomed: list[bool] = []
-    player.zoomed.connect(lambda: zoomed.append(True))
-    assert player.strip.isHidden() and not player.hint.isHidden()
+    assert not player.strip.isVisibleTo(player) and player.hint.isVisibleTo(player)
     height = player.sizeHint().height()
 
-    assert wheel(player.timeline, 308, 1)  # the middle
+    assert wheel(player.timeline, 314, 1)  # the middle
     assert player.timeline.view == (6_000, 54_000)
-    assert not player.strip.isHidden() and not player.show_all_button.isHidden()
-    assert (player.view_start.text(), player.view_end.text()) == ("0:06.000", "0:54.000")
-    assert zoomed == [True] and player.hint.isHidden()
-    assert player.sizeHint().height() <= height  # the strip's room was there before
+    assert player.strip.isVisibleTo(player) and player.show_all_button.isVisibleTo(player)
+    assert not player.hint.isVisibleTo(player)  # they share one place,
+    assert player.sizeHint().height() == height  # so nothing jumps
 
-    wheel(player.timeline, 308, -1, SHIFT)
+    wheel(player.timeline, 314, -1, SHIFT)
     assert player.timeline.view == (12_000, 60_000)
     assert player.timeline.looked_away  # the playhead (at 0) is left behind
     player._show_position(100)
@@ -127,7 +132,7 @@ def test_wheel_on_timeline_and_strip_shows_the_strip_and_ends_the_hint(
     wheel(player.strip, 8, 1)  # over the start of the whole clip
     assert player.timeline.view is not None and player.timeline.view[0] == 0
     player.show_all_button.click()
-    assert player.timeline.view is None and player.strip.isHidden() and zoomed == [True]
+    assert player.timeline.view is None and not player.strip.isVisibleTo(player)
 
 
 def test_the_wheel_over_the_picture_is_left_to_the_page(player: ClipPlayer) -> None:
@@ -138,6 +143,7 @@ def test_the_wheel_over_the_picture_is_left_to_the_page(player: ClipPlayer) -> N
 def test_dragging_on_the_strip(qtbot: QtBot, player: ClipPlayer) -> None:
     timeline, strip = player.timeline, player.strip
     timeline.set_view((15_000, 30_000))  # x 158..308 of the strip
+    strip.resize(616, 20)  # it was given another size when it came into view
     qtbot.mousePress(strip, LEFT, pos=QPoint(233, 10))
     qtbot.mouseMove(strip, QPoint(293, 10))
     qtbot.mouseRelease(strip, LEFT, pos=QPoint(293, 10))
@@ -153,15 +159,15 @@ def test_dragging_on_the_strip(qtbot: QtBot, player: ClipPlayer) -> None:
 
 def test_dragging_a_mark(qtbot: QtBot, player: ClipPlayer) -> None:
     timeline = player.timeline
-    player.set_marks(15.0, 30.0)  # x 158 and 308
-    qtbot.mousePress(timeline, LEFT, pos=QPoint(158, 14))
-    qtbot.mouseMove(timeline, QPoint(208, 14))
-    qtbot.mouseRelease(timeline, LEFT, pos=QPoint(208, 14))
+    player.set_marks(15.0, 30.0)  # x 164 and 314
+    qtbot.mousePress(timeline, LEFT, pos=QPoint(164, 40))
+    qtbot.mouseMove(timeline, QPoint(214, 40))
+    qtbot.mouseRelease(timeline, LEFT, pos=QPoint(214, 40))
     assert (player.mark_in, player.mark_out) == (20.0, 30.0)
     assert player.position == 20.0 and not timeline.held
-    qtbot.mousePress(timeline, LEFT, pos=QPoint(308, 14))
-    qtbot.mouseMove(timeline, QPoint(8, 14))  # past the start mark: stops a frame after it
-    qtbot.mouseRelease(timeline, LEFT, pos=QPoint(8, 14))
+    qtbot.mousePress(timeline, LEFT, pos=QPoint(314, 40))
+    qtbot.mouseMove(timeline, QPoint(14, 40))  # past the start mark: stops a frame after it
+    qtbot.mouseRelease(timeline, LEFT, pos=QPoint(14, 40))
     assert player.mark_in == 20.0 and player.mark_out == pytest.approx(20.01)
 
 
@@ -170,9 +176,155 @@ def test_the_playhead_on_a_mark_can_still_be_dragged(player: ClipPlayer) -> None
     player.set_marks(15.0, 30.0)
     timeline.setValue(15_000)
     x = timeline.x_of(15_000)
-    assert timeline.mark_at(x, 14) is None  # the middle: the playhead
-    assert timeline.mark_at(x, 3) == "in"  # the end of the handle: the mark
-    assert timeline.mark_at(x + 40, 3) is None
+    assert timeline.part_at(x, 12) == "head"  # its grip, up in the ruler
+    assert timeline.part_at(x, 40) == "in"  # in the track: the handle
+    assert timeline.part_at(x + 40, 40) == "track"
+
+
+HAND, OPEN, CLOSED, SIDEWAYS = (
+    Qt.CursorShape.PointingHandCursor,
+    Qt.CursorShape.OpenHandCursor,
+    Qt.CursorShape.ClosedHandCursor,
+    Qt.CursorShape.SizeHorCursor,
+)
+
+
+def test_the_cursor_and_the_words_say_what_a_press_does(qtbot: QtBot, player: ClipPlayer) -> None:
+    timeline = player.timeline
+    player.show()  # Qt only tells visible widgets where the pointer is
+    qtbot.wait(20)
+    player.set_marks(15.0, 30.0)
+    timeline.setValue(20_000)
+    start, end, head, free = (round(timeline.x_of(s * 1000)) for s in (15, 30, 20, 50))
+    seen = {}
+    for name, x in {"track": free, "in": start - 4, "out": end + 4, "head": head}.items():
+        qtbot.mouseMove(timeline, QPoint(x, 40))
+        bubble = timeline.bubble()
+        assert bubble is not None
+        seen[name] = (timeline.cursor().shape(), bubble[1], player.hint.text())
+    assert seen == {
+        "track": (HAND, format_time(timeline._ms_at(free) / 1000), HINTS["track"]),
+        "in": (SIDEWAYS, "Start 0:15.000", HINTS["in"]),
+        "out": (SIDEWAYS, "End 0:30.000", HINTS["out"]),
+        "head": (OPEN, "0:20.000", HINTS["head"]),
+    }
+    qtbot.mousePress(timeline, LEFT, pos=QPoint(head, 40))
+    assert timeline.cursor().shape() == CLOSED
+    qtbot.mouseMove(timeline, QPoint(start - 4, 40))  # over a handle, still holding the playhead
+    assert timeline.cursor().shape() == CLOSED and timeline.sliderPosition() < 15_000
+    assert player.mark_in == 15.0
+    qtbot.mouseRelease(timeline, LEFT, pos=QPoint(start - 4, 40))
+    assert timeline.cursor().shape() == SIDEWAYS
+    QApplication.sendEvent(timeline, QEvent(QEvent.Type.Leave))
+    assert timeline.bubble() is None and player.hint.text() == HINT
+
+
+def test_without_a_clip_the_timeline_promises_nothing(qtbot: QtBot) -> None:
+    empty = ClipPlayer()
+    qtbot.addWidget(empty)
+    empty.show()
+    empty.timeline.resize(628, empty.timeline.height())
+    qtbot.mouseMove(empty.timeline, QPoint(300, 40))
+    assert empty.timeline.cursor().shape() == Qt.CursorShape.ArrowCursor
+    assert empty.timeline.bubble() is None and empty.hint.text() == NO_CLIP
+    qtbot.mousePress(empty.timeline, LEFT, pos=QPoint(300, 40))
+    assert not empty.timeline.isSliderDown()
+
+
+def test_the_ends_can_be_dragged_before_anything_is_marked(
+    qtbot: QtBot, player: ClipPlayer
+) -> None:
+    timeline = player.timeline
+
+    def drag(start: int, end: int) -> None:
+        qtbot.mousePress(timeline, LEFT, pos=QPoint(start, 40))
+        qtbot.mouseMove(timeline, QPoint(end, 40))
+        qtbot.mouseRelease(timeline, LEFT, pos=QPoint(end, 40))
+
+    assert timeline.part_at(8, 40) == "in" and timeline.part_at(620, 40) == "out"
+    drag(8, 108)  # taken 6 px beside the mark: it moves by what the pointer moves, no jump
+    assert (player.mark_in, player.mark_out) == (10.0, None)
+    drag(620, 520)
+    assert (player.mark_in, player.mark_out) == (10.0, 50.0)
+    drag(108, 0)  # back to the clip's own ends: nothing is marked any more
+    drag(520, 628)
+    assert (player.mark_in, player.mark_out) == (None, None)
+
+
+def test_a_click_on_a_handle_moves_nothing(qtbot: QtBot, player: ClipPlayer) -> None:
+    player.seek(20)
+    qtbot.mouseClick(player.timeline, LEFT, pos=QPoint(620, 40))
+    assert player.position == 20.0 and player.mark_out is None
+
+
+def test_the_mark_buttons_show_on_the_timeline_what_they_do(player: ClipPlayer) -> None:
+    timeline = player.timeline
+    timeline.setValue(20_000)
+    for button, mark, name in (
+        (player.mark_in_button, "in", "Start"),
+        (player.mark_out_button, "out", "End"),
+    ):
+        QApplication.sendEvent(button, QEvent(QEvent.Type.Enter))
+        assert timeline.preview == mark and timeline.bubble() == (214, f"{name} 0:20.000")
+        assert player.hint.text() == HINTS[f"button_{mark}"]
+        QApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
+        assert timeline.preview is None and timeline.bubble() is None
+
+
+def test_the_buttons_are_right_under_the_timeline(qtbot: QtBot, player: ClipPlayer) -> None:
+    """One panel, and no gap: that is what shows that they belong together."""
+    player.resize(640, 640)
+    player.show()
+    qtbot.wait(20)
+    assert player.panel.isAncestorOf(player.timeline)
+    gap = player.mark_in_button.geometry().top() - player.timeline.geometry().bottom()
+    assert 0 < gap <= 12
+    for button in (player.play_button, player.zoom_in_button, player.play_part_button):
+        assert player.panel.isAncestorOf(button)
+
+
+def test_play_part_clear_and_zoom_only_work_when_they_can(player: ClipPlayer) -> None:
+    def can() -> list[bool]:
+        shown = (player.play_part_button, player.clear_button, player.zoom_out_button)
+        return [button.isEnabled() for button in shown]
+
+    assert can() == [False, False, False] and player.zoom_in_button.isEnabled()
+    player.set_marks(10.0, 20.0)
+    player.zoom_in_button.click()
+    assert can() == [True, True, True] and player.timeline.view is not None
+    player.zoom_out_button.click()
+    player.clear_button.click()
+    assert can() == [False, False, False] and player.mark_in is None
+
+
+@pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])
+def test_every_explanation_fits_the_narrowest_player(
+    qtbot: QtBot, qapp: QApplication, player: ClipPlayer, dark: bool
+) -> None:
+    theme.apply(qapp, dark=dark)
+    player._duration_changed(HOUR)  # the widest times
+    player.resize(player.minimumSizeHint().width(), 640)
+    player.show()
+    for part in ("", *HINTS):
+        player._explain(part)
+        QApplication.processEvents()
+        assert cut_texts(player) == [], part
+    # What the smallest window leaves for the player: 1080, less the sidebar, the page's margins,
+    # and the settings beside it.
+    assert player.width() <= 1080 - 232 - 2 * 32 - 344 - 16
+
+
+def test_the_ruler_has_round_times_with_room_between_them() -> None:
+    assert ruler_times((0, 60_000), 600) == list(range(0, 60_001, 10_000))
+    assert ruler_times((57_300, 93_000), 600) == list(range(60_000, 90_001, 5_000))
+    assert ruler_times((0, 0), 600) == [] and ruler_times((0, 1_000), 0) == []
+    for total in (2_000, 47_000, HOUR, 12 * HOUR):
+        for width in (300, 1200):
+            times = ruler_times((0, total), width)
+            assert len(times) <= width / LABEL_ROOM + 1 or times[1] - times[0] == RULER_STEPS[-1]
+    assert [ruler_label(ms) for ms in (0, 12_500, 70_000, HOUR)] == [
+        "0:00", "0:12.5", "1:10", "1:00:00",
+    ]  # fmt: skip
 
 
 def test_the_menu_lists_every_action_with_its_key(player: ClipPlayer) -> None:

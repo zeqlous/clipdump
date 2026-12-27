@@ -473,9 +473,6 @@ class EditPage(Page):
         self.clip_info = text("Open a recording, or a copy clipdump made.", "small", wrap=True)
         self.player = ClipPlayer()
         self.player.marks_changed.connect(self._marks_changed)
-        if self.session.choice("zoom_hint", "show") == "used":
-            self.player.forget_hint()
-        self.player.zoomed.connect(lambda: self.session.remember("zoom_hint", "used"))
 
         self.in_edit = QLineEdit()
         self.out_edit = QLineEdit()
@@ -794,7 +791,10 @@ class EditPage(Page):
         if self.make.value == "share":
             self._plan_share(info, start, end)
         elif self.marks() == (None, None):
-            self._say("Choose a start or an end first", "Use the buttons below the preview.")
+            self._say(
+                "Choose a start or an end first",
+                "Drag an end of the timeline, or use Start here and End here.",
+            )
         elif self.precise.isChecked():
             self._say(
                 f"From {format_time(start)} to {format_time(end)}, exactly",

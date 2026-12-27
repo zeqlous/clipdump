@@ -1,5 +1,7 @@
 """The clip preview: QtMultimedia player, a timeline that shows the in/out range and can be
-zoomed (`gui/timeline.py`), one row of controls with the rarer actions in a menu, and in/out marks.
+zoomed (`gui/timeline.py`), and the controls. The timeline and everything that acts on it are one
+panel: right under the timeline what chooses the part to keep, then playing and zooming, then a
+line that explains what the pointer is on. The rarer actions are in a menu.
 
 The marks are plain seconds; the Clip editing page hands them straight to the core (`trim`,
 `export`), which checks them. Nothing here decides anything about the file.
@@ -14,7 +16,7 @@ from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSize, QSizeF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent, QResizeEvent, QWheelEvent
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoFrame
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
@@ -25,20 +27,30 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QSizePolicy,
+    QStackedWidget,
     QWidget,
 )
 
 from clipdump.core.units import format_time
 from clipdump.gui import theme
-from clipdump.gui.controls import box, button, column, row, text
-from clipdump.gui.theme import XS
+from clipdump.gui.controls import box, button, column, holder, row, text
+from clipdump.gui.theme import XS, M, S
 from clipdump.gui.timeline import MIN_ZOOM_MS, OverviewStrip, Timeline
 
 TICK_MS = 33  # the time and timeline are updated at most about 30 times a second
 SEEK_MS = 100  # while dragging, the player is asked to seek at most 10 times a second
 SEEK_PATIENCE = 4  # slots to wait for a seek's picture before giving up on it
 LONG_CLIP_SECONDS = 20 * 60
-HINT = "Scroll on the timeline to zoom in. Shift+scroll moves sideways."
+NO_CLIP = "Open a clip to see its timeline here."
+HINT = "Drag the two ends inward to keep only a part."
+HINTS = {  # what the line under the controls says about the thing the pointer is on
+    "track": "Click to go there. Scroll to zoom, Shift+scroll to move sideways.",
+    "head": "Drag to move through the clip. Space plays and pauses.",
+    "in": "Drag to choose where the part to keep starts.",
+    "out": "Drag to choose where the part to keep ends.",
+    "button_in": "The part to keep will start at the playhead.",
+    "button_out": "The part to keep will end at the playhead.",
+}
 NO_KEY = Qt.KeyboardModifier.NoModifier
 
 # The menu, in order: (name, label, key shown). None is a separator.
@@ -111,7 +123,6 @@ class VideoView(QGraphicsView):
 class ClipPlayer(QWidget):
     marks_changed = Signal()
     loaded = Signal(float)  # duration in seconds, once known
-    zoomed = Signal()  # zoomed for the first time: the hint about the wheel is not needed again
 
     def __init__(self) -> None:
         super().__init__()
@@ -148,16 +159,9 @@ class ClipPlayer(QWidget):
         self._stop_at: int | None = None  # playing the marked part: pause here
         self.time_label = text("", "small")
         self.strip = OverviewStrip(self.timeline)
-        self.view_start = text("", "small")
-        self.view_end = text("", "small")
         self.show_all_button = button(
             "Show all", self._show_all, kind="link", tip="Show the whole clip (Shift+Z)"
         )
-        for widget in (self.strip, self.show_all_button):
-            policy = widget.sizePolicy()
-            policy.setRetainSizeWhenHidden(True)  # nothing jumps when zooming
-            widget.setSizePolicy(policy)
-            widget.hide()
         self.play_button = self._icon_button("play", "Play", self.toggle_play, "Play (Space)")
         self.back_button = button(
             "\u22125 s", lambda: self.skip(-5), kind="compact", tip="Back 5 seconds (Ctrl+Left)"
@@ -171,11 +175,39 @@ class ClipPlayer(QWidget):
         self.mark_out_button = button(
             "End here", self.set_out, kind="compact", tip="The part to keep ends here (O)"
         )
+        for widget, icon in ((self.mark_in_button, "start"), (self.mark_out_button, "end")):
+            widget.setProperty("icon_name", icon)  # drawn like the handles of the timeline
+            widget.setIcon(theme.icon(icon))
+            widget.installEventFilter(self)
+        self.play_part_button = button(
+            "Play part", self.play_selection, kind="compact", tip="Play only the part to keep (P)"
+        )
+        self.clear_button = button(
+            "Clear", self.clear_marks, kind="link", tip="Keep the whole clip again (X)"
+        )
+        self.zoom_out_button = button(
+            "\u2212", self.timeline.zoom_out, kind="compact", tip="Zoom out (-)"
+        )
+        self.zoom_in_button = button(
+            "+", self.timeline.zoom_in, kind="compact", tip="Zoom in (+, or scroll on the timeline)"
+        )
+        self.zoom_out_button.setAccessibleName("Zoom out")
+        self.zoom_in_button.setAccessibleName("Zoom in")
         self.menu = self._build_menu()
         self.more_button = self._icon_button(
             "more", "More actions", self._open_menu, "More actions and their keys"
         )
-        self.hint = text(HINT, "small", wrap=True)
+        self.hint = text(NO_CLIP, "small")
+        # Its words change under the pointer: they must never change the page's width.
+        self.hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.timeline.pointed_at.connect(self._explain)
+        # One place for two things, so nothing jumps or leaves a gap: the explanation, or while
+        # zoomed the whole clip.
+        self.zoom_row = holder(row((self.strip, 1), self.show_all_button))
+        self.foot = QStackedWidget()
+        self.foot.addWidget(self.hint)
+        self.foot.addWidget(self.zoom_row)
+        self.foot.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.long_note = text(
             "Long clip: the preview may stutter. Typing the start and end times is the most "
             "precise way to mark.",
@@ -189,6 +221,7 @@ class ClipPlayer(QWidget):
         self._buttons = (
             self.play_button, self.back_button, self.on_button,
             self.mark_in_button, self.mark_out_button, self.more_button,
+            self.play_part_button, self.clear_button, self.zoom_in_button, self.zoom_out_button,
         )  # fmt: skip
         for widget in (*self._buttons, self.show_all_button):
             widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -196,13 +229,15 @@ class ClipPlayer(QWidget):
             widget.setEnabled(False)  # until a clip is open
         theme.signals.changed.connect(self._show_icons)
         self.frame = box("screen", (self.video, 1), margin=0)
-        layout = column(
-            (self.frame, 1),
-            column(
-                self.timeline,
-                row(self.view_start, None, self.show_all_button, None, self.view_end),
-                self.strip,
-                gap=0,
+        self.panel = box(
+            "card",
+            self.timeline,
+            row(
+                self.mark_in_button,
+                self.mark_out_button,
+                self.play_part_button,
+                self.clear_button,
+                None,
             ),
             row(
                 self.play_button,
@@ -210,12 +245,18 @@ class ClipPlayer(QWidget):
                 self.on_button,
                 self.time_label,
                 None,
-                self.mark_in_button,
-                self.mark_out_button,
+                text("Zoom", "small"),
+                self.zoom_out_button,
+                self.zoom_in_button,
                 self.more_button,
                 gap=XS,
             ),
-            self.hint,
+            self.foot,
+            margin=(M, S, M, S),
+        )
+        layout = column(
+            (self.frame, 1),
+            self.panel,
             self.long_note,
             self.status,
         )
@@ -236,7 +277,9 @@ class ClipPlayer(QWidget):
 
     def _show_icons(self) -> None:
         """The icons of the theme now in use."""
-        for widget in (self.play_button, self.more_button):
+        for widget in (
+            self.play_button, self.more_button, self.mark_in_button, self.mark_out_button,
+        ):  # fmt: skip
             widget.setIcon(theme.icon(str(widget.property("icon_name"))))
 
     def _build_menu(self) -> QMenu:
@@ -298,6 +341,7 @@ class ClipPlayer(QWidget):
         for widget in self._buttons:
             widget.setEnabled(True)
         self._show_enabled()
+        self._explain("")
         self.player.setSource(QUrl.fromLocalFile(str(path)))
         self.player.pause()  # shows the first frame
         self.setFocus()
@@ -309,6 +353,7 @@ class ClipPlayer(QWidget):
         self._stop_at = None
         self.timeline.set_view(None)
         self.long_note.hide()
+        self._explain("")
         for widget in self._buttons:
             widget.setEnabled(False)
 
@@ -372,25 +417,15 @@ class ClipPlayer(QWidget):
         self.timeline.looked_away = False
         self.timeline.set_view(None)
 
-    def forget_hint(self) -> None:
-        """The wheel has been used before: don't say how again."""
-        self.hint.hide()
-
     def _show_zoom(self) -> None:
         zoomed = self.timeline.view is not None
-        self.strip.setVisible(zoomed)
-        self.show_all_button.setVisible(zoomed)
-        self._show_range()
+        self.foot.setCurrentWidget(self.zoom_row if zoomed else self.hint)
         self._show_enabled()
-        if zoomed and not self.hint.isHidden():
-            self.hint.hide()
-            self.zoomed.emit()
 
-    def _show_range(self) -> None:
-        """Which part of the clip the timeline shows."""
-        start, end = self.timeline.shown
-        self.view_start.setText(format_time(start / 1000) if end else "")
-        self.view_end.setText(format_time(end / 1000) if end else "")
+    def _explain(self, part: str) -> None:
+        """Say what the thing under the pointer does (a key of `HINTS`; "": nothing)."""
+        usual = HINT if self.path is not None else NO_CLIP
+        self.hint.setText(HINTS.get(part, usual))
 
     def _show_enabled(self) -> None:
         """The actions that only work some of the time."""
@@ -406,6 +441,13 @@ class ClipPlayer(QWidget):
         }
         for name, action in self.actions_by_name.items():
             action.setEnabled(self.path is not None and can.get(name, True))
+        for name, widget in {
+            "selection": self.play_part_button,
+            "clear": self.clear_button,
+            "zoom_in": self.zoom_in_button,
+            "zoom_out": self.zoom_out_button,
+        }.items():
+            widget.setEnabled(self.actions_by_name[name].isEnabled())
 
     def step_frames(self, frames: int) -> None:
         """Move by whole frames. QMediaPlayer cannot step decoded frames, so this seeks by
@@ -447,6 +489,18 @@ class ClipPlayer(QWidget):
         self.frame.setMaximumHeight(max(round(self.width() * 0.6), 200))
         super().resizeEvent(event)
 
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """The pointer on "Start here" or "End here": the timeline shows what a press does."""
+        mark = {self.mark_in_button: "in", self.mark_out_button: "out"}.get(watched)  # type: ignore[call-overload]
+        if mark is not None:
+            if event.type() == QEvent.Type.Enter and self.path is not None:
+                self.timeline.set_preview(mark)
+                self._explain(f"button_{mark}")
+            elif event.type() in (QEvent.Type.Leave, QEvent.Type.Hide):
+                self.timeline.set_preview(None)
+                self._explain("")
+        return super().eventFilter(watched, event)
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         name = self._action_for(event.key(), event.modifiers())
         if name is None:
@@ -483,25 +537,24 @@ class ClipPlayer(QWidget):
     # --- Dragging a mark ---
 
     def _drag_mark(self, mark: str, ms: int) -> None:
-        """A dragged mark stops a frame short of the other one; it never removes it."""
+        """A dragged mark stops a frame short of the other one; it never removes it. Dragged all
+        the way to the clip's own end it is no mark any more: nothing is cut off there."""
         self.player.pause()
         frame = 1 / float(self.fps)
         seconds = ms / 1000
         if mark == "in":
             end = self.duration if self.mark_out is None else self.mark_out
             seconds = max(min(seconds, end - frame), 0.0)
-            self.set_marks(seconds, self.mark_out)
+            self.set_marks(seconds if seconds > 0 else None, self.mark_out)
         else:
             seconds = max(seconds, (self.mark_in or 0.0) + frame)
-            self.set_marks(self.mark_in, seconds)
+            self.set_marks(self.mark_in, seconds if seconds < self.duration else None)
         self._scrub(round(seconds * 1000))  # shows the picture at the mark
 
     def _mark_dropped(self, mark: str) -> None:
         self._seek_timer.stop()
         self._scrub_to = self._slots_waited = None
-        seconds = self.mark_in if mark == "in" else self.mark_out
-        if seconds is not None:
-            self.seek(seconds)
+        self.seek(self.timeline.mark_ends()[mark] / 1000)
 
     # --- Scrubbing and the position ---
 
@@ -540,7 +593,6 @@ class ClipPlayer(QWidget):
         self.timeline.setRange(0, ms)
         self._fit_time_label(ms)
         self.long_note.setVisible(ms > LONG_CLIP_SECONDS * 1000)
-        self._show_range()
         self._show_enabled()
         self._show_position(self.player.position())
         if ms > 0:

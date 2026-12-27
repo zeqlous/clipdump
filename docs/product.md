@@ -56,8 +56,10 @@ library and merging in the app are all built, as of 0.6.0. The two areas: 2026-1
 4. **Guide, don't leave them guessing.** Show the length of the selection, how good it will look
    at a size limit and how long still looks good; say what is missing before something can start.
 5. **Smooth preview.** Playing and dragging through a clip must not stutter. Where it may (very
-   long recordings), say so and offer a precise way that works (typed times). The player looks like
-   any other: one timeline and one row of controls, with rarer actions in a menu and on keys.
+   long recordings), say so and offer a precise way that works (typed times). The timeline can
+   be learned by moving the mouse over it: the cursor, a time label and a line of words say what a
+   press does before it is made; the ends to pull are always there; and the buttons that act on it
+   are right under it, in the same panel. Rarer actions are in a menu and on keys.
 6. **Safe by default.** Originals are only read, unless the user opts in and confirms it that
    time. New files never overwrite existing ones.
 7. **Neutral examples.** Examples name varied games; none of them stands for "a game".

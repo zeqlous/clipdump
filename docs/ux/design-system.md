@@ -138,6 +138,19 @@ that need you.
    (running), teal tick (done), amber number (needs you). The line below says the same in words.
 4. A page that is not in the sidebar highlights the entry it belongs to (Manage folders: step 1).
 
+## Timeline
+
+1. The timeline and what acts on it are one card. Order: timeline, the part to keep, playing and
+   zooming, one line of explanation (the whole-clip strip while zoomed). No reserved empty space.
+2. **Handles are always there**, at the clip's own ends while nothing is marked. They lie outside the
+   part to keep, so the playhead never covers one; the playhead is taken by its grip in the ruler.
+3. **Cursors:** sideways arrows on a handle, open hand on the playhead (closed while held), pointing
+   hand on the track. No clip open: the usual arrow, and nothing reacts.
+4. A label over the ruler gives the exact time of what is pointed at or dragged. The line below says
+   what a press does.
+5. The icons of *Start here* and *End here* look like the handles. With the pointer on one of them,
+   the timeline shows the handle where it would go.
+
 ## Keyboard and focus
 
 Every control can be reached with Tab and shows a 2 px accent ring. In the sidebar, Tab goes to the

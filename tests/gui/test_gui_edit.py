@@ -368,14 +368,14 @@ def test_dragging_on_the_timeline_moves_the_position(
 ) -> None:
     timeline = page.player.timeline
     timeline.setRange(0, 6000)
-    timeline.resize(616, 28)
+    timeline.resize(628, timeline.height())
     moved: list[int] = []
     timeline.sliderMoved.connect(moved.append)
     left = Qt.MouseButton.LeftButton
-    qtbot.mousePress(timeline, left, pos=QPoint(308, 14))
+    qtbot.mousePress(timeline, left, pos=QPoint(314, 14))
     assert timeline.value() == 3000
-    qtbot.mouseMove(timeline, QPoint(608, 14))
-    qtbot.mouseRelease(timeline, left, pos=QPoint(608, 14))
+    qtbot.mouseMove(timeline, QPoint(614, 14))
+    qtbot.mouseRelease(timeline, left, pos=QPoint(614, 14))
     assert moved[-1] == 6000 and not timeline.isSliderDown()
 
 
@@ -433,16 +433,16 @@ def test_dragging_seeks_about_ten_times_a_second_and_exactly_on_release(
     seeks: list[int] = []
     monkeypatch.setattr(player.player, "setPosition", seeks.append)
     timeline.setRange(0, 6000)
-    timeline.resize(616, 28)
+    timeline.resize(628, timeline.height())
     left = Qt.MouseButton.LeftButton
-    qtbot.mousePress(timeline, left, pos=QPoint(8, 14))
+    qtbot.mousePress(timeline, left, pos=QPoint(14, 14))
     for x in range(20, 320, 10):  # 30 moves at once
         qtbot.mouseMove(timeline, QPoint(x, 14))
     assert seeks == [0]  # one now, the rest wait for their turn
     qtbot.waitUntil(lambda: len(seeks) == 2, timeout=2000)
     assert seeks[1] == timeline.value()  # only the newest place
     qtbot.mouseMove(timeline, QPoint(450, 14))
-    qtbot.mouseRelease(timeline, left, pos=QPoint(608, 14))
+    qtbot.mouseRelease(timeline, left, pos=QPoint(614, 14))
     assert seeks[-1] == 6000 and not player._seek_timer.isActive()
 
 
@@ -506,13 +506,13 @@ def test_zoom_windows_stay_inside_the_clip() -> None:
 
 def test_the_timeline_zooms_and_follows_the_playhead(qtbot: QtBot, page: EditPage) -> None:
     timeline = page.player.timeline
-    timeline.resize(616, 28)
+    timeline.resize(628, timeline.height())
     timeline.setRange(0, 60_000)
     timeline.setValue(30_000)
     timeline.zoom_in()
     assert timeline.view == (15_000, 45_000)
-    assert timeline.x_of(30_000) == pytest.approx(308)
-    assert timeline._ms_at(8) == 15_000 and timeline._ms_at(608) == 45_000
+    assert timeline.x_of(30_000) == pytest.approx(314)
+    assert timeline._ms_at(14) == 15_000 and timeline._ms_at(614) == 45_000
     timeline.zoom_to(10_000, 20_000)
     assert timeline.view == (9_000, 21_000)
     timeline.follow(40_000)  # played on, out of view
@@ -537,8 +537,8 @@ def test_long_clips_get_a_note_and_are_not_refused(
     assert not player.long_note.isHidden()
     player.set_marks(60.0, 90.0)
     player.zoom_to_selection()
-    assert (player.view_start.text(), player.view_end.text()) == ("0:57.000", "1:33.000")
-    assert not player.strip.isHidden() and player.actions_by_name["show_all"].isEnabled()
+    assert player.timeline.view == (57_000, 93_000)
+    assert player.strip.isVisible() and player.actions_by_name["show_all"].isEnabled()
     QApplication.processEvents()
     qtbot.wait(20)
     assert cut_texts(page) == []
@@ -554,7 +554,7 @@ def test_nothing_is_cut(
     page.show()
     open_clip(qtbot, page, clip_keyframes)
     page.player.set_marks(1.5, 4.0)
-    page.player.zoom_to_selection()  # the strip, "Show all" and no hint any more
+    page.player.zoom_to_selection()  # the strip and "Show all" instead of the hint
     assert cut_texts(page) == []
     page.player.timeline.set_view(None)
     for view in ("same", "share"):

@@ -93,7 +93,7 @@ def test_the_setting_says_what_the_app_opens_on(
     window = MainWindow(session)
     qtbot.addWidget(window)
     assert window.current_page is getattr(window, page)
-    window.open_home()  # Ctrl+0 leads to Home whatever the setting
+    window.sidebar.home.click()  # leads to Home whatever the setting
     assert window.current_page is window.home
     window.close()
 

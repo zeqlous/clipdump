@@ -548,7 +548,7 @@ class ClipPlayer(QWidget):
         if key in (Qt.Key.Key_Right, Qt.Key.Key_Period):
             return "skip_on" if ctrl else "second_on" if shift else "frame_on"
         if ctrl:
-            return None  # the window's shortcuts (Ctrl+0 to Ctrl+8)
+            return None  # for the window (Ctrl+F)
         if key == Qt.Key.Key_Z:
             return "show_all" if shift else "zoom_marked"
         return {

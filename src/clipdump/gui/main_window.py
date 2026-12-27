@@ -5,10 +5,8 @@ Clip editing has cutting and joining, and needs no library. Settings belongs to 
 folders" is not in the sidebar: it is a part of step 1, which stays highlighted while it is open.
 Home belongs to neither area and has no sidebar.
 
-Opens on Home, or on the area chosen in Settings; neither scans anything. Ctrl+0 is Home, Ctrl+1 to
-Ctrl+4 the steps, Ctrl+5 and Ctrl+6 cutting and joining, Ctrl+7 the savings, Ctrl+8 the settings,
-Ctrl+9 the summary, from everywhere. Ctrl+F goes to a page's search field, Esc goes back inside a
-page.
+Opens on Home, or on the area chosen in Settings; neither scans anything. Ctrl+F goes to a
+page's search field, Esc goes back inside a page.
 
 Clips dropped on the window (or on the desktop shortcut) open in Clip editing.
 """
@@ -101,15 +99,15 @@ class MainWindow(QMainWindow):
 
         self.nav: list[NavButton] = []
         self.steps: dict[Step, StepButton] = {}
-        summary = self._entry(NavButton(self.start.title), 9, lambda: self._open(self.start))
+        summary = self._entry(NavButton(self.start.title), lambda: self._open(self.start))
         for step_page in (self.add, self.overview, self.compress, self.free):
             step = Step(step_page.step)
             self.steps[step] = StepButton(step)
-            self._entry(self.steps[step], int(step), lambda p=step_page: self._open(p))
-        self.cut = self._entry(NavButton(TITLES[CUT]), 5, lambda: self.open_editor(CUT))
-        self.join = self._entry(NavButton(TITLES[JOIN]), 6, lambda: self.open_editor(JOIN))
-        savings = self._entry(NavButton(self.savings.title), 7, lambda: self._open(self.savings))
-        settings = self._entry(NavButton(self.settings.title), 8, lambda: self._open(self.settings))
+            self._entry(self.steps[step], lambda p=step_page: self._open(p))
+        self.cut = self._entry(NavButton(TITLES[CUT]), lambda: self.open_editor(CUT))
+        self.join = self._entry(NavButton(TITLES[JOIN]), lambda: self.open_editor(JOIN))
+        savings = self._entry(NavButton(self.savings.title), lambda: self._open(self.savings))
+        settings = self._entry(NavButton(self.settings.title), lambda: self._open(self.settings))
         self._buttons: dict[Page, NavButton] = {
             self.start: summary,
             self.folders: self.steps[Step.ADD],
@@ -126,7 +124,6 @@ class MainWindow(QMainWindow):
         )
         self.sidebar.switch_wanted.connect(self.open_area)
         self.sidebar.home_wanted.connect(self.open_home)
-        QShortcut(QKeySequence("Ctrl+0"), self).activated.connect(self.open_home)
         # The page each area was left on: switching there and back changes nothing.
         self._last: dict[Area, Page] = {Area.STORAGE: self.start, Area.CLIPS: self.edit}
 
@@ -174,13 +171,10 @@ class MainWindow(QMainWindow):
         first: dict[str, Page] = {"storage": self.start, "clips": self.edit}
         self._open(first.get(session.opens_with, self.home))
 
-    def _entry(self, button: NavButton, number: int, press: Callable[[], None]) -> NavButton:
-        """An entry of the sidebar, and its Ctrl number."""
-        keys = f"Ctrl+{number}"
+    def _entry(self, button: NavButton, press: Callable[[], None]) -> NavButton:
+        """An entry of the sidebar."""
         self.nav.append(button)
-        button.setToolTip(keys)
         button.clicked.connect(lambda: press())
-        QShortcut(QKeySequence(keys), self).activated.connect(press)
         return button
 
     def _show_steps(self) -> None:

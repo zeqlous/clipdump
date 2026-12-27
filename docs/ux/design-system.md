@@ -162,6 +162,6 @@ that need you.
 ## Keyboard and focus
 
 Every control can be reached with Tab and shows a 2 px accent ring. In the sidebar, Tab goes to the
-open page's entry; Up and Down move the ring, Enter or Space opens. Ctrl+0 is Home, Ctrl+1 to Ctrl+9 the pages,
-Ctrl+F goes to the search field, Esc closes a dialog without doing anything. In the replace and
+open page's entry; Up and Down move the ring, Enter or Space opens. Pages have no shortcuts of their
+own. Ctrl+F goes to the search field, Esc closes a dialog without doing anything. In the replace and
 delete dialogs Enter still means *Cancel* until the word is typed, as today.

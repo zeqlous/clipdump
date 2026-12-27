@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QFocusEvent
+from PySide6.QtGui import QFocusEvent, QShortcut
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
@@ -270,13 +270,13 @@ def test_an_open_clip_takes_the_keys_at_once(
     assert window.focusWidget() is window.edit.player
 
 
-def test_ctrl_numbers_reach_every_page_from_either_area(window: MainWindow) -> None:
-    for area in Area:
-        for number, button in enumerate(window.nav):
-            window.open_area(area)
-            assert button.toolTip() == f"Ctrl+{number or 9}"  # the summary; Ctrl+0 is Home
-            button.click()
-            assert highlighted(window) == [button]
+def test_every_entry_opens_its_page_and_has_no_shortcut(window: MainWindow) -> None:
+    for button in window.nav:
+        button.click()
+        assert highlighted(window) == [button]
+    # The author found keys for pages unnecessary (2026-12-27).
+    keys = {s.key().toString() for s in window.findChildren(QShortcut)}
+    assert keys == {"Ctrl+F", "Esc"}
 
 
 def test_a_test_profile_keeps_its_own_settings() -> None:

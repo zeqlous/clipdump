@@ -195,7 +195,6 @@ class Sidebar(QFrame):
             "\N{SINGLE LEFT-POINTING ANGLE QUOTATION MARK} Home",
             self.home_wanted.emit,
             kind="link",
-            tip="Ctrl+0",
         )
         layout = column(
             row(self.home, None, text(brand, "small")),

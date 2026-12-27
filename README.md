@@ -40,9 +40,6 @@ the last clip with its marks.
 Both always make a new file. They have a quality and an encoder of their own, apart from the ones
 for the library. **Settings** (what the app opens on, and the theme) is in both areas.
 
-`Ctrl+0` opens Home, `Ctrl+1` to `Ctrl+4` the steps, `Ctrl+5` and `Ctrl+6` cutting and joining,
-`Ctrl+7` the savings, `Ctrl+8` the settings and `Ctrl+9` the summary.
-
 Opening the app twice brings the open window forward. Closing it while something runs asks first.
 
 Wherever clips or games are ticked (steps 2, 3 and 4), a row under the list offers *Undo

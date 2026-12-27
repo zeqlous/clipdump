@@ -44,8 +44,8 @@ class SettingsPage(Page):
             text("When clipdump opens", "section"),
             row(self.opens, None),
             text(
-                "Ask me shows Home, where you choose what to do. Ctrl+0 and the Home link at the "
-                "top left always lead there.",
+                "Ask me shows Home, where you choose what to do. The Home link at the top "
+                "left always leads there.",
                 "small",
                 wrap=True,
             ),

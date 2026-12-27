@@ -505,7 +505,7 @@ def ask_library(
     return dialog.answer if dialog.exec() == QDialog.DialogCode.Accepted else None
 
 
-# --- What the Folders page calls (tests replace these) ------------------------------------------
+# --- What the Manage folders page calls (tests replace these) ----------------------------------
 
 
 def ask_add(

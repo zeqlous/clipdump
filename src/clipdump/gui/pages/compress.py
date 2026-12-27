@@ -646,7 +646,7 @@ class CompressPage(Page):
         session = self.session
         why = ""
         if session.layout.needs_update:
-            why = "This output folder has to be updated first. See the Folders page."
+            why = "This output folder has to be updated first. Open Manage folders in step 1."
         elif not session.ready:
             why = "No clip folders yet. Add them in step 1."
         elif session.overview is None:

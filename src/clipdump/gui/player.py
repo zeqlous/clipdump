@@ -1,7 +1,7 @@
 """The clip preview: QtMultimedia player, a timeline that shows the in/out range and can be
 zoomed (`gui/timeline.py`), one row of controls with the rarer actions in a menu, and in/out marks.
 
-The marks are plain seconds; the Edit clips page hands them straight to the core (`trim`,
+The marks are plain seconds; the Clip editing page hands them straight to the core (`trim`,
 `export`), which checks them. Nothing here decides anything about the file.
 
 Keys while the player has focus: the table in `ACTIONS`, which is also what the menu lists.

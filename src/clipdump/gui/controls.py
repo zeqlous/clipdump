@@ -385,14 +385,16 @@ class Swatch(QWidget):
 
 
 class Badge(QWidget):
-    """A step's number in a ring; filled with a tick when done, amber when it needs an answer."""
+    """A step's number in a ring: grey, teal when it is next, with a teal arc while it runs, amber
+    when it needs an answer; a tick when done. Never filled: a filled badge looked more like "you
+    are here" than the highlight of the open page did."""
 
     SIZE = 22
 
     def __init__(self, number: int) -> None:
         super().__init__()
         self.number = number
-        self.look = "idle"  # "idle", "next", "done" or "warn"
+        self.look = "idle"  # "idle", "next", "running", "done" or "warn"
         self.setFixedSize(self.SIZE, self.SIZE)
 
     def show_look(self, look: str) -> None:
@@ -402,14 +404,14 @@ class Badge(QWidget):
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        ring = {"idle": "control", "warn": "warn"}.get(self.look, "accent")
-        filled = self.look in ("next", "done")
+        ring = {"idle": "control", "running": "rest", "warn": "warn"}.get(self.look, "accent")
         painter.setPen(QPen(theme.color(ring), 1.5))
-        painter.setBrush(theme.color("accent") if filled else Qt.BrushStyle.NoBrush)
         inside = QRectF(1, 1, self.SIZE - 2, self.SIZE - 2)
         painter.drawEllipse(inside)
-        ink = {"warn": "warn", "idle": "text"}.get(self.look, "on_accent")
+        ink = {"idle": "text2", "warn": "warn"}.get(self.look, "accent")
         painter.setPen(QPen(theme.color(ink), 2))
+        if self.look == "running":
+            painter.drawArc(inside, 90 * 16, -120 * 16)  # Qt counts in 1/16 of a degree
         if self.look == "done":
             tick = [QPointF(6.5, 11.5), QPointF(9.8, 14.8), QPointF(15.8, 8.2)]
             painter.drawPolyline(tick)

@@ -146,11 +146,11 @@ def test_no_page_cuts_text_at_the_default_size(
     session.set_out_dir(out)
     window.start.refresh()
     settle_steps(qtbot, session)
-    check("start")
+    check("summary")
     open_page(window.add)
     check("add clips, set up")
     open_page(window.folders)
-    check("folders")
+    check("manage folders")
     open_page(window.page(SettingsPage))
     check("settings")
 
@@ -191,6 +191,8 @@ def test_no_page_cuts_text_at_the_default_size(
     settle(qtbot, cut)
     cut.player.set_marks(0.5, 2.0)
     check("edit, same quality")
+    cut.precise.setChecked(True)
+    check("edit, exact")
     cut.player.zoom_to_selection()
     check("edit, zoomed")
     cut.player._duration_changed(3_600_000)  # an hour: the long note and the longest times
@@ -205,7 +207,7 @@ def test_no_page_cuts_text_at_the_default_size(
     cut.limit.combo.setCurrentIndex(cut.limit.combo.findData(None))  # "other": a field shows
     settle(qtbot, cut)
     check("edit, share")
-    cut.view.choose("join")
+    cut.show_view(edit.JOIN)
     cut.add_clip(clip_single_audio)
     cut.add_clip(clip_single_audio)
     cut.join_size.combo.setCurrentIndex(1)

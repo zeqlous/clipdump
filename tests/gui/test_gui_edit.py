@@ -1,4 +1,4 @@
-"""Edit clips page: open, marks, plans shown before starting, cut/share/join, cancel."""
+"""Clip editing: open, marks, plans shown before starting, cut/share/join, cancel."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QComboBox
 from pytestqt.qtbot import QtBot
 
 from clipdump.core.export import Codec
@@ -33,8 +33,8 @@ def cpu_only(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def page(qtbot: QtBot, session: Session) -> EditPage:
-    session.remember("preset", "archive")
-    session.remember("encoder", "cpu")
+    session.remember("clip_quality", "archive")
+    session.remember("clip_encoder", "cpu")
     widget = EditPage(session)
     qtbot.addWidget(widget)
     widget.refresh()
@@ -90,10 +90,13 @@ def test_the_lossless_range_is_shown_before_trimming(
     assert (page.in_edit.text(), page.length_edit.text()) == ("0:01.500", "0:02.500")
     assert page.plan_head.text() == "From 0:01.000 to 0:04.000"
     assert "moves back 0.500 s" in page.plan_note.text()
+    assert page.cut_encode.widget.isHidden()  # nothing is encoded, so nothing to choose
     page.precise.setChecked(True)
     settle(qtbot, page)
     assert page.plan_head.text() == "From 0:01.500 to 0:04.000, exactly"
-    assert "archive quality, processor" in page.plan_note.text()
+    assert "encoded again" in page.plan_note.text()
+    assert not page.cut_encode.widget.isHidden()
+    assert (page.cut_encode.preset, page.cut_encode.encoder_name) == ("archive", "cpu")
 
 
 def test_typed_times_become_marks_and_bad_ones_are_explained(
@@ -308,6 +311,58 @@ def test_an_unreadable_clip_is_not_joined(
     assert len(shown.errors) == 1
 
 
+def pick(box: QComboBox, value: str) -> None:
+    """Choose an entry as a user does (code setting it does not send `activated`)."""
+    box.setCurrentIndex(box.findData(value))
+    box.activated.emit(box.currentIndex())
+
+
+def test_editing_has_a_quality_and_encoder_of_its_own(
+    qtbot: QtBot, session: Session, clip_keyframes: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session.remember("preset", "quality")  # the Compress page's
+    session.remember("encoder", "hevc_qsv")
+    session.remember("clip_encoder", Encoder.AMF.value)
+    page = EditPage(session)
+    qtbot.addWidget(page)
+    assert page.cut_encode.preset == "balanced"
+    # Chosen before, and not tested yet: kept, never swapped without a word.
+    assert page.cut_encode.encoder_name == Encoder.AMF.value
+    page.refresh()
+    settle(qtbot, page)
+    assert page.cut_encode.encoder_name == "auto"  # tested: it does not work here
+    pick(page.join_encode.quality, "archive")
+    pick(page.join_encode.encoder, "cpu")
+    assert (page.cut_encode.preset, page.cut_encode.encoder_name) == ("archive", "cpu")
+    assert (session.preset_name, session.choice("encoder", "")) == ("quality", "hevc_qsv")
+
+    asked: list[edit.TrimRequest] = []
+    monkeypatch.setattr(edit, "run_trim", lambda request, _t, _r: asked.append(request) or 1 / 0)
+    save_to(monkeypatch, clip_keyframes.with_name("never.mp4"))
+    open_clip(qtbot, page, clip_keyframes)
+    page.player.set_marks(1.0, 2.0)
+    page.precise.setChecked(True)
+    page.start_trim()
+    run_job(qtbot, page)
+    assert (asked[0].preset, asked[0].encoder) == ("archive", "cpu")
+
+
+def test_joining_asks_for_a_quality_only_if_something_is_encoded(
+    qtbot: QtBot, page: EditPage, clip_single_audio: Path, clip_keyframes: Path
+) -> None:
+    page.show_view(edit.JOIN)
+    page.add_clip(clip_single_audio)
+    page.add_clip(clip_single_audio)
+    settle(qtbot, page)
+    assert page.join_encode.widget.isHidden()  # they match: copied as they are
+    page.join_size.combo.setCurrentIndex(1)
+    assert not page.join_encode.widget.isHidden()
+    page.join_size.combo.setCurrentIndex(0)
+    page.add_clip(clip_keyframes)
+    settle(qtbot, page)
+    assert not page.join_encode.widget.isHidden()
+
+
 def test_dragging_on_the_timeline_moves_the_position(
     qtbot: QtBot, page: EditPage, clip_keyframes: Path
 ) -> None:
@@ -504,6 +559,7 @@ def test_nothing_is_cut(
     page.player.timeline.set_view(None)
     for view in ("same", "share"):
         page.make.choose(view)
+        page.precise.setChecked(True)  # with the quality and the encoder
         page.saved = clip_keyframes
         page._show_result("Saved cut.mp4", "12.3 MB, from 0:01.000 to 0:04.000.")
         settle(qtbot, page)
@@ -511,7 +567,7 @@ def test_nothing_is_cut(
     page._toggle_more()
     qtbot.wait(50)
     assert cut_texts(page) == []
-    page.view.choose("join")
+    page.show_view(edit.JOIN)
     for clip in (clip_keyframes, clip_single_audio, clip_keyframes):
         page.add_clip(clip)
     page.join_size.combo.setCurrentIndex(1)

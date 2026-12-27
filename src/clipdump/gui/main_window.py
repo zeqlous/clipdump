@@ -1,29 +1,29 @@
-"""The main window: the sidebar with the pages, and the page that is open.
+"""The main window: the sidebar with the pages of one area, and the page that is open.
 
-Opens on the start screen, which scans nothing. The four steps come first in the sidebar, then
-the tools, then the configuration. Ctrl+0 is Start, Ctrl+1 to Ctrl+4 the steps, Ctrl+5 to Ctrl+8
-the other pages, Ctrl+F goes to a page's search field, Esc goes back inside a page.
+Two areas (`sidebar.Area`): Storage optimization has the summary, the four steps and the savings;
+Clip editing has cutting and joining, and needs no library. Settings belongs to both. "Manage
+folders" is not in the sidebar: it is a part of step 1, which stays highlighted while it is open.
+
+Opens on the summary, which scans nothing. Ctrl+0 is the summary, Ctrl+1 to Ctrl+4 the steps,
+Ctrl+5 and Ctrl+6 cutting and joining, Ctrl+7 the savings, Ctrl+8 the settings, from either area.
+Ctrl+F goes to a page's search field, Esc goes back inside a page.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
-from PySide6.QtWidgets import (
-    QButtonGroup,
-    QHBoxLayout,
-    QMainWindow,
-    QStackedWidget,
-    QWidget,
-)
+from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QStackedWidget, QWidget
 
 from clipdump import __version__
 from clipdump.core.journey import StepState
-from clipdump.gui.controls import Item, box, rule, text
+from clipdump.gui.controls import rule
 from clipdump.gui.pages.add import AddClipsPage
 from clipdump.gui.pages.base import Page
 from clipdump.gui.pages.compress import CompressPage
-from clipdump.gui.pages.edit import EditPage
+from clipdump.gui.pages.edit import CUT, JOIN, TITLES, EditPage
 from clipdump.gui.pages.folders import FoldersPage
 from clipdump.gui.pages.overview import OverviewPage
 from clipdump.gui.pages.quarantine import QuarantinePage
@@ -31,18 +31,17 @@ from clipdump.gui.pages.savings import SavingsPage
 from clipdump.gui.pages.settings import SettingsPage
 from clipdump.gui.pages.start import StartPage
 from clipdump.gui.session import Session
-from clipdump.gui.sidebar import NavButton, StepButton
-from clipdump.gui.steps import Step, is_next, state_of, status_line
-from clipdump.gui.theme import XL, XS, L, M
-
-SIDEBAR = 232
+from clipdump.gui.sidebar import Area, NavButton, Sidebar, StepButton
+from clipdump.gui.steps import NAMES, Step, is_next, state_of, status_line
+from clipdump.gui.theme import XS
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, session: Session | None = None) -> None:
+    def __init__(self, session: Session | None = None, *, profile: str = "") -> None:
         super().__init__()
         self.session = session or Session()
-        self.setWindowTitle("clipdump")
+        name = f"clipdump ({profile})" if profile else "clipdump"
+        self.setWindowTitle(name)
         self.setMinimumSize(1080, 720)
         self.resize(1280, 800)
 
@@ -51,44 +50,61 @@ class MainWindow(QMainWindow):
         self.overview = OverviewPage(self.session)
         self.compress = CompressPage(self.session)
         self.free = QuarantinePage(self.session)
+        self.edit = EditPage(self.session)
+        self.savings = SavingsPage(self.session)
         self.folders = FoldersPage(self.session)
-        self.pages: list[Page] = [  # in the order of the sidebar: the index is the Ctrl number
+        self.settings = SettingsPage(self.session)
+        self.pages: list[Page] = [
             self.start,
             self.add,
             self.overview,
             self.compress,
             self.free,
-            EditPage(self.session),
-            SavingsPage(self.session),
+            self.edit,
+            self.savings,
             self.folders,
-            SettingsPage(self.session),
+            self.settings,
         ]
         self.stack = QStackedWidget()
-        self.nav: list[NavButton] = []
-        self.steps: dict[Step, StepButton] = {}
-        self._group = QButtonGroup(self)
-        for index, page in enumerate(self.pages):
+        for page in self.pages:
             self.stack.addWidget(page)
-            widget = self._nav_button(page, index)
-            widget.setToolTip(f"Ctrl+{index}")
-            shortcut = QShortcut(QKeySequence(f"Ctrl+{index}"), self)
-            shortcut.activated.connect(lambda i=index: self._show(i))
             page.step_wanted.connect(self.go_to)
-        self._group.idClicked.connect(self._show)
+
+        self.nav: list[NavButton] = []  # the index is the Ctrl number
+        self.steps: dict[Step, StepButton] = {}
+        summary = self._entry(NavButton(self.start.title), lambda: self._open(self.start))
+        for step_page in (self.add, self.overview, self.compress, self.free):
+            step = Step(step_page.step)
+            self.steps[step] = StepButton(step)
+            self._entry(self.steps[step], lambda p=step_page: self._open(p))
+        self.cut = self._entry(NavButton(TITLES[CUT]), lambda: self.open_editor(CUT))
+        self.join = self._entry(NavButton(TITLES[JOIN]), lambda: self.open_editor(JOIN))
+        savings = self._entry(NavButton(self.savings.title), lambda: self._open(self.savings))
+        settings = self._entry(NavButton(self.settings.title), lambda: self._open(self.settings))
+        self._buttons: dict[Page, NavButton] = {
+            self.start: summary,
+            self.folders: self.steps[Step.ADD],
+            self.savings: savings,
+            self.settings: settings,
+        }
+        self.sidebar = Sidebar(
+            {
+                Area.STORAGE: [summary, XS, *self.steps.values(), XS, rule(), XS, savings],
+                Area.CLIPS: [self.cut, self.join],
+            },
+            settings,
+            f"{name} {__version__}",
+        )
+        self.sidebar.switch_wanted.connect(self.open_area)
+        # The page each area was left on: switching there and back changes nothing.
+        self._last: dict[Area, Page] = {Area.STORAGE: self.start, Area.CLIPS: self.edit}
+
         QShortcut(QKeySequence.StandardKey.Find, self).activated.connect(
             lambda: self.current_page.focus_search()
         )
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(
             lambda: self.current_page.go_back()
         )
-
-        start, *rest = self.nav
-        main, config = rest[:6], rest[6:]
-        items: list[Item] = [text("clipdump", "section"), L, start, M, *main[:4]]
-        items += [XS, rule(), XS, *main[4:], None, rule(), XS]
-        items += [*config, text(f"Version {__version__}", "small")]
-        self.sidebar = box("sidebar", *items, gap=XS, margin=(L, XL, L, L))
-        self.sidebar.setFixedWidth(SIDEBAR)
         central = QWidget()
         layout = QHBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -107,28 +123,28 @@ class MainWindow(QMainWindow):
         self.overview.matches_wanted.connect(self._check_matches)
         session = self.session
         session.steps_changed.connect(self._show_steps)
+        session.steps_changed.connect(self._show_work)
+        session.clip_job_changed.connect(self._show_work)
         session.folders_changed.connect(session.update_steps)
         session.overview_changed.connect(session.update_steps)
         session.library_changed.connect(session.update_steps)
         self._show_steps()
         self.show_page(StartPage)
 
-    def _nav_button(self, page: Page, index: int) -> NavButton:
-        if page.step:
-            step = Step(page.step)
-            widget: NavButton = StepButton(step)
-            self.steps[step] = widget
-        else:
-            widget = NavButton(page.title)
-        self.nav.append(widget)
-        self._group.addButton(widget, index)
-        return widget
+    def _entry(self, button: NavButton, press: Callable[[], None]) -> NavButton:
+        """An entry of the sidebar, and its Ctrl number."""
+        keys = f"Ctrl+{len(self.nav)}"
+        self.nav.append(button)
+        button.setToolTip(keys)
+        button.clicked.connect(lambda: press())
+        QShortcut(QKeySequence(keys), self).activated.connect(press)
+        return button
 
     def _show_steps(self) -> None:
         steps, running = self.session.steps, self.session.running
         for step, widget in self.steps.items():
             if step in running:
-                widget.show_status(running[step], "text2", "next")
+                widget.show_status(running[step], "text2", "running")
                 continue
             if steps is None:
                 widget.show_status("", "text2", "idle")
@@ -144,8 +160,19 @@ class MainWindow(QMainWindow):
                 look = "next" if is_next(journey, step) else "idle"
             widget.show_status(words, tone, look)
 
+    def _show_work(self) -> None:
+        """What runs in the area that is not shown."""
+        if self.sidebar.area is Area.CLIPS:
+            running = [f"{NAMES[step]}: {words}" for step, words in self.session.running.items()]
+        else:
+            job = self.session.clip_job
+            running = [f"{Area.CLIPS.value}: {job}"] if job else []
+        self.sidebar.show_work("\n".join(running))
+
+    # --- Going somewhere ---
+
     def go_to(self, step: object) -> None:
-        """Open a step's page; None: the Folders page."""
+        """Open a step's page; None: the Manage folders page."""
         kinds: dict[object, type[Page]] = {
             Step.ADD: AddClipsPage,
             Step.REVIEW: OverviewPage,
@@ -154,6 +181,14 @@ class MainWindow(QMainWindow):
             None: FoldersPage,
         }
         self.show_page(kinds[step])
+
+    def open_area(self, area: Area) -> None:
+        self._open(self._last[area])
+
+    def open_editor(self, view: str) -> None:
+        """Clip editing: `CUT` or `JOIN`."""
+        self.edit.show_view(view)
+        self._open(self.edit)
 
     def _scan(self) -> None:
         """A button that says "scan" was pressed."""
@@ -181,13 +216,29 @@ class MainWindow(QMainWindow):
         return next(p for p in self.pages if isinstance(p, kind))
 
     def show_page(self, kind: type[Page]) -> None:
-        self._show(self.pages.index(self.page(kind)))
+        self._open(self.page(kind))
 
     def _show(self, index: int) -> None:
-        self.nav[index].setChecked(True)
-        self.nav[index].setFocus()  # the focus ring belongs to the open page
-        self.stack.setCurrentIndex(index)
-        self.pages[index].refresh()
+        self._open(self.pages[index])
+
+    def _button_of(self, page: Page) -> NavButton:
+        """The entry that is highlighted while `page` is open."""
+        if page is self.edit:
+            return self.cut if self.edit.view == CUT else self.join
+        return self._buttons[page] if page in self._buttons else self.steps[Step(page.step)]
+
+    def _open(self, page: Page) -> None:
+        if page is not self.settings:  # it belongs to both, so the area stays as it is
+            area = Area.CLIPS if page is self.edit else Area.STORAGE
+            self._last[area] = page
+            self.sidebar.show_area(area)
+            self._show_work()
+        button = self._button_of(page)
+        button.setChecked(True)
+        self.stack.setCurrentWidget(page)
+        page.refresh()
+        if not page.take_focus():
+            button.setFocus()
         self.session.update_steps()
 
     def closeEvent(self, event: QCloseEvent) -> None:

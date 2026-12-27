@@ -42,12 +42,19 @@ class Recent:
     opened: datetime | None
 
 
+def open_settings(profile: str = "") -> QSettings:
+    """The app's settings. A profile has settings and saved scans of its own, so the app can be
+    tried out (`--profile test`) without opening the library that is in daily use."""
+    return QSettings(ORGANIZATION, f"{APPLICATION}-{profile}" if profile else APPLICATION)
+
+
 def _cache_dir(settings: QSettings) -> Path:
     """Beside the settings file if there is one (tests), else the app's local data folder."""
     if settings.format() == QSettings.Format.IniFormat:
         return Path(settings.fileName()).parent / "scans"
     location = QStandardPaths.StandardLocation.GenericDataLocation
-    return Path(QStandardPaths.writableLocation(location)) / ORGANIZATION / "scans"
+    scans = "scans" + settings.applicationName().removeprefix(APPLICATION)  # "scans-test"
+    return Path(QStandardPaths.writableLocation(location)) / ORGANIZATION / scans
 
 
 class Session(QObject):
@@ -56,10 +63,11 @@ class Session(QObject):
     library_changed = Signal()  # files were written or moved: the last scan is out of date
     selection_changed = Signal()  # what the Overview page chose to compress
     steps_changed = Signal()  # `steps` or `running` changed
+    clip_job_changed = Signal()
 
     def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
-        self.settings = settings or QSettings(ORGANIZATION, APPLICATION)
+        self.settings = settings or open_settings()
         self.overview: LibraryOverview | None = None
         self.layout = no_output_yet()
         self.layout_error: SourcesError | None = None  # sources.json could not be read
@@ -68,6 +76,7 @@ class Session(QObject):
         self.cache_dir = _cache_dir(self.settings)
         self.steps: Steps | None = None  # the four steps, once read (`update_steps`)
         self.running: dict[Step, str] = {}  # what a page is doing right now, in words
+        self.clip_job = ""  # what Clip editing is making right now, in words
         self._steps_task: Task | None = None
         self._steps_done: Task | None = None
         self._steps_again = False
@@ -221,6 +230,13 @@ class Session(QObject):
         else:
             self.running[step] = words
         self.steps_changed.emit()
+
+    def set_clip_job(self, words: str) -> None:
+        """What Clip editing is making right now; "" when it has ended. Apart from `running`: it
+        is not a step, and nothing about the library changes with it."""
+        if words != self.clip_job:
+            self.clip_job = words
+            self.clip_job_changed.emit()
 
     def shutdown(self) -> None:
         self._steps_again = False

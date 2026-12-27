@@ -1,6 +1,6 @@
 """What choosing folders would mean, before anything is written: which games a new source folder
 gives and where their copies go, and what to know about an output folder. Backs the GUI's
-Folders page, and suggests where the compressed copies go and how much room they need.
+Manage folders page, and suggests where the compressed copies go and how much room they need.
 Quick: it looks at names and sizes, not into the clips. Only `finish` writes."""
 
 from __future__ import annotations

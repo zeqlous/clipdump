@@ -6,12 +6,14 @@ import re
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPalette
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 from clipdump.gui import theme
+from clipdump.gui.controls import Badge
+from clipdump.gui.sidebar import NavButton
 
 PLAIN = ("page", "surface")
 ROWS = (*PLAIN, "soft", "hover")  # what a table row can look like
@@ -23,7 +25,7 @@ PROMISES = [  # (color, the backgrounds it is used on, WCAG AA minimum)
     ("good", (*PLAIN, "soft"), 4.5),
     ("warn", (*PLAIN, "soft", "warn_soft"), 4.5),
     ("error", (*PLAIN, "soft"), 4.5),
-    ("control", PLAIN, 3.0),
+    ("control", (*PLAIN, "soft"), 3.0),
     ("done", ("surface", "soft"), 3.0),
     ("second", ("surface",), 3.0),
 ]
@@ -78,3 +80,28 @@ def test_no_page_sets_colors_or_sizes_of_its_own() -> None:
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"#[0-9A-Fa-f]{6}\b", text), path
         assert "setStyleSheet" not in text, path
+
+
+def test_the_open_page_stands_out_more_than_any_badge(qtbot: QtBot) -> None:
+    """The highlight of the sidebar: a bar in the accent color, which is seen against both the
+    sidebar and the entry's own tint. Badges are outlines, so none has a filled middle."""
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    for dark, colors in ((False, theme.LIGHT), (True, theme.DARK)):
+        theme.apply(app, dark=dark)
+        for background in ("surface", "soft"):
+            assert theme.contrast(colors["accent"], colors[background]) >= 3
+        entry = NavButton("Savings")
+        qtbot.addWidget(entry)
+        entry.resize(200, 40)
+        at_bar = QPoint(2, 20)
+        assert entry.grab().toImage().pixelColor(at_bar) != QColor(colors["accent"])
+        entry.setChecked(True)
+        assert entry.grab().toImage().pixelColor(at_bar) == QColor(colors["accent"])
+        for look in ("idle", "next", "running", "done", "warn"):
+            badge = Badge(1)
+            qtbot.addWidget(badge)
+            badge.show_look(look)
+            empty = badge.grab().toImage().pixelColor(5, 11)  # inside the ring, beside the number
+            assert empty not in (QColor(colors["accent"]), QColor(colors["warn"])), look
+    theme.apply(app, dark=False)

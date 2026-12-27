@@ -1,6 +1,6 @@
 """Add clips (step 1): say where the recordings are. At the first start it also asks where the
 compressed copies should go, with a suggestion and the room they need. It only adds; changing the
-list later is done on the Folders page."""
+list later is done on the Manage folders page, which opens from here."""
 
 from __future__ import annotations
 
@@ -305,7 +305,7 @@ class AddClipsPage(FolderPage):
         folders = lambda: self.step_wanted.emit(None)  # noqa: E731
         if library_missing(session) or session.layout_error or session.layout.needs_update:
             why = "Your library needs a look before folders can be added."
-            go = button("Open Folders", folders)
+            go = button("Manage folders", folders)
             self._add_all(notice("Look at this first", text(why, wrap=True), row(go, None)))
             return
         wells = [self._folder_well(source) for source in session.layout.sources]
@@ -316,7 +316,11 @@ class AddClipsPage(FolderPage):
             XS,
             row(
                 button("Add a folder...", self.add_folder),
-                button("Remove or rename in Folders", folders, kind="link"),
+                button(
+                    "Manage folders",
+                    folders,
+                    tip="Remove or rename folders, merge games, change where the copies go",
+                ),
                 None,
                 gap=L,
             ),

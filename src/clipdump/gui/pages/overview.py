@@ -337,7 +337,7 @@ class OverviewPage(Page):
         shown: list[QFrame] = []
         session, overview = self.session, self.session.overview
         add = button("Go to Add clips", lambda: self.step_wanted.emit(Step.ADD))
-        folders = button("Open Folders", self.folders_wanted.emit)
+        folders = button("Manage folders", self.folders_wanted.emit)
         if session.layout_error is not None:
             shown.append(notice("The list of folders could not be read",
                                 text(str(session.layout_error), wrap=True)))  # fmt: skip

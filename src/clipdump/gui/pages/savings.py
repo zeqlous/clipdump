@@ -200,7 +200,7 @@ class SavingsPage(Page):
         if not self.session.ready:
             self._stale = False
             self.records = None
-            self._say("Choose your folders first, on the Folders page.")
+            self._say("Choose your folders first, in step 1.")
             self._show()
             return
         if self.busy:

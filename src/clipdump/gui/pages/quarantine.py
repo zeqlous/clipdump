@@ -443,8 +443,8 @@ class QuarantinePage(Page):
         pending = sum(e.state == State.PENDING for e in state.entries)
         if self.session.layout.needs_update:
             self._say_problem(
-                "This output folder has to be updated before anything can be replaced: see the "
-                "Folders page. You can still restore originals."
+                "This output folder has to be updated before anything can be replaced: open "
+                "Manage folders in step 1. You can still restore originals."
             )
             self.games.set_rows([])
         elif pending:

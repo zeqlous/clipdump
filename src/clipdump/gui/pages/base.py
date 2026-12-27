@@ -237,6 +237,11 @@ class Page(QWidget):
     def refresh(self) -> None:
         """Called when the page is shown. Default: nothing."""
 
+    def take_focus(self) -> bool:
+        """Put the keyboard where the page needs it when it is opened. Default: nowhere (False),
+        and it stays in the sidebar."""
+        return False
+
     def focus_search(self) -> None:
         """Ctrl+F. Default: the page has no search field."""
 

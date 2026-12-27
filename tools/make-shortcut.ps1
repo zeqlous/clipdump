@@ -8,6 +8,8 @@ Puts two shortcuts on the desktop, to open the app with a double-click:
 Both start .venv\Scripts\clipdump-gui.exe, which pip makes when clipdump is installed. It opens no
 console window and always runs the code that is in this folder now: nothing has to be built again
 after a change. Run this script again if the folder is moved.
+
+A clip dropped on a shortcut opens in Clip editing: Windows passes its path to the app.
 #>
 param(
     # Where the shortcuts go. The desktop, unless you say otherwise.

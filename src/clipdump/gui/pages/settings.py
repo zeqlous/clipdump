@@ -11,8 +11,14 @@ from clipdump.gui import theme
 from clipdump.gui.controls import Segments, card, row, text
 from clipdump.gui.pages.base import Page
 from clipdump.gui.session import Session
+from clipdump.gui.sidebar import Area
 
 THEMES: list[tuple[str, object]] = [("System", "system"), ("Light", "light"), ("Dark", "dark")]
+OPENS: list[tuple[str, object]] = [
+    ("Ask me", "ask"),
+    (Area.STORAGE.value, "storage"),
+    (Area.CLIPS.value, "clips"),
+]
 
 
 class SettingsPage(Page):
@@ -23,10 +29,26 @@ class SettingsPage(Page):
         self.theme = Segments(THEMES)
         self.theme.choose(session.theme)
         self.theme.changed.connect(self._set_theme)
+        self.opens = Segments(OPENS)
+        self.opens.choose(session.opens_with)
+        self.opens.changed.connect(lambda value: session.set_opens_with(str(value)))
         self.compose(
             self.title,
-            "How clipdump looks on this computer. Changes apply at once.",
+            "How clipdump opens and looks on this computer. Changes apply at once.",
+            self._opening_card(),
             self._appearance_card(),
+        )
+
+    def _opening_card(self) -> QFrame:
+        return card(
+            text("When clipdump opens", "section"),
+            row(self.opens, None),
+            text(
+                "Ask me shows Home, where you choose what to do. Ctrl+0 and the Home link at the "
+                "top left always lead there.",
+                "small",
+                wrap=True,
+            ),
         )
 
     def _appearance_card(self) -> QFrame:

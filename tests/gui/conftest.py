@@ -150,6 +150,7 @@ def shown(monkeypatch: pytest.MonkeyPatch) -> Shown:
     monkeypatch.setattr(dialogs, "ask_folder", recorded("ask_folder", None))
     monkeypatch.setattr(dialogs, "ask_open_clips", recorded("ask_open_clips", []))
     monkeypatch.setattr(dialogs, "ask_save_path", recorded("ask_save_path", None))
+    monkeypatch.setattr(dialogs, "ask_close", recorded("ask_close", False))
     monkeypatch.setattr(dialogs, "run", lambda dialog: record.calls.append(("run", (dialog,))))
     monkeypatch.setattr(
         dialogs, "open_folder", lambda path: record.calls.append(("open_folder", (path,)))

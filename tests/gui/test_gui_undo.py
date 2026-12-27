@@ -150,11 +150,11 @@ def test_an_unfinished_undo_is_offered(
     monkeypatch.setattr(clip_actions, "is_unfinished", lambda _out: True)
     monkeypatch.setattr(clip_actions, "cancel_undo", lambda _out: answers.append("cancel") or [])
     monkeypatch.setattr(clip_actions, "resume_undo", lambda _out: answers.append("resume") or [])
-    window.offer_unfinished_undo()  # "Not now"
+    window.overview.ticked.offer_unfinished()  # "Not now"
     assert answers == []
     for answer in (undo_dialogs.Unfinished.FINISH, undo_dialogs.Unfinished.GIVE_UP):
         monkeypatch.setattr(undo_dialogs, "ask_unfinished", lambda _w, _o, a=answer: a)
-        window.offer_unfinished_undo()
+        window.overview.ticked.offer_unfinished()
         settle(qtbot, window.overview)
     assert answers == ["resume", "cancel"]
 

@@ -72,11 +72,13 @@ from clipdump.gui.controls import (
 from clipdump.gui.pages.base import ActionBar, Page
 from clipdump.gui.pages.compress import QUALITIES
 from clipdump.gui.player import ClipPlayer
-from clipdump.gui.session import Session
+from clipdump.gui.session import LastClip, Session
 from clipdump.gui.table import Cell, Column, Row, Table, table_card
 from clipdump.gui.tasks import Report, Work
 from clipdump.gui.theme import XS, L, M
 from clipdump.gui.words import ENCODERS, codec, listing, picture, plural
+
+Marks = tuple[float | None, float | None]  # seconds; None: the clip's own start or end
 
 CUT, JOIN = "cut", "join"  # the views
 TITLES = {CUT: "Cut or share", JOIN: "Join clips"}
@@ -305,6 +307,15 @@ def describe_join(plan: CompilePlan) -> tuple[str, str]:
     )
 
 
+def usable_marks(marks: Marks, duration: float) -> Marks:
+    """Remembered marks, unless the clip is another one by now and they do not fit in it. The
+    player rounds a clip's length, so an end just past it is fine."""
+    mark_in, mark_out = marks
+    start = 0.0 if mark_in is None else mark_in
+    end = duration if mark_out is None else mark_out
+    return marks if 0 <= start < end <= duration + 0.05 else (None, None)
+
+
 def suggest_output(source: Path, tag: str, folder: Path | None = None) -> Path:
     """`<stem>-<tag>.mp4` next to the source (or in `folder`), numbered if taken."""
     base = (folder or source.parent) / f"{source.stem}-{tag}.mp4"
@@ -408,6 +419,7 @@ class EditPage(Page):
         super().__init__(session)
         self.view = CUT
         self.info: MediaInfo | None = None
+        self._opening: Path | None = None  # the clip that was asked for last
         self.saved: Path | None = None
         self._job_seconds = 0.0
         self._job_words = ""
@@ -470,7 +482,11 @@ class EditPage(Page):
     def _build_cut(self) -> QWidget:
         self.open_button = button("Open a clip...", self.choose_clip)
         self.clip_label = ElidedText("No clip open", "strong")
-        self.clip_info = text("Open a recording, or a copy clipdump made.", "small", wrap=True)
+        self.clip_info = text(
+            "Open a recording or a copy clipdump made, or drop one on this window.",
+            "small",
+            wrap=True,
+        )
         self.player = ClipPlayer()
         self.player.marks_changed.connect(self._marks_changed)
 
@@ -690,38 +706,63 @@ class EditPage(Page):
 
     # --- One clip: open, marks, plans ---
 
-    def choose_clip(self) -> None:
+    def choose_clip(self) -> bool:
+        """Ask for a clip and open it. False: none was chosen."""
         start = self.session.choice("clip_folder", "")
         chosen = dialogs.ask_open_clips(self, Path(start) if start else None, many=False)
         if chosen:
             self.open_clip(chosen[0])
+        return bool(chosen)
 
-    def open_clip(self, path: Path) -> None:
+    def continue_last(self) -> None:
+        """The clip of last time with its marks, unless it is still open."""
+        last = self.session.last_clip
+        if last is not None and (self.info is None or self.info.path != last.path):
+            self.open_clip(last.path, (last.mark_in, last.mark_out))
+
+    def open_clip(self, path: Path, marks: Marks = (None, None)) -> None:
         self.session.remember("clip_folder", str(path.parent))
         self.info = None
+        self._opening = path
         self.clip_label.setText(path.name)
         self.clip_info.setText("Reading...")
         self.result_card.hide()
-        self.lookup(lambda _t, _r: probe(path), self._probed, on_failed=self._probe_failed)
+        self.lookup(
+            lambda _t, _r: probe(path),
+            lambda info: self._probed(path, info, marks),
+            on_failed=lambda exc: self._probe_failed(path, exc),
+        )
 
-    def _probed(self, info: object) -> None:
+    def _probed(self, path: Path, info: object, marks: Marks) -> None:
         assert isinstance(info, MediaInfo)
+        if path != self._opening:
+            return  # another clip was opened meanwhile
         self.info = info
         self.clip_info.setText(describe_info(info))
         self.open_button.setText("Open another clip...")
-        self.player.load(info.path, source_fps(info))
+        mark_in, mark_out = usable_marks(marks, info.duration)
+        self.player.load(info.path, source_fps(info), mark_in or 0.0)
+        self.player.set_marks(mark_in, mark_out)
+        self._remember_clip()
         if self.isVisible():
             self.take_focus()
         self._schedule_plans()
 
-    def _probe_failed(self, exc: object) -> None:
+    def _remember_clip(self) -> None:
+        """For "Continue" on Home."""
+        if self.info is not None:
+            self.session.set_last_clip(LastClip(self.info.path, *self.marks()))
+
+    def _probe_failed(self, path: Path, exc: object) -> None:
+        if path != self._opening:
+            return
         self.clip_label.setText("No clip open")
         self.clip_info.setText("That file could not be read.")
         self.player.unload()
         self._schedule_plans()
         self.show_error(exc)
 
-    def marks(self) -> tuple[float | None, float | None]:
+    def marks(self) -> Marks:
         return self.player.mark_in, self.player.mark_out
 
     def _marks_changed(self) -> None:
@@ -774,6 +815,7 @@ class EditPage(Page):
 
     def _update_plans(self) -> None:
         """Show what saving would make, before anything is made."""
+        self._remember_clip()
         self._show_times()
         self.range_problem.hide()
         span, info = self._range(), self.info
@@ -1126,6 +1168,7 @@ class EditPage(Page):
             dialogs.open_folder(self.saved)
 
     def shutdown(self) -> None:
+        self._remember_clip()
         self.player.unload()
         super().shutdown()
 

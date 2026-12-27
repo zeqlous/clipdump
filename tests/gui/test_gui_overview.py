@@ -18,7 +18,7 @@ from clipdump.core.overview import FileState
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.sources import Kind, load_layout, marker_path, save_layout, sources_path
 from clipdump.core.verify import VerifyOptions
-from clipdump.gui import folder_dialogs, theme
+from clipdump.gui import dialogs, folder_dialogs, theme
 from clipdump.gui.main_window import MainWindow
 from clipdump.gui.pages.compress import CompressPage
 from clipdump.gui.pages.folders import FoldersPage
@@ -191,7 +191,10 @@ def test_the_app_starts_and_opens_its_pages_without_scanning(
     qtbot.addWidget(window)
     window.show()
     settle_steps(qtbot, ready)
-    assert window.current_page is window.start
+    assert window.current_page is window.home
+    assert "Ready for the first scan" in texts(window.home)
+    window.show_page(type(window.start))
+    settle_steps(qtbot, ready)
     assert "Review your library" in texts(window.start)
     window.show_page(OverviewPage)
     assert not window.overview.busy and "Not scanned yet" in texts(window.overview)
@@ -402,12 +405,17 @@ def test_the_window_hands_the_selection_over(qtbot: QtBot, ready: Session) -> No
     window.close()
 
 
-def test_the_window_closes_cleanly_while_scanning(qtbot: QtBot, ready: Session) -> None:
+def test_the_window_closes_cleanly_while_scanning(
+    qtbot: QtBot, ready: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[list[str]] = []
+    monkeypatch.setattr(dialogs, "ask_close", lambda _w, running: asked.append(running) or True)
     window = MainWindow(ready)
     qtbot.addWidget(window)
     window.overview.scan()
     assert window.overview.busy
     window.close()
+    assert asked == [["Review library: Scanning..."]]
     assert not window.overview.task or not window.overview.task.isRunning()
 
 

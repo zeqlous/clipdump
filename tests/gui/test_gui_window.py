@@ -115,7 +115,8 @@ def test_the_focus_ring_is_for_the_keyboard(qtbot: QtBot, session: Session) -> N
     window = MainWindow(session)
     qtbot.addWidget(window)
     window.show()
-    open_page, other = window.nav[window.stack.currentIndex()], window.nav[1]
+    window.show_page(SavingsPage)
+    open_page, other = window._button_of(window.savings), window.nav[1]
     assert open_page.property("ring") != "true"  # opened, not tabbed to
     other.setFocus(Qt.FocusReason.TabFocusReason)
     QApplication.sendEvent(other, QFocusEvent(QEvent.Type.FocusIn, Qt.FocusReason.TabFocusReason))
@@ -129,6 +130,7 @@ def window(qtbot: QtBot, session: Session) -> Iterator[MainWindow]:
     made = MainWindow(session)
     qtbot.addWidget(made)
     made.show()
+    made.open_area(Area.STORAGE)
     yield made
     made.close()
 
@@ -154,6 +156,8 @@ def test_each_area_shows_only_its_own_pages(window: MainWindow) -> None:
 
 def test_exactly_one_entry_is_highlighted_and_it_is_the_open_page(window: MainWindow) -> None:
     for page in window.pages:
+        if page is window.home:
+            continue  # it has no sidebar
         window._open(page)
         assert highlighted(window) == [window._button_of(page)], page.title
         assert window._button_of(page).isVisible(), page.title
@@ -270,16 +274,16 @@ def test_ctrl_numbers_reach_every_page_from_either_area(window: MainWindow) -> N
     for area in Area:
         for number, button in enumerate(window.nav):
             window.open_area(area)
-            assert button.toolTip() == f"Ctrl+{number}"
+            assert button.toolTip() == f"Ctrl+{number or 9}"  # the summary; Ctrl+0 is Home
             button.click()
             assert highlighted(window) == [button]
 
 
 def test_a_test_profile_keeps_its_own_settings() -> None:
     """Only names are compared: nothing is written to the real settings."""
-    assert read_arguments(["app"]) == ("", ["app"])
+    assert read_arguments(["app"]) == ("", [], ["app"])
     assert read_arguments(["app", "--profile", "test", "-style", "x"]) == (
-        "test", ["app", "-style", "x"],
+        "test", [], ["app", "-style", "x"],
     )  # fmt: skip
     with pytest.raises(SystemExit):
         read_arguments(["app", "--profile", "..\\x"])

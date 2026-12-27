@@ -31,8 +31,8 @@ from clipdump.core.sources import SourcesError
 from clipdump.core.stats import StatsError
 from clipdump.core.undo import UndoError
 from clipdump.core.vault import VaultError
-from clipdump.gui.controls import Item, column, row, text
-from clipdump.gui.theme import XL, L, S
+from clipdump.gui.controls import Item, button, column, row, text
+from clipdump.gui.theme import XL, XS, L, S
 
 # Errors the core raises on purpose, with a message written for the user.
 _EXPECTED: tuple[type[BaseException], ...] = (
@@ -200,6 +200,33 @@ class Dialog(QDialog):
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         self.fit()
+
+
+class CloseDialog(Dialog):
+    """Asked before the app closes while something runs. Enter and Esc both keep it running."""
+
+    def __init__(self, running: list[str], parent: QWidget | None = None) -> None:
+        self.keep_button = button("Keep running", kind="primary")
+        self.close_button = button("Close anyway")
+        super().__init__(
+            "Close while clipdump is working?",
+            column(*(text(line, "strong", wrap=True) for line in running), gap=XS),
+            text(
+                "Closing stops it. What is finished stays, an unfinished file is removed, and "
+                "your originals are safe. You can start it again later.",
+                wrap=True,
+            ),
+            buttons=(self.close_button, self.keep_button),
+            parent=parent,
+        )
+        self.keep_button.clicked.connect(self.reject)
+        self.keep_button.setDefault(True)
+        self.close_button.clicked.connect(self.accept)
+
+
+def ask_close(parent: QWidget | None, running: list[str]) -> bool:
+    """`running`: a line for each thing that runs. True: close and stop them."""
+    return CloseDialog(running, parent).exec() == QDialog.DialogCode.Accepted
 
 
 def run(dialog: QDialog) -> None:

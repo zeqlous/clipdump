@@ -110,6 +110,7 @@ class VideoView(QGraphicsView):
         scene.addItem(self.item)
         self.setScene(scene)
         self.setProperty("look", "screen")
+        self.setAcceptDrops(False)  # a clip dropped on the picture is for the window
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -152,9 +153,12 @@ class ClipPlayer(QWidget):
         self.player.setVideoOutput(self.video.item)
         self.video.item.videoSink().videoFrameChanged.connect(self._picture_arrived)
         self.player.durationChanged.connect(self._duration_changed)
+        self.player.mediaStatusChanged.connect(self._go_to_start)
         self.player.positionChanged.connect(self._position_changed)
         self.player.playbackStateChanged.connect(self._state_changed)
         self.player.errorOccurred.connect(self._error)
+
+        self._start_at = 0.0  # where a clip that is being loaded has to begin
 
         self.timeline = Timeline()
         self.timeline.sliderPressed.connect(lambda: self._scrub(self.timeline.value()))
@@ -351,8 +355,10 @@ class ClipPlayer(QWidget):
 
     # --- Loading and playback ---
 
-    def load(self, path: Path, fps: Fraction | None) -> None:
+    def load(self, path: Path, fps: Fraction | None, start_at: float = 0.0) -> None:
+        """`start_at`: the seconds to show first."""
         self.path = path
+        self._start_at = start_at
         if fps is not None and fps > 0:
             self.fps = fps
         self.clear_marks()
@@ -367,6 +373,13 @@ class ClipPlayer(QWidget):
         self.player.setSource(QUrl.fromLocalFile(str(path)))
         self.player.pause()  # shows the first frame
         self.setFocus()
+
+    def _go_to_start(self, status: QMediaPlayer.MediaStatus) -> None:
+        """Qt loses a seek made before the clip is loaded, also right after it has said how long
+        the clip is and that it can seek."""
+        if status == QMediaPlayer.MediaStatus.LoadedMedia and self._start_at > 0:
+            self.seek(self._start_at)
+            self._start_at = 0.0
 
     def unload(self) -> None:
         self.player.stop()

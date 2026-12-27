@@ -24,7 +24,18 @@ from PySide6.QtWidgets import (
 )
 
 from clipdump.gui import theme
-from clipdump.gui.controls import Badge, Item, column, holder, rule, set_property, set_text, text
+from clipdump.gui.controls import (
+    Badge,
+    Item,
+    button,
+    column,
+    holder,
+    row,
+    rule,
+    set_property,
+    set_text,
+    text,
+)
 from clipdump.gui.steps import NAMES, Step
 from clipdump.gui.theme import XL, XS, L, M, S
 
@@ -150,6 +161,7 @@ class SwitchButton(QPushButton):
 
 class Sidebar(QFrame):
     switch_wanted = Signal(object)  # the Area to go to
+    home_wanted = Signal()
 
     def __init__(self, menus: Mapping[Area, Sequence[Item]], shared: NavButton, brand: str) -> None:
         """`menus`: what each area shows. `shared`: the page both have (Settings)."""
@@ -179,8 +191,14 @@ class Sidebar(QFrame):
         self.work.hide()
         self.switch = SwitchButton()
         self.switch.clicked.connect(lambda: self.switch_wanted.emit(self.area.other))
+        self.home = button(
+            "\N{SINGLE LEFT-POINTING ANGLE QUOTATION MARK} Home",
+            self.home_wanted.emit,
+            kind="link",
+            tip="Ctrl+0",
+        )
         layout = column(
-            text(brand, "small"),
+            row(self.home, None, text(brand, "small")),
             self.title,
             M,
             (self._stack, 1),

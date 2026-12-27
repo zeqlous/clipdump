@@ -92,6 +92,28 @@ def status_line(journey: Journey, step: Step) -> tuple[str, str]:
             return "Not started", "text2"
 
 
+def next_line(journey: Journey) -> str:
+    """What comes next for the library, in one line for Home."""
+    match journey.next:
+        case Next.ADD_CLIPS:
+            return "Not set up yet: say where your clips are"
+        case Next.LIBRARY_MISSING:
+            return "Your library's drive is not there"
+        case Next.UPDATE:
+            return "Your library has to be updated first"
+        case Next.REVIEW:
+            outdated = journey.review.outdated
+            return "Folders changed: scan again" if outdated else "Ready for the first scan"
+        case Next.COMPRESS:
+            if journey.compress.to_do:
+                return f"{plural(journey.compress.to_do, 'clip')} to compress"
+            return f"{plural(journey.compress.failed, 'clip')} with problems to try again"
+        case Next.FREE_UP:
+            return f"{format_size(journey.free.ready_bytes)} ready to free up"
+        case Next.ALL_DONE:
+            return "All done"
+
+
 @dataclass(frozen=True, slots=True)
 class Card:
     """A "what comes next" card: which step it is about, its title and why."""

@@ -167,6 +167,8 @@ def test_a_new_setup_from_the_start_screen_ends_with_a_scan(
 ) -> None:
     window = MainWindow(session)
     qtbot.addWidget(window)
+    assert window.current_page is window.home
+    press(window.home, "Open Storage optimization")
     assert window.current_page is window.start
     settle_steps(qtbot, session)
     press(window.start, "Add clips")
@@ -183,7 +185,7 @@ def test_a_new_setup_from_the_start_screen_ends_with_a_scan(
 
     again = MainWindow(session)
     qtbot.addWidget(again)
-    assert again.current_page is again.start and not again.overview.busy
+    assert again.current_page is again.home and not again.overview.busy
     again.close()
 
 

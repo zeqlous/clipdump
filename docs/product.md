@@ -16,7 +16,7 @@ words. It never surprises: nothing starts, moves or disappears unless the user a
 It does two separate things, and says so in these words: **Storage optimization** and **Clip
 editing**. People open it for one or the other; the author often only wants to cut a clip and make it
 small. So the two never share a sidebar, neither gets in the way of the other, and opening the app
-offers both (v0.7, run 2).
+offers both on **Home**, unless the user chose one of them in Settings.
 
 Storage optimization is a workflow, not a set of features. A clip's journey has four steps: add
 clips, review the library, compress, free up space. The app always shows where the user is, what each
@@ -48,7 +48,9 @@ library and merging in the app are all built, as of 0.6.0. The two areas: 2026-1
 ## UX principles
 
 1. **Continues where the user left off, and never scans on its own.** The summary points to the next step;
-   the last scan is shown with its date, and scanning happens when asked.
+   the last scan is shown with its date, and scanning happens when asked. Home offers the last clip
+   with its marks, and the window comes back where it was. Closing while work runs asks first.
+   Questions about the library wait until Storage optimization is opened.
 2. **Nothing cramped or cut off.** Every label, button and table cell fits at the smallest window
    size, in light and dark.
 3. **Explain what the user is choosing.** A choice says what it means before it is made (for

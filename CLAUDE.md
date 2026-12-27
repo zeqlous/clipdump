@@ -88,11 +88,14 @@ src/clipdump/
                      the suggested output folder and the space the copies need
   core/journey.py    the four steps (add, review, compress, free up): state, numbers, what is next
                      (from the list, the last scan and the manifests; never scans)
-  gui/app.py         `clipdump-gui` entry point; gui/__main__.py for `python -m clipdump.gui`
+  gui/app.py         `clipdump-gui` entry point and its arguments (clips, --profile);
+                     gui/__main__.py for `python -m clipdump.gui`
+  gui/single.py      one window per profile: a lock file and a local socket
   gui/tasks.py       Task (QThread running a core call with a CancelToken), ConfirmBridge
-  gui/session.py     what the pages share: output folder, source folders, last scan, selection;
-                     QSettings persistence
-  gui/main_window.py the pages of both areas, shortcuts, which page is open and which opens first
+  gui/session.py     what the pages share: output folder, source folders, last scan, selection,
+                     what runs now, the last clip; QSettings persistence
+  gui/main_window.py the pages of both areas, shortcuts, which page is open and which opens first,
+                     dropped clips, asking before closing
   gui/sidebar.py     the two areas (Storage optimization, Clip editing), the sidebar of the one
                      that is open, its entries, the steps' badges and the switch
   gui/steps.py       the four steps in words (sidebar, summary, the "next" cards); pure
@@ -111,7 +114,7 @@ src/clipdump/
   gui/confirm.py     the typed-word dialog for replace/purge (invariant 7)
   gui/player.py      QtMultimedia preview: video view, one row of controls, menu and keys, marks
   gui/timeline.py    the timeline, the overview strip while zoomed, the zoom arithmetic (pure)
-  gui/pages/         start (the summary), add, overview (step 2), compress, quarantine (step 4),
+  gui/pages/         home, start (the summary), add, overview (step 2), compress, quarantine (step 4),
                      edit (Clip editing), savings, folders (Manage folders, opened from step 1),
                      settings (one Page each; the shared frame with the action bar and the
                      "next" card is in base.py, what add and folders share in folder_base.py)
@@ -199,14 +202,17 @@ runner, so most logic is unit-tested without ffmpeg.
 - After anything that changes files, emit `session.library_changed`; every page listens to it.
 - Two areas that never share a sidebar: Storage optimization and Clip editing (`sidebar.Area`). Clip
   editing needs no library and uses no choice made for one (it has its own quality and encoder).
-  Exactly one sidebar entry is highlighted, the open page; badges are outlines, never filled.
+  Exactly one sidebar entry is highlighted, the open page; badges are outlines, never filled. Home
+  belongs to neither and has no sidebar.
+- Work that takes long is announced with `session.set_running` or `set_clip_job`: the other area,
+  Home and the question before closing all read it. Dropped files are only ever taken as a copy.
 - The app has one library (`session.out_dir`). Pages ask the window for another page through
   `step_wanted`; the steps' states come from `session.steps`, never worked out in a page.
 - The app never scans on its own: not at launch and not when a page or a folder is opened. A scan
   runs when the user asks (Scan now, finishing a setup), and a list already on screen is brought up
   to date after a run that changed files.
-- QSettings stores only the recent output folders, the last one and choices (preset, encoder,
-  theme, ...), never anything that changes what counts as verified. The source folders live in
+- QSettings stores only the recent output folders, the last one, the last clip with its marks, the
+  window's place and choices (preset, encoder, theme, ...), never anything that changes what counts as verified. The source folders live in
   `sources.json`, shared with the CLI.
 - Core errors are shown with `dialogs.show_error` (plain message, details folded away), never
   as tracebacks.

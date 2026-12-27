@@ -27,7 +27,8 @@ Colors exist only in `theme.py`. No page sets a color, margin or font size of it
 - Sidebar 232 px wide, its entries 40 px high (the steps 48) with 12 px text inset.
 - Every page is built the same way: title, one-line purpose, content, and (if the page has an
   action) a bar fixed at the bottom with *what is selected* on the left and the action on the right.
-- **One filled button per page**, bottom right. Everything else is outlined or a link.
+- **One filled button per page**, bottom right. Everything else is outlined or a link. Home has two,
+  one for each of its choices, because neither is the usual one.
 - Cards: 1 px border, 8 px corners. No group boxes with a title in the border, no nested cards.
 - Design size 1280 × 800, minimum 1080 × 720. Pages taller than the window scroll as a whole.
 
@@ -137,6 +138,7 @@ that need you.
 3. **Badges are outlines, never filled:** grey number (not started), teal number (next), teal arc
    (running), teal tick (done), amber number (needs you). The line below says the same in words.
 4. A page that is not in the sidebar highlights the entry it belongs to (Manage folders: step 1).
+5. Home belongs to neither area, so it has no sidebar. The link *Home* at the top left leads there.
 
 ## Timeline
 
@@ -160,6 +162,6 @@ that need you.
 ## Keyboard and focus
 
 Every control can be reached with Tab and shows a 2 px accent ring. In the sidebar, Tab goes to the
-open page's entry; Up and Down move the ring, Enter or Space opens. Ctrl+0 to Ctrl+8 switch pages,
+open page's entry; Up and Down move the ring, Enter or Space opens. Ctrl+0 is Home, Ctrl+1 to Ctrl+9 the pages,
 Ctrl+F goes to the search field, Esc closes a dialog without doing anything. In the replace and
 delete dialogs Enter still means *Cancel* until the word is typed, as today.

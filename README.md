@@ -12,8 +12,9 @@ built for big libraries: hundreds of GB, dozens of games, recordings of an hour.
 
 ## The app
 
-The app has two areas, and a button at the bottom of the sidebar switches between them. Work that is
-running goes on when you switch.
+The app opens on **Home**, with its two areas to choose from. A button at the bottom of the sidebar
+switches between them, and work that is running goes on when you switch. Under *Settings* you can let
+the app open on one of them instead.
 
 **Storage optimization** makes a whole library smaller. The sidebar shows the four steps a library
 goes through, each with where it stands.
@@ -22,12 +23,14 @@ goes through, each with where it stands.
 | --- | --- |
 | **Summary** | Continue where you left off: the next step with its button, the four steps, what was saved, and where your library is. |
 | **1 Add clips** | Say where your recordings are. The first time also: where the compressed copies go, with a suggestion and the room they need. *Manage folders* opens your game folders and collections, merging and separating games, and the output folder (*Change...* switches to another one, also to one used before). |
-| **2 Review library** | Every game with its size, how much is compressed and what can still be saved, and anything that needs a look: games that look like one (*Check matches...*) and clips that are left alone (*See which*). Click rows to select games, then *Compress 3 games*. Open a game (double click or Enter) to see its clips. |
+| **2 Review library** | Every game with its size, how much is compressed and what can still be saved, and anything that needs a look: games that look like one (*Check matches...*) and clips that are left alone (*See which*). Click rows to select games, then *Compress 3 games*. Open a game (double click or Enter) to see its clips; tick one and press *Edit this clip* to cut it. |
 | **3 Compress** | The chosen games, how much each quality would save, and *Start compressing*. *Preview* shows the plan without writing anything. *Cancel* keeps finished copies and removes the unfinished one. |
 | **4 Free up space** | Optional. Swap originals for their compressed copies, game by game. Originals are set aside in quarantine first; get them back with *Restore*, or let clipdump delete them after a number of days you choose. |
 | **Savings** | What you saved, what is already free on your disk, and what you can still save: per game, per run and over time. |
 
-**Clip editing** works on single clips. It needs no folders and no scan.
+**Clip editing** works on single clips. It needs no folders and no scan. Drop a clip on the window or on
+the desktop shortcut to open it (several at once go to *Join clips*). *Continue* on Home brings back
+the last clip with its marks.
 
 | Page | What it is for |
 | --- | --- |
@@ -35,10 +38,12 @@ goes through, each with where it stands.
 | **Join clips** | Put several clips together, in the order you choose. |
 
 Both always make a new file. They have a quality and an encoder of their own, apart from the ones
-for the library. **Settings** (Theme: System, Light or Dark) is in both areas.
+for the library. **Settings** (what the app opens on, and the theme) is in both areas.
 
-`Ctrl+0` opens the summary, `Ctrl+1` to `Ctrl+4` the steps, `Ctrl+5` and `Ctrl+6` cutting and joining,
-`Ctrl+7` the savings and `Ctrl+8` the settings.
+`Ctrl+0` opens Home, `Ctrl+1` to `Ctrl+4` the steps, `Ctrl+5` and `Ctrl+6` cutting and joining,
+`Ctrl+7` the savings, `Ctrl+8` the settings and `Ctrl+9` the summary.
+
+Opening the app twice brings the open window forward. Closing it while something runs asks first.
 
 Wherever clips or games are ticked (steps 2, 3 and 4), a row under the list offers *Undo
 compressing...* and *Don't compress again* (and *Allow compressing* to take that back). Undo shows
@@ -71,7 +76,7 @@ out without opening your real library (`clipdump-gui --profile test`).
 
 ## First start
 
-The app opens on the **Summary**, and it never scans by itself. The first time, **Add clips** asks two
+Choose **Storage optimization** on Home. The app never scans by itself. The first time, **Add clips** asks two
 things:
 
 1. **Where are your clips?** Pick the folder your recorder saves to. clipdump looks inside and says

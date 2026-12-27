@@ -3,9 +3,9 @@ built and checked by tools/build-exe.ps1."""
 
 from __future__ import annotations
 
-import gc
+import os
+import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -30,17 +30,25 @@ def test_a_problem_is_reported_and_fails_the_build(
 ) -> None:
     monkeypatch.setattr(check, "missing_tools", lambda: ["ffprobe"])
     monkeypatch.setattr(theme, "ICONS", tmp_path)  # as if they had not been packed
-    temp = tmp_path / "temp"
-    temp.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(temp))
     report = tmp_path / "report.txt"
     assert check.run(report) == 1
-    gc.collect()  # the settings are gone now, and have not come back as a file
-    assert list(temp.iterdir()) == []
     text = report.read_text(encoding="utf-8")
     assert "FAILED  icons: only 1 icons" in text
     assert "FAILED  ffmpeg: ffprobe not found on PATH" in text
     assert "ok      pages" in text  # one failed check does not stop the others
+
+
+def test_nothing_stays_in_the_temp_folder(tmp_path: Path) -> None:
+    """In a process of its own: Qt writes settings that are not saved yet when the program ends, and
+    makes the deleted temp folder again for it. Without ffmpeg nothing saves them earlier."""
+    temp, report = tmp_path / "temp", tmp_path / "report.txt"
+    temp.mkdir()
+    windows = os.environ.get("SYSTEMROOT", "C:\\Windows")
+    env = {**os.environ, "TEMP": str(temp), "TMP": str(temp), "PATH": f"{windows}\\System32"}
+    command = [sys.executable, "-m", "clipdump.gui", "--check", str(report)]
+    assert subprocess.run(command, env=env, timeout=60, check=False).returncode == 1
+    assert "not found on PATH" in report.read_text(encoding="utf-8")
+    assert list(temp.iterdir()) == []
 
 
 def test_the_exe_may_not_use_a_python_on_this_pc(

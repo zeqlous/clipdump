@@ -532,7 +532,8 @@ def test_an_unclear_kind_is_asked_or_refused_but_never_guessed(
     src = tree_with(tmp_path, clip_hevc_low)  # one folder: a game's part, or a small collection
     out = tmp_path / "out"
     refused = invoke("compress", src, "--out", out, *FAST[:-2])
-    assert refused.exit_code == 2 and "--as game" in plain(refused)
+    message = " ".join(plain(refused).split())  # where it wraps depends on the temp path's length
+    assert refused.exit_code == 2 and "--as game" in message
     assert not out.exists()
 
     monkeypatch.setattr(cli, "_is_interactive", lambda: True)

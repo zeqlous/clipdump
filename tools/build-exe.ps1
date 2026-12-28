@@ -27,8 +27,9 @@ if (Get-Process clipdump -ErrorAction Ignore | Where-Object Path -eq $exe) {
     throw 'The built app is open. Close it first: its files cannot be replaced while it runs.'
 }
 
+# --clean: PyInstaller's notes from the last build still name the files of the last version.
 Write-Host 'Building (about a minute)...'
-& $python -m PyInstaller (Join-Path $PSScriptRoot 'clipdump.spec') --noconfirm --log-level WARN `
+& $python -m PyInstaller (Join-Path $PSScriptRoot 'clipdump.spec') --clean --noconfirm --log-level WARN `
     --distpath (Join-Path $repo 'dist') --workpath (Join-Path $repo 'build')
 if ($LASTEXITCODE -ne 0) { throw 'The build failed; see above.' }
 

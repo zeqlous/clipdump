@@ -671,7 +671,9 @@ def test_skipped_links_are_shown_until_the_real_folder_is_added(
     window.show_page(OverviewPage)
     window.overview.scan()
     settle(qtbot, window.overview)
-    assert "Some links were skipped" in texts(window.overview) and cut_texts(window) == []
+    settle_steps(qtbot, ready)  # the message is drawn again once the steps are read
+    qtbot.waitUntil(lambda: "Some links were skipped" in texts(window.overview))
+    qtbot.waitUntil(lambda: cut_texts(window) == [])  # when the new message has its place
 
     save_layout(load_layout(out).with_source(moved, Kind.COLLECTION))
     ready.reload()

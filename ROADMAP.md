@@ -17,30 +17,30 @@ same core.
 | 0.6.0 | One library, four-step workflow, merging games, Undo, exclude |
 | 0.7.0 | Two areas (Storage optimization, Clip editing), Home and reopening, new timeline, app icon, a first `.exe` |
 
-Records are in `docs/history/` (0.5.1: `docs/v0.5.1-decisions.md`).
+Records and proposals of these versions are in `docs/history/`.
 
-The `.exe` of 0.7 is for the author's own PCs (FFmpeg on PATH); a public download comes with v0.8.
+The `.exe` of 0.7 has to be built by hand and needs FFmpeg on the PC; a download comes with v0.8.
 
 **Decided: clip editing stays in this app.** Two apps would need the same core (encoding, checks, and the tag that
 keeps `compress` off edited clips) and two downloads, settings and releases. A second exe from this repo stays
 possible: the editing page needs no library.
 
-## Next: v0.8, encoder choice
+## Next: v0.8, a download anyone can use
 
-See `docs/v0.8-plan.md`: FFmpeg and the license texts in the `.exe` download, encoder order, exact frame steps, scan
-cache.
+See `docs/v0.8-proposal.md`: stricter checks of copies, a zip with FFmpeg in it, help at the first start and a log, and
+the order in which encoders are tried.
 
 ## Later
 
-- Cross-drive `replace` (after v0.8; needs its own design review): copy to `.partial` on the library's drive,
+- Exact frame steps on clips with a varying frame rate: seek to the real timestamps, read once with ffprobe.
+- Faster repeated scans with the vault's probe cache.
+- Cross-drive `replace` (needs its own design review): copy to `.partial` on the library's drive,
   verify its hash, rename into place after the original is quarantined, delete the output copy last. It matters
   more with one output folder.
 - libmpv for the preview (exact frame stepping, every codec ffmpeg plays).
-- A GUI-only distribution for people who never use a terminal.
 - MPEG-TS with a start offset and MKVs with `-output_ts_offset` fail verification (safely).
 - `compile --max-size` on mismatched clips in one encode.
 - Smarter audio mix than `amix` scaling each track down.
-- Measure the balanced AMF and QSV savings ratios.
 - Cancel button and progress bar for Undo in the app.
 - Important-moment detection (not planned): propose marks from loud audio or bursts of motion; the user decides.
 - Watcher for the OBS output folder: opt-in, only files that are stable and unlocked. Needs the vault.
@@ -49,5 +49,5 @@ cache.
 - Optionally copy skipped files into the output tree.
 - Better savings estimate (container overhead on tiny files).
 - NVENC hardware tests (never done).
-- Config file for default preset/encoder/threshold.
+- Default preset and threshold for the command line, in v0.8's config file.
 - Auto-update and an installer.

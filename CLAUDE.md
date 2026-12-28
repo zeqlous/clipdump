@@ -6,8 +6,11 @@ zeqlous (amateur SWE; learning project: keep code readable, explain non-obvious 
 **Read docs/product.md in every run** (who the app is for, UX principles).
 
 ## Scope
-- v0.7.0 is finished. **Next, v0.8:** `docs/v0.8-plan.md`.
-- While a version is being built, its files are `docs/vX.Y-*.md`. Versions and later ideas: `ROADMAP.md`.
+- v0.7.0 is finished. **Next, v0.8:** `docs/v0.8-proposal.md`, state in `docs/v0.8-progress.md`.
+- The repo is public (`zeqlous/clipdump`). Commit with the GitHub no-reply address, never a personal one, and never
+  push commits from a clone made before 2026-12-27 or from the private backup `clipdump-old`: the history was rewritten.
+- While a version is being built, its files are `docs/vX.Y-*.md`; when it is finished they move to
+  `docs/history/`. Versions and later ideas: `ROADMAP.md`.
 
 ## Environment
 - Windows 10/11, PowerShell, Python 3.12, venv `.venv` (activate first), FFmpeg/ffprobe 9.1 on PATH.

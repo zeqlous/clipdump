@@ -1,17 +1,29 @@
+# A short check on a clean machine. The full test suite runs on the developer's own PC before a push
+# (python tools/check.py); start it here by hand when a second opinion is needed:
+# Actions > CI > Run workflow > full.
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Also run the tests that encode real video"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A newer push makes the check of the older one pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 20  # normally about 6; a hanging test fails instead of running for hours
-    env:
-      # GUI tests (pytest-qt) render offscreen; the runner has no display.
-      QT_QPA_PLATFORM: offscreen
+    timeout-minutes: ${{ inputs.full && 25 || 10 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -24,22 +36,8 @@ jobs:
       - name: Install FFmpeg
         run: choco install ffmpeg --yes --no-progress
 
-      - name: Show tool versions
-        run: |
-          python --version
-          ffmpeg -version
-
       - name: Install clipdump
         run: pip install -e ".[dev]"
 
-      - name: Lint
-        run: ruff check .
-
-      - name: Format check
-        run: ruff format --check .
-
-      - name: Type check
-        run: pyright
-
-      - name: Test
-        run: pytest
+      - name: Format, lint, types and tests
+        run: python tools/check.py --jobs 4 ${{ !inputs.full && '--fast' || '' }}

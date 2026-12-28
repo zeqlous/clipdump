@@ -1,6 +1,6 @@
 # clipdump: project context for Claude Code
 
-Open-source (GPLv3) Windows tool that compresses, trims and organizes large libraries of gameplay clips. Author:
+Open-source (MIT), free Windows tool that compresses, trims and organizes large libraries of gameplay clips. Author:
 zeqlous (amateur SWE; learning project: keep code readable, explain non-obvious decisions in 2-3 sentences).
 
 **Read docs/product.md in every run** (who the app is for, UX principles).
@@ -38,7 +38,8 @@ src/clipdump/gui/     thin client: pages/ (one per page), theme/controls/table (
   sidebar.py     the two areas, their sidebars, the steps' badges
   single.py      one window per profile (lock file and local socket)
   check.py       `clipdump.exe --check <report>`: the built exe tests itself, no window
-tools/                make-shortcut.ps1, build-exe.ps1 (what is packed: clipdump.spec), make-icon.py
+tools/                check.py (every check, before a push), make-shortcut.ps1, build-exe.ps1 (what is packed:
+                      clipdump.spec), make-icon.py
 tests/, tests/gui/    fixtures are generated with ffmpeg
 ```
 Pattern everywhere: a pure layer (parse/build/decide) plus a thin subprocess or I/O runner.
@@ -135,8 +136,8 @@ Pattern everywhere: a pure layer (parse/build/decide) plus a thin subprocess or 
 - **Never use subagents or Task agents.** Sabotage checks run in the main session from a ready list (guard, file,
   test file) and a runner script that breaks one guard, runs only that test file, restores the file and prints one
   line. No reading docs or diffs for it.
-- **Every pytest call gets a hard time limit** (one file 3 min, fast suite 10 min, full 20 min; run the full suite
-  in the background). A run that hits it is stopped and the stuck test fixed or reported, never waited on.
+- **Every pytest call gets a hard time limit** (one file 3 min, fast suite 10 min, full 20 min; `tools/check.py`
+  limits each of its parts itself). A run that hits it is stopped and the stuck test fixed or reported, never waited on.
 - No screenshots or image review unless the author asks; layout is checked by the tests and by the author.
 - Reports are short: what changed, decisions for the author, test results, "Needs human testing". No restating
   the plan.
@@ -144,7 +145,10 @@ Pattern everywhere: a pure layer (parse/build/decide) plus a thin subprocess or 
 ## Workflow
 - Work on a branch per feature (`git switch -c v0.2-vault`); never commit to `main`. Small, logical commits.
 - Before every commit, fix until clean: `ruff format . ; ruff check . ; pyright ; pytest -m "not slow"`.
-  Full `pytest` at the end of each phase (and in CI).
+  (or `python tools/check.py --fast`, the same in parallel).
+- **Before every push: `python tools/check.py`**, everything including the slow tests, about two minutes. Push only
+  when it says "All good.". CI is a short second check on a clean machine: it leaves out the slow tests, which only run
+  there when started by hand (Actions > CI > Run workflow > full).
 - Write tests alongside code. Mark a test `slow` when it encodes or decodes real video. Hardware tests must skip
   when no encoder works.
 - For anything that touches an invariant, the CLI's public behavior or the vault schema: propose the design first

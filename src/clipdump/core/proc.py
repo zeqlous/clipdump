@@ -15,8 +15,11 @@ A test (`tests/test_proc.py`) checks that no other module in clipdump calls subp
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+from contextlib import suppress
+from pathlib import Path
 from typing import Any
 
 # Both attributes only exist on Windows, hence getattr with 0 (no flag) elsewhere.
@@ -69,10 +72,54 @@ def keep_own_dlls_private() -> None:
         ctypes.windll.kernel32.SetDllDirectoryW(None)
 
 
+def stop_tree(proc: subprocess.Popen[str]) -> None:
+    """On Windows, end a process and everything it started.
+
+    The ffmpeg.exe that Chocolatey puts on PATH is a small launcher that runs the real ffmpeg as
+    its child. Windows does not end children along with their parent, so stopping only the
+    launcher would leave ffmpeg writing to the partial, and us waiting for its output forever.
+    """
+    if sys.platform != "win32":
+        return
+    taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
+    with suppress(OSError, subprocess.TimeoutExpired):  # the caller still ends `proc` itself
+        subprocess.run(
+            [str(taskkill), "/T", "/F", "/PID", str(proc.pid)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+            creationflags=creation_flags(),
+        )
+
+
 def run_process(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-    """`subprocess.run`, without a console window flashing up from a GUI."""
+    """`subprocess.run`, without a console window flashing up from a GUI, and with a `timeout`
+    that also holds for what the program started.
+
+    `subprocess.run` ends only the program itself and then waits for its output to close. If that
+    program is a launcher (`stop_tree`), the real ffprobe keeps the output open and runs on.
+    """
     kwargs["creationflags"] = creation_flags(kwargs.get("creationflags", 0))
-    return subprocess.run(cmd, **kwargs)
+    timeout: float | None = kwargs.pop("timeout", None)
+    if timeout is None:
+        return subprocess.run(cmd, **kwargs)
+    if kwargs.pop("capture_output", False):
+        kwargs |= {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    check: bool = kwargs.pop("check", False)
+    proc: subprocess.Popen[str] = subprocess.Popen(cmd, **kwargs)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except BaseException:  # the time is up, or Ctrl+C
+        stop_tree(proc)
+        proc.kill()
+        with suppress(subprocess.TimeoutExpired):
+            proc.communicate(timeout=5)
+        raise
+    if check and proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, cmd, out, err)
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def start_process(cmd: list[str], **kwargs: Any) -> subprocess.Popen[str]:

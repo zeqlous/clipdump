@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from clipdump.core.analyze import analyze_library, summarize_by_game
 from clipdump.core.presets import get_preset
 from clipdump.core.scan import ScanError
+from clipdump.core.sources import Kind, load_layout
 
 PRESET = get_preset("balanced")
 
@@ -47,6 +49,16 @@ def test_unreadable_file_is_reported_not_raised(tmp_path: Path) -> None:
     assert analysis.error
     assert not analysis.will_compress
     assert analysis.estimated_saving == 0
+
+
+def test_excluded_clips_have_no_savings(library: Path, tmp_path: Path) -> None:
+    layout = load_layout(tmp_path / "out").with_source(library.resolve(), Kind.COLLECTION)
+    game = library.resolve() / "Game One"
+    layout = replace(layout, excluded_games=(game,))
+    analyses = analyze_library(library, PRESET, layout=layout)
+    one = {s.game: s for s in summarize_by_game(analyses)}["Game One"]
+    assert (one.skipped, one.to_compress, one.estimated_saving) == (2, 0, 0)
+    assert sum(a.estimated_saving for a in analyses) > 0  # the others still have theirs
 
 
 def test_summarize_by_game(library: Path) -> None:

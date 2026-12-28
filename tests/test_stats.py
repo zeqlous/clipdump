@@ -27,7 +27,14 @@ from clipdump.core.stats import (
     select_games,
     total,
 )
-from clipdump.core.vault import GameSnapshot, Snapshot, Vault, default_vault_path
+from clipdump.core.vault import (
+    Fingerprint,
+    GameSnapshot,
+    Outcome,
+    Snapshot,
+    Vault,
+    default_vault_path,
+)
 
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 
@@ -101,6 +108,25 @@ def test_build_report_uses_latest_snapshot_and_limits_history(tmp_path: Path) ->
         assert only_b is not None and [g.game for g in only_b.games] == ["B"]
         with pytest.raises(StatsError, match="no game named 'Z'"):
             build_report(v, game="Z")
+
+
+def test_a_game_is_found_whatever_its_capitals_also_in_old_runs(tmp_path: Path) -> None:
+    """Runs by clipdump 0.4 know a game by its name only."""
+    vault_path = tmp_path / "vault.db"
+    fill(vault_path, tmp_path / "src", [game("Hades", 1, 1000), game("Doom", 1, 10)])
+    with Vault.open(vault_path) as v:
+        run = v.start_run(out_dir="o", preset="b", encoder="q", audio="all")
+        fp = Fingerprint("k", 1000, 1)
+        v.record_outcome(
+            run,
+            Outcome(
+                fingerprint=fp, game="Hades", relative="Hades/a.mp4", status="compressed",
+                preset="b", encoder="q", settings_key="s", output_bytes=400,
+            ),
+        )  # fmt: skip
+        for name, runs in (("Hades", 1), ("hades", 1), ("doom", 0)):
+            report = build_report(v, game=name)
+            assert report is not None and len(report.runs) == runs, name
 
 
 def test_build_report_covers_every_folder_ever_recorded(tmp_path: Path) -> None:

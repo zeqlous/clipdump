@@ -12,7 +12,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from clipdump.core.cancel import CancelToken
-from clipdump.core.encoder import EncodeError, Progress, container_args, partial_path
+from clipdump.core.encoder import (
+    EncodeError,
+    Progress,
+    container_args,
+    discard_partial,
+    partial_path,
+)
 from clipdump.core.probe import ProbeError, probe
 from clipdump.core.units import format_time
 from clipdump.core.verify import (
@@ -52,7 +58,8 @@ class JobHooks:
 
 
 def prepare_output(final: Path, inputs: Iterable[Path]) -> Path:
-    """Check that `final` can be written and return its partial path. Writes nothing.
+    """Check that `final` can be written and return its partial path. Writes nothing, but clears
+    away a partial that a crash left behind.
 
     Refuses an unsupported extension, an existing file (never overwritten), and any path
     that is one of the inputs or their partial.
@@ -68,9 +75,12 @@ def prepare_output(final: Path, inputs: Iterable[Path]) -> Path:
     for source in inputs:
         if source.resolve() in resolved:
             raise JobError(f"{final}: the output must not be one of the inputs")
-    if partial.exists():
-        # Our own debris from a crash; it is never one of the inputs (checked above).
-        partial.unlink()
+    # Our own debris from a crash; it is never one of the inputs (checked above).
+    if partial.exists() and not discard_partial(partial):
+        raise JobError(
+            f"{partial} is left over from an earlier run and could not be removed. It may still be "
+            "in use: close what is using it, or choose another output name (nothing changed)"
+        )
     return partial
 
 

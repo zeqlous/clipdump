@@ -1921,9 +1921,8 @@ def _replace(console: Console, out: Path, vault_path: Path, games: list[str] | N
         _fail(str(exc))
     _log(vault_path, out, "replace", results)
     done = sum(1 for r in results if r.ok)
-    console.print(
-        f"\n{done} of {len(results)} replaced. Undo with `clipdump restore --out {out} --all`."
-    )
+    undo = escape(f'clipdump restore --out "{out}" --all')
+    console.print(f"\n{done} of {len(results)} replaced. Undo with `{undo}`.", soft_wrap=True)
     if done < len(results):
         raise typer.Exit(1)
 

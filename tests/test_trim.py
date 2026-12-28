@@ -227,6 +227,19 @@ def test_trim_refuses_an_existing_output(clip_keyframes: Path, tmp_path: Path) -
     assert final.read_bytes() == b"precious"
 
 
+def test_a_leftover_that_is_in_use_is_named_and_nothing_is_written(
+    clip_keyframes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    final = tmp_path / "cut.mp4"
+    leftover = partial_path(final)
+    leftover.write_bytes(b"half")
+    monkeypatch.setattr(job, "discard_partial", lambda _path: False)  # as if it were locked
+    with pytest.raises(JobError, match="could not be removed") as caught:
+        trim(clip_keyframes, final, 1.0, 2.0)
+    assert str(leftover) in str(caught.value)
+    assert leftover.read_bytes() == b"half" and not final.exists()
+
+
 def test_trim_refuses_to_write_over_its_source(clip_keyframes: Path, tmp_path: Path) -> None:
     source = tmp_path / "src.mp4"
     source.write_bytes(clip_keyframes.read_bytes())

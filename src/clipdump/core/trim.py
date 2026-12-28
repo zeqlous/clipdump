@@ -24,6 +24,7 @@ from clipdump.core.encoder import (
     EncodeOptions,
     cfr_rate,
     container_args,
+    copied_video_tag,
     discard_partial,
     hevc_args,
     partial_path,
@@ -95,6 +96,7 @@ def build_trim_command(
     start: float,
     end: float,
     *,
+    source_codec: str,
     precise: EncodeOptions | None = None,
     cfr: Fraction | None = None,
     ffmpeg: str = "ffmpeg",
@@ -108,7 +110,8 @@ def build_trim_command(
     """
     if precise is None:
         seek = start + 0.001 if start > 0 else 0.0
-        codec = ["-c", "copy", "-avoid_negative_ts", "make_zero"]
+        tag = copied_video_tag(source_codec, final)
+        codec = ["-c", "copy", *tag, "-avoid_negative_ts", "make_zero"]
         command = "trim"
     else:
         seek = start
@@ -196,7 +199,10 @@ def trim(
         raise JobError("ffmpeg was not found on PATH")
     actual_start = start if precise is not None else find_keyframe(info, start, ffprobe=ffprobe)
     cfr = cfr_rate(info, precise.encoder) if precise is not None else None
-    cmd = build_trim_command(source, final, actual_start, end, precise=precise, cfr=cfr, ffmpeg=exe)
+    cmd = build_trim_command(
+        source, final, actual_start, end,
+        source_codec=info.video.codec_name, precise=precise, cfr=cfr, ffmpeg=exe,
+    )  # fmt: skip
     final.parent.mkdir(parents=True, exist_ok=True)
     length = end - actual_start
 

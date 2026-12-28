@@ -14,6 +14,7 @@ from clipdump.core.compile import (
     build_reencode_command,
     compile_clips,
     concat_list,
+    copy_tags,
     mismatches,
     odd_clips,
     plan_compile,
@@ -23,7 +24,7 @@ from clipdump.core.job import JobError
 from clipdump.core.outputs import OUTPUT_TAG
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.probe import AudioStream, MediaInfo, VideoStream, probe
-from clipdump.core.verify import Check, VerifyReport
+from clipdump.core.verify import Check, VerifyReport, decode_video
 
 FAST = EncodeOptions(get_preset("archive"), Encoder.CPU)
 
@@ -82,6 +83,17 @@ def test_copy_command_is_lossless_and_tagged() -> None:
     assert "mp4" in cmd  # container from the real extension, not ".partial"
 
 
+def test_a_lossless_join_of_hevc_is_tagged_hvc1() -> None:
+    hevc = info("a.mkv", codec_name="hevc")
+    assert copy_tags([hevc, hevc], Path("o.mp4.partial")) == [["-tag:v", "hvc1"]]
+    assert copy_tags([hevc, hevc], Path("o.mkv.partial")) == [[]]
+    assert copy_tags([info(), info()], Path("o.mp4.partial")) == [[]]
+    cmd = build_copy_command(Path("l.txt"), Path("o.mp4.partial"), tag=["-tag:v", "hvc1"])
+    assert arg_after(cmd, "-tag:v") == "hvc1"
+    ts = dataclasses.replace(hevc, format_name="mpegts")  # a second try, without the tag
+    assert copy_tags([ts, ts], Path("o.mp4.partial")) == [["-tag:v", "hvc1"], []]
+
+
 def test_reencode_command_normalises_to_the_first_clip() -> None:
     small = dataclasses.replace(info("b.mp4", width=1280, height=720), audio_streams=())
     cmd = build_reencode_command([info(), small], Path("out.mkv.partial"), FAST)
@@ -113,6 +125,35 @@ def test_matching_clips_are_joined_losslessly(
     assert out.video.codec_name == "h264"
     assert out.tags[OUTPUT_TAG].startswith("compile ")
     assert not list(tmp_path.glob(".clipdump-compile-*"))  # scratch folder removed
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("suffix", "same", "tag"),
+    [(".mkv", True, "hvc1"), (".ts", True, "hvc1"), (".ts", False, "hev1")],
+)
+def test_joined_hevc_is_hvc1_and_stays_lossless(
+    clip_dir: Path,
+    tmp_path: Path,
+    make_clip: Callable[..., Path],
+    codec_tag: Callable[..., str],
+    suffix: str,
+    same: bool,
+    tag: str,
+) -> None:
+    def clip(name: str, more: str = "") -> Path:
+        params = f"log-level=error:keyint=30:repeat-headers=1{more}"
+        args = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", params]
+        path = tmp_path / f"{name}{suffix}"
+        return make_clip(path, duration=2.0, size="320x240", audio_tracks=0, video_args=args)
+
+    # Other encoder settings, which the probe cannot see: with hvc1 the second clip would break.
+    second = clip("b", "" if same else ":ctu=16:ref=1:bframes=0:no-sao=1:amp=1:rect=1")
+    final = tmp_path / "joined.mp4"
+    result = compile_clips(plan_compile([clip("a"), second]), final, FAST)
+    assert result.copied and not result.fell_back
+    assert codec_tag(final) == tag
+    assert decode_video(final).frames == 120
 
 
 @pytest.mark.slow

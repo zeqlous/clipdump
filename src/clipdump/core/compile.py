@@ -6,10 +6,11 @@
 - Otherwise each clip is re-encoded, normalised to the first one (size with letterboxing,
   frame rate, audio format), with the compress preset/encoder; audio becomes AAC.
 - If a stream-copy join fails verification (for example, the encoder settings differ in a
-  way the probe cannot see), it is discarded and the clips are re-encoded instead.
+  way the probe cannot see), it is discarded and the clips are re-encoded instead. MPEG-TS
+  clips are first joined once more without the `hvc1` tag (`copy_tags`).
 - With a size cap, the joined result goes through the export pipeline (`export.py`).
 
-Pure layer: `stream_layout`, `mismatches`, `concat_list`, `build_*_command`.
+Pure layer: `stream_layout`, `mismatches`, `concat_list`, `copy_tags`, `build_*_command`.
 Runner: `compile_clips`.
 """
 
@@ -26,6 +27,7 @@ from clipdump.core.encoder import (
     EncodeError,
     EncodeOptions,
     container_args,
+    copied_video_tag,
     discard_partial,
     hevc_args,
     run_ffmpeg,
@@ -152,13 +154,29 @@ def concat_list(paths: Sequence[Path]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build_copy_command(list_file: Path, out: Path, *, ffmpeg: str = "ffmpeg") -> list[str]:
-    """Join losslessly with the concat demuxer into `out` (the file written)."""
+def copy_tags(infos: Sequence[MediaInfo], out: Path) -> list[list[str]]:
+    """The video tag arguments to try for a lossless join, best first.
+
+    With `hvc1`, ffmpeg keeps the decoder settings of an MPEG-TS join only once, for the whole
+    file. If the clips were recorded with different settings, the later ones no longer decode;
+    without the tag every clip keeps its own. A lossless `hev1` file beats encoding again.
+    """
+    tag = copied_video_tag(infos[0].video.codec_name, _container_of(out))
+    if tag and any(info.format_name == "mpegts" for info in infos):
+        return [tag, []]
+    return [tag]
+
+
+def build_copy_command(
+    list_file: Path, out: Path, *, tag: Sequence[str] = (), ffmpeg: str = "ffmpeg"
+) -> list[str]:
+    """Join losslessly with the concat demuxer into `out` (the file written). `tag` is one of
+    `copy_tags`."""
     return [
         ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-nostats", "-y",
         "-f", "concat", "-safe", "0", "-i", str(list_file),
         "-map", "0:v:0", "-map", "0:a?", "-map_chapters", "-1", *tag_args("compile"),
-        "-c", "copy",
+        "-c", "copy", *tag,
         *container_args(_container_of(out)),
         "-progress", "pipe:1", str(out),
     ]  # fmt: skip
@@ -269,20 +287,21 @@ def _join(
     if plan.can_copy:
         list_file = scratch / "inputs.txt"
         list_file.write_text(concat_list([i.path for i in plan.inputs]), encoding="utf-8")
-        hooks.stage("joining (lossless copy)", plan.total_duration)
-        try:
-            run_ffmpeg(
-                build_copy_command(list_file, out, ffmpeg=ffmpeg),
-                hooks.on_progress,
-                cancel=hooks.cancel,
-            )
-            report = check()
-            if report.passed:
-                return True, False, "", report
-            copy_failure = report.summary()
-        except EncodeError as exc:
-            copy_failure = str(exc)
-        discard_partial(out)
+        for tag in copy_tags(plan.inputs, out):
+            hooks.stage("joining (lossless copy)", plan.total_duration)
+            try:
+                run_ffmpeg(
+                    build_copy_command(list_file, out, tag=tag, ffmpeg=ffmpeg),
+                    hooks.on_progress,
+                    cancel=hooks.cancel,
+                )
+                report = check()
+                if report.passed:
+                    return True, False, "", report
+                copy_failure = report.summary()
+            except EncodeError as exc:
+                copy_failure = str(exc)
+            discard_partial(out)
 
     hooks.stage("re-encoding", plan.total_duration)
     try:

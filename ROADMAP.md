@@ -50,5 +50,4 @@ cache.
 - Better savings estimate (container overhead on tiny files).
 - NVENC hardware tests (never done).
 - Config file for default preset/encoder/threshold.
-- Auto-update, packaging, Steam, paid build. Distribution and licensing (including x265 and Steam) are deferred
-  until the personal build is finished.
+- Auto-update and an installer.

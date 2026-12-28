@@ -67,3 +67,4 @@ every source folder. (Decided for v0.6, 2026-12-12; built in 0.6.0. The two area
 - A full video editor (effects, titles, transitions, multiple tracks, timelines of many clips). Cutting, shrinking
   and joining are enough.
 - Cloud features: no accounts, uploads, syncing or online sharing. Everything stays on the PC.
+- Making money. The app is free and open source under the MIT license (decided 2026-12-27).

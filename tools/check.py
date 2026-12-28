@@ -121,7 +121,8 @@ def main() -> int:
             counted += ran(out)
             if code:
                 failed += 1
-                print(f"FAILED  {name}\n{out[-6000:]}", flush=True)
+                # 1 is a failed test; anything else, such as a crash while Python closes, is not.
+                print(f"FAILED  {name}, exit code {code:#x}\n{out[-6000:]}", flush=True)
     print(f"{counted} of {len(tests)} tests ran, {time.monotonic() - start:.0f} s")
     if counted != len(tests):
         failed += 1

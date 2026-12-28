@@ -40,6 +40,8 @@ Read the sections for the modules you are changing.
   manifest is refused, never resolved against the current folder.
 
 ## Encoding and verification (`encoder.py`, `presets.py`, `verify.py`, `cancel.py`)
+- If the source's frames cannot be counted, the frame check passes without comparing (`verify.check_frames`). Checks
+  have no time limit, and a partial that cannot be removed is not reported. All three: v0.8, run 1.
 - Subtitle/data streams are dropped; only the first video stream is mapped; 10-bit becomes 8-bit.
 - VFR sources are converted to constant rate on QSV only (`encoder.cfr_rate`); encode and verify must get the same
   rate (the batch passes one value to both). Reason: QSV with B-frames mis-orders frames next to gaps of 3+ dropped
@@ -102,10 +104,10 @@ Read the sections for the modules you are changing.
 - Savings counts excluded clips under "Excluded", also if a saved scan is older than the exclusion.
 - Preview: QMediaPlayer cannot step decoded frames; frame step seeks by 1/fps.
 - Preview draws through `QGraphicsVideoItem`. Don't go back to `QVideoWidget`: it showed about 100 of a 120 fps
-  clip's frames a second (`docs/v0.5.1-decisions.md`). Qt Quick used about a third of the CPU but held more
+  clip's frames a second (`docs/history/v0.5.1-decisions.md`). Qt Quick used about a third of the CPU but held more
   pictures too long (`docs/history/v0.6-progress.md`).
-- Preview: the keys under "All keys" in the player are only shown there; `keyPressEvent` handles them, so a new action needs
-  both (`ACTIONS` and `_action_for`).
+- Preview: the keys under "All keys" in the player are only shown there; `keyPressEvent` handles them, so a new action
+  needs both (`ACTIONS` and `_action_for`).
 - Two clipdump windows open if the first one does not answer for 10 seconds (`single.py`).
 - A dropped folder is refused; only files with a known video extension are taken.
 - A very long folder path without spaces (about 130 characters) is cut off on the Summary.

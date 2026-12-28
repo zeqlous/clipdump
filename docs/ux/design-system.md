@@ -58,7 +58,7 @@ Segoe UI, sizes in px at 100% scaling (Qt scales them with Windows).
 | Body | 14 | 400 | Everything else, table cells |
 | Small | 12 | 400 (600 in table headers) | Captions and help, never the only place for something important |
 
-Wording: sentence case, no `(s)`, plain words (see the word list in [proposal.md](proposal.md)).
+Wording: sentence case, no `(s)`, plain words (see the word list in [proposal.md](../history/v0.5-proposal.md)).
 Dates as `2026-12-09 22:14`.
 
 ## Color

@@ -74,18 +74,25 @@ def prepare_output(final: Path, inputs: Iterable[Path]) -> Path:
     return partial
 
 
+VIDEO_START_TOLERANCE = 0.5  # seconds; B-frames alone make it up to about 0.2
+
+
 def verify_new_file(
     output: Path,
     *,
     expected_duration: float,
     expected_audio: int,
     duration_tolerance: float = 0.5,
+    check_video_start: bool = False,
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
     cancel: CancelToken | None = None,
 ) -> VerifyReport:
     """The checks every new file must pass: readable, duration within tolerance, the expected
     number of audio tracks, and a full decode without errors. Cheapest first.
+
+    `check_video_start` also refuses a file whose picture begins later than its sound: a copy
+    that missed its first keyframe has the right length, but no picture until the next one.
     """
     checks: list[Check] = []
     try:
@@ -95,6 +102,10 @@ def verify_new_file(
     checks.append(Check("probe", True, "output is readable"))
     checks.append(check_duration(expected_duration, info.duration, duration_tolerance))
     checks.append(check_audio(expected_audio, len(info.audio_streams)))
+    if check_video_start:
+        late = (info.video.start_time or 0.0) - info.start_time
+        detail = f"the picture starts {late:.2f}s into the file"
+        checks.append(Check("video start", late <= VIDEO_START_TOLERANCE, detail))
     if not all(c.passed for c in checks):
         return VerifyReport(tuple(checks))
     decoded = decode_video(output, ffmpeg=ffmpeg, cancel=cancel)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+import shutil
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,7 @@ from clipdump.core.outputs import OUTPUT_TAG
 from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.probe import probe
 from clipdump.core.trim import (
+    Keyframe,
     build_trim_command,
     check_range,
     parse_keyframes,
@@ -55,30 +58,44 @@ def test_parse_keyframes_keeps_only_keyframes_relative_to_the_file_start() -> No
             {"pts_time": "10.500000", "flags": "K__"},
             {"pts_time": "10.533333", "flags": "___"},
             {"pts_time": "N/A", "flags": "K__"},
-            {"pts_time": "11.500000", "flags": "K_"},
+            {"pts_time": "11.500000", "dts_time": "11.400000", "flags": "K_"},
         ]
     }
-    assert parse_keyframes(data, file_start=10.5) == [0.0, 1.0]
+    assert parse_keyframes(data, file_start=10.5) == [Keyframe(0.0), Keyframe(1.0, 0.1)]
     assert parse_keyframes({}) == []
 
 
 def test_snap_to_keyframe() -> None:
-    keyframes = [0.0, 2.0, 4.0]
-    assert snap_to_keyframe(keyframes, 3.9) == 2.0
-    assert snap_to_keyframe(keyframes, 4.0) == 4.0
-    assert snap_to_keyframe(keyframes, 3.9999999) == 4.0  # rounding in the stored times
-    assert snap_to_keyframe([1.0], 0.5) is None
+    keyframes = [Keyframe(0.0), Keyframe(2.0), Keyframe(4.0, 0.1)]
+    assert snap_to_keyframe(keyframes, 3.9) == Keyframe(2.0)
+    assert snap_to_keyframe(keyframes, 4.0) == Keyframe(4.0, 0.1)
+    assert snap_to_keyframe(keyframes, 3.9999999) == Keyframe(
+        4.0, 0.1
+    )  # rounding in the stored times
+    assert snap_to_keyframe([Keyframe(1.0)], 0.5) is None
 
 
 def test_copy_command_is_lossless_and_tagged() -> None:
     cmd = build_trim_command(Path("in.mp4"), Path("out.mp4"), 2.0, 5.0, source_codec="h264")
     assert "-tag:v" not in cmd  # only HEVC has one
     assert arg_after(cmd, "-c") == "copy"
-    assert float(arg_after(cmd, "-ss")) == pytest.approx(2.001)  # nudged onto the keyframe
-    assert float(arg_after(cmd, "-t")) == pytest.approx(3.0)
+    assert float(arg_after(cmd, "-ss")) == pytest.approx(1.995)  # just before the keyframe,
+    assert arg_after(cmd, "-copypriorss") == "0"  # and nothing from before that is kept
+    assert float(arg_after(cmd, "-t")) == pytest.approx(3.005)  # still ends at 5.0
     assert arg_after(cmd, "-map_chapters") == "-1"
     assert arg_after(cmd, "-metadata").startswith(f"{OUTPUT_TAG}=trim ")
     assert cmd[-1] == str(partial_path(Path("out.mp4")))
+
+
+def test_a_cut_from_the_very_start_does_not_drop_anything() -> None:
+    cmd = build_trim_command(Path("in.mkv"), Path("o.mkv"), 0.0, 5.0, source_codec="h264")
+    assert float(arg_after(cmd, "-ss")) == 0 and "-copypriorss" not in cmd
+
+
+@pytest.mark.parametrize(("lead", "seek"), [(0.1, 1.995), (0.2, 1.995 - (0.2 - 3 / 23))])
+def test_a_long_lead_seeks_further_back(lead: float, seek: float) -> None:
+    cmd = build_trim_command(Path("in.ts"), Path("o.mp4"), 2.0, 5.0, source_codec="hevc", lead=lead)
+    assert float(arg_after(cmd, "-ss")) == pytest.approx(seek, abs=1e-5)
 
 
 def test_precise_command_reencodes_from_the_exact_start() -> None:
@@ -122,6 +139,54 @@ def test_lossless_trim_snaps_to_the_previous_keyframe(
     assert not partial_path(final).exists()
     after = clip_keyframes.stat()
     assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+
+def frame_hashes(path: Path) -> list[str]:
+    cmd = ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough"]
+    done = subprocess.run([*cmd, "-f", "framemd5", "-"], capture_output=True, text=True, timeout=60)
+    return [x.split(",")[-1].strip() for x in done.stdout.splitlines() if not x.startswith("#")]
+
+
+X264_B = ["-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-g", "60"]
+X265_B = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params"]
+X265_B += ["log-level=error:keyint=60:bframes=3"]  # open GOPs, and stored far ahead
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("suffix", [".mp4", ".mkv", ".ts", ".flv"])
+@pytest.mark.parametrize("video", [X264_B, X265_B], ids=["h264", "hevc"])
+def test_a_lossless_cut_with_b_frames_starts_at_its_keyframe(
+    tmp_path: Path, make_clip: Callable[..., Path], suffix: str, video: list[str]
+) -> None:
+    source = make_clip(
+        tmp_path / f"clip{suffix}", duration=8.0, size="320x240", audio_tracks=1, video_args=video
+    )
+    frames = frame_hashes(source)
+    # `.ts` and `.flv` start a moment late, so 4.5 is after the keyframe of frame 120 in all.
+    result = trim(source, tmp_path / "cut.mp4", 4.5, 7.0)
+    assert result.start == pytest.approx(4.0, abs=0.05)
+    cut = frame_hashes(tmp_path / "cut.mp4")
+    assert cut[:80] == frames[120:200]
+    out = probe(tmp_path / "cut.mp4")
+    assert out.duration == pytest.approx(3.0, abs=0.25)
+    assert (out.video.start_time or 0) - out.start_time < 0.25  # with its sound
+
+
+@pytest.mark.slow
+def test_a_cut_whose_picture_starts_late_is_not_kept(
+    tmp_path: Path, make_clip: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its length is right and it decodes without errors, so no other check would object."""
+    late = make_clip(tmp_path / "late.mkv", duration=4.0, size="320x240", video_delay=1.0)
+    source = make_clip(tmp_path / "clip.mkv", duration=8.0, size="320x240", video_args=X264_B)
+
+    def missed(cmd: list[str], on_progress: object = None, **_: object) -> None:
+        shutil.copyfile(late, cmd[-1])
+
+    monkeypatch.setattr(trim_module, "run_ffmpeg", missed)
+    with pytest.raises(JobError, match=r"video start: the picture starts 1\.0"):
+        trim(source, tmp_path / "cut.mkv", 2.0, 7.0)
+    assert not (tmp_path / "cut.mkv").exists()
 
 
 @pytest.mark.slow

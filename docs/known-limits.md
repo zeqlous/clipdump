@@ -76,8 +76,11 @@ Read the sections for the modules you are changing.
   decoder settings of an MPEG-TS source only once. `.ts` clips with different settings are therefore joined without
   the tag (`compile.copy_tags`) and stay `hev1`. A `.ts` whose settings change halfway fails the decode check of a
   lossless cut to MP4; cut it to `.mkv` instead.
-- A lossless cut of an MKV or `.ts` clip with B-frames often fails its check, and nothing is kept: in these containers
-  ffmpeg starts such a copy a keyframe too early. `--precise` works. Seeking 3/23 s later helps but is not enough.
+- ffmpeg's seek for a lossless cut is not exact outside MP4/MOV: with B-frames it lands a keyframe early.
+  `trim.build_trim_command` therefore drops what comes before the keyframe (`-copypriorss 0`). Don't replace this with
+  an `-ss` after `-i`: ffmpeg then drops the wanted keyframe too, and the picture starts late in a file of the right
+  length (the `video start` check). H.264 with open GOPs still fails the decode check, and so do
+  some 120 fps cuts from `.ts` to `.mkv` (MKV rounds times to 1 ms); `--precise` works.
 - `compile --max-size` on mismatched clips encodes twice (normalise, then export).
 
 ## Replace, restore, purge (`quarantine.py`)

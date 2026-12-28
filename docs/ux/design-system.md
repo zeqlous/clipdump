@@ -1,4 +1,4 @@
-# Design system for v0.5
+# Design system
 
 One set of rules for every page. The pages follow exactly these values; `tests/gui/test_theme.py`
 and the layout tests hold them to it.
@@ -11,7 +11,8 @@ our palette. The Windows 11 style is what paints every selected cell as its own 
 takes its colors from the PC, so contrast could not be promised. Cost: the app no longer picks up
 your Windows accent color. It follows the Windows light/dark setting, also while running.
 
-Colors exist only in `theme.py`. No page sets a color, margin or font size of its own.
+Colors exist only in `theme.py`. No page sets a color or font size of its own. Spacing
+comes from the constants in `theme.py`; only a few fields get a fixed width where they are made.
 
 ## Spacing: 8 px grid
 
@@ -95,7 +96,7 @@ Contrast, calculated for every background the color is used on (worst case shown
 
 Two deliberate exceptions, both allowed by WCAG: disabled controls, and the gray "rest" part of a
 size bar (its value is always printed beside it). The two chart colors also pass a color-blindness
-check in both themes, and a unit test will keep the table above true.
+check in both themes, and `tests/gui/test_theme.py` keeps the table above true.
 
 **Color never carries a meaning alone.** A status is always a word. Error red is only for things
 that need you.

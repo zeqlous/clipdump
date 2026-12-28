@@ -107,7 +107,8 @@ Pattern everywhere: a pure layer (parse/build/decide) plus a thin subprocess or 
 - Replace and the retention purge ask only through the core's callback, answered by `gui/confirm.py` via
   `ConfirmBridge`. Never add a way around the typed word.
 - Looks come from `theme.py`, `controls.py` and `table.py` only (`docs/ux/design-system.md`): no colors, fonts or
-  pixel sizes in pages (`tests/gui/test_theme.py`). Drop-downs come from `controls.combo` only. Zeros show as `0`.
+  style sheets in pages (`tests/gui/test_theme.py`), and spacing only by the constants in `theme.py`. Drop-downs come
+  from `controls.combo` only. Zeros show as `0`.
 - No text may be cut: `support.cut_texts` runs over every page and dialog at the smallest window size, light and
   dark, and `test_gui_layout.py` walks every page state at the default size. Add new pages, states and dialogs.
 - After anything that changes files, emit `session.library_changed`; every page listens to it.

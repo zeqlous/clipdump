@@ -63,7 +63,6 @@ HINTS = {  # what the line under the controls says about the thing the pointer i
     "zoom_out": "Show more of the clip. Key: -",
     "zoom_in": "Show less of the clip, larger. Key: +",
 }
-NO_KEY = Qt.KeyboardModifier.NoModifier
 
 # "All keys", in order: (name, label, key shown). None is a separator.
 ACTIONS: tuple[tuple[str, str, str] | None, ...] = (

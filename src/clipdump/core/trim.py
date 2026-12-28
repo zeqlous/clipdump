@@ -186,7 +186,9 @@ def find_keyframe(info: MediaInfo, start: float, *, ffprobe: str = "ffprobe") ->
         snapped = snap_to_keyframe(keyframes, start)
         if snapped is not None:
             return snapped._replace(time=max(snapped.time, 0.0))
-    raise JobError(f"{info.path}: no keyframe found before {format_time(start)}; try --precise")
+    raise JobError(
+        f"{info.path}: no keyframe found before {format_time(start)}; try a precise cut (--precise)"
+    )
 
 
 def trim(
@@ -249,9 +251,8 @@ def trim(
             cancel=hooks.cancel,
         )
         if not report.passed:
-            hint = (
-                "" if precise is not None else " (a lossless cut may not work here; try --precise)"
-            )
+            advice = " (a lossless cut may not work here; try a precise cut, --precise)"
+            hint = advice if precise is None else ""
             raise JobFailed(f"verification failed: {report.summary()}{hint}")
         size = partial.stat().st_size
         try:

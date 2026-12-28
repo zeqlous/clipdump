@@ -27,13 +27,13 @@ from clipdump.core.hwdetect import HardwareReport, detect_encoders, resolve_enco
 from clipdump.core.lock import output_lock
 from clipdump.core.overview import FileState, FileStatus, for_preset, work_in
 from clipdump.core.presets import Encoder, Preset, get_preset
-from clipdump.core.quarantine import MoveResult, PurgeReport, log_to_vault, purge
+from clipdump.core.quarantine import PurgeReport, purge
 from clipdump.core.scan import VideoFile
 from clipdump.core.units import format_duration, format_size
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.core.verify import VerifyOptions
 from clipdump.gui import dialogs
-from clipdump.gui.clip_actions import ClipActions, Targets, targets_of
+from clipdump.gui.clip_actions import ClipActions, Targets, log_moves, targets_of
 from clipdump.gui.controls import (
     Choice,
     ElidedText,
@@ -113,13 +113,6 @@ def detect(_token: CancelToken, _report: Report) -> HardwareReport:
     return detect_encoders()  # cached for the whole session after the first call
 
 
-def _log_purge(out_dir: Path, results: list[MoveResult]) -> None:
-    vault_path = default_vault_path(out_dir)
-    if results and vault_path.is_file():
-        with Vault.open(vault_path) as vault:
-            log_to_vault(vault, out_dir, "purge", results)
-
-
 def run_compress(request: Request, token: CancelToken, report: Report) -> BatchResult:
     """What the Start and Preview buttons run. Mirrors `clipdump compress`: check the folders
     before creating anything, run the user's retention purge (real runs only), open the vault,
@@ -147,7 +140,7 @@ def _run_locked(
         removed = [r for r in purged.results if r.ok]
         if purged.results:
             report(("purged", purged))
-        _log_purge(request.out_dir, removed)
+        log_moves(request.out_dir, "purge", removed)
 
     options = BatchOptions(
         encode=EncodeOptions(preset, encoder, request.audio),

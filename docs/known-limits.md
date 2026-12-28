@@ -105,9 +105,10 @@ Read the sections for the modules you are changing.
 ## Vault (`vault.py`)
 - Files are keyed by path, size and mtime: a moved or renamed source is forgotten.
 - Schema changes go in a new `MIGRATIONS` entry; never edit a released one.
-- Quarantine events are logged as runs whose `preset` is the action (`replace`/`restore`/`purge`), with outcome
-  statuses `replaced`/`restored`/`purged`. An Undo that was given up is an `undo` run with `undo-given-up`: a run with
-  an unknown `preset` counts as a compress run. No schema change was made for v0.3.
+- Quarantine events are logged as runs whose `preset` is the action (`replace`/`restore`/`purge`/`undo`), with
+  outcome statuses `replaced`/`restored`/`purged`/`undone`, or `<action>-failed`. An Undo that was given up is an
+  `undo` run with `undo-given-up`: a run with an unknown `preset` counts as a compress run. No schema change was made
+  for v0.3.
 
 ## CLI (`cli.py`)
 - Print text through `cli.escape`, never Rich's own: that one loses a backslash before `[`.

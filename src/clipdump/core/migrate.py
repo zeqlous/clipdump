@@ -38,12 +38,13 @@ from typing import Any
 from clipdump.core.cancel import CancelToken, check
 from clipdump.core.claims import Claims, slot
 from clipdump.core.lock import output_lock
-from clipdump.core.outputs import OUTPUT_TAG, move_new
+from clipdump.core.outputs import is_compress_output, move_new
 from clipdump.core.paths import (
     SYSTEM_DIRS,
     is_video,
     output_filename,
     path_key,
+    remove_empty,
     write_json_atomically,
 )
 from clipdump.core.probe import ProbeError, probe
@@ -335,7 +336,7 @@ def _videos(out: Path) -> Iterator[Path]:
 def _has_tag(copy: Path) -> bool:
     """Did compress make this video? For a copy whose original is gone."""
     try:
-        return probe(copy).tags.get(OUTPUT_TAG, "").startswith("compress")
+        return is_compress_output(probe(copy))
     except ProbeError:
         return False
 
@@ -384,7 +385,10 @@ def apply(plan: MovePlan, *, on_move: OnMove | None = None) -> MoveReport:
         if journal_path(out).exists():
             raise MigrationError("an earlier update was interrupted: finish or undo that first")
         if undo_journal_path(out).exists():
-            raise MigrationError("an Undo was not finished: run `clipdump undo --resume` first")
+            raise MigrationError(
+                "an Undo was not finished: finish it first, in the app or "
+                "with `clipdump undo --resume`"
+            )
         if _recorded(out) != plan.before:
             raise MigrationError("the folders were changed since this was planned; try again")
         if not plan.moves:
@@ -456,7 +460,7 @@ def _move_all(out: Path, moves: list[Move], on_move: OnMove | None) -> tuple[int
         else:
             problems.append(Left(move.old, why))
     for folder in {m.old.parent for m in moves}:
-        _remove_empty(out, folder)
+        remove_empty(out / folder, out)
     return moved, tuple(problems)
 
 
@@ -483,16 +487,6 @@ def _is_file_of(path: Path, move: Move) -> bool:
     except OSError:
         return False
     return (stat.st_size, stat.st_mtime_ns) == (move.size, move.mtime_ns)
-
-
-def _remove_empty(out: Path, folder: Path) -> None:
-    """Tidy folders that the move emptied. Only ever removes empty ones, never `out`."""
-    while folder.parts:
-        try:
-            (out / folder).rmdir()
-        except OSError:
-            return
-        folder = folder.parent
 
 
 def _finish(out: Path, layout: Layout) -> None:

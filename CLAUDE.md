@@ -3,14 +3,13 @@
 Open-source (MIT), free Windows tool that compresses, trims and organizes large libraries of gameplay clips. Author:
 zeqlous (amateur SWE; learning project: keep code readable, explain non-obvious decisions in 2-3 sentences).
 
-**Read docs/product.md in every run** (who the app is for, UX principles).
-
-## Scope
-- v0.7.0 is finished. **Next, v0.8:** `docs/v0.8-proposal.md`, state in `docs/v0.8-progress.md`.
-- The repo is public (`zeqlous/clipdump`). Commit with the GitHub no-reply address, never a personal one, and never
-  push commits from a clone made before 2026-12-27 or from the private backup `clipdump-old`: the history was rewritten.
-- While a version is being built, its files are `docs/vX.Y-*.md`; when it is finished they move to
-  `docs/history/`. Versions and later ideas: `ROADMAP.md`.
+## Where to look
+- `docs/product.md`: who the app is for, and its UX principles. Read it before changing anything a user sees or does.
+- `docs/known-limits.md`: read the sections for the modules you touch before changing them.
+- `docs/ux/design-system.md`: read it before GUI work.
+- `ROADMAP.md`: versions and later ideas. **Now: v0.8**, `docs/v0.8-proposal.md`, state in `docs/v0.8-progress.md`.
+- `docs/history/`: files of finished versions (`docs/vX.Y-*.md` move there). Not current; only for why something was
+  decided.
 
 ## Environment
 - Windows 10/11, PowerShell, Python 3.12, venv `.venv` (activate first), FFmpeg/ffprobe 9.1 on PATH.
@@ -20,9 +19,8 @@ zeqlous (amateur SWE; learning project: keep code readable, explain non-obvious 
   `C:\clipdump-test\scratch`. Both only when the user gives those paths in the conversation (invariant 11).
 
 ## Stack and layout
-Python 3.12, hatchling, Typer + Rich, stdlib `sqlite3`, PySide6 (extra `gui`, also in `dev`) with QtMultimedia,
-pytest (+ qt, timeout), ruff, pyright, pyinstaller (extra `build`, only for the exe). ffmpeg/ffprobe by subprocess
-only. **Ask before adding any dependency.**
+Python 3.12, Typer + Rich, stdlib `sqlite3`, PySide6 with QtMultimedia; ffmpeg/ffprobe by subprocess only. The rest is
+in `pyproject.toml`. **Ask before adding any dependency.**
 
 ```
 src/clipdump/cli.py   Typer app; thin client
@@ -129,39 +127,35 @@ Pattern everywhere: a pure layer (parse/build/decide) plus a thin subprocess or 
   (they record and answer "cancelled"), fails the test on any real modal and makes stdin raise. New dialog
   functions go into that stub list. Offscreen screenshots need `QT_QPA_FONTDIR=C:\Windows\Fonts`.
 
-## Token and time budget
-- A version is split into runs: a design proposal (Opus, plan only), one run per phase (Sonnet), a sabotage review.
-  Each run starts with /clear and continues from `docs/vX.Y-progress.md`. Core changes that affect where files go
-  get their own run, separate from UI work.
-- **Each run has one stop point: commit, push, report, stop.** Never continue into the next phase.
-- Read only files the current task needs; search code instead of reading whole files; never read `docs/history/`
-  unless asked.
-- **Never use subagents or Task agents.** Sabotage checks run in the main session from a ready list (guard, file,
-  test file) and a runner script that breaks one guard, runs only that test file, restores the file and prints one
-  line. No reading docs or diffs for it.
-- **Every pytest call gets a hard time limit** (one file 3 min, fast suite 10 min, full 20 min; `tools/check.py`
-  limits each of its parts itself). A run that hits it is stopped and the stuck test fixed or reported, never waited on.
-- No screenshots or image review unless the author asks; layout is checked by the tests and by the author.
-- Reports are short: what changed, decisions for the author, test results, "Needs human testing". No restating
-  the plan.
-
 ## Workflow
-- Work on a branch per feature (`git switch -c v0.2-vault`); never commit to `main`. Small, logical commits.
-- Before every commit, fix until clean: `ruff format . ; ruff check . ; pyright ; pytest -m "not slow"`.
-  (or `python tools/check.py --fast`, the same in parallel).
-- **Before every push: `python tools/check.py`**, everything including the slow tests, about two minutes. Push only
-  when it says "All good.". CI is a short second check on a clean machine: it leaves out the slow tests, which only run
-  there when started by hand (Actions > CI > Run workflow > full).
+- **Design first** for anything that touches an invariant, the CLI's public behavior or the vault schema: propose it
+  and wait for approval.
+- A version is built in the phases of its proposal, one branch per phase, never on `main`. Core changes that affect
+  where files go get their own phase, separate from UI work. When a phase is done: update `docs/vX.Y-progress.md`,
+  commit, push, report, and stop, so the author can review it before the next one.
+- A version ends with a sabotage review: break one guard at a time, check that its test fails, restore the file.
 - Write tests alongside code. Mark a test `slow` when it encodes or decodes real video. Hardware tests must skip
   when no encoder works.
-- For anything that touches an invariant, the CLI's public behavior or the vault schema: propose the design first
-  (plan mode) and wait for approval.
-- Before changing code, read the `docs/known-limits.md` sections for the modules you touch.
-- Keep README.md, ROADMAP.md, docs/known-limits.md and this file in sync with what you change.
-- Product feedback from the author goes into `docs/product.md` in the same run.
+- Keep README.md, ROADMAP.md, docs/known-limits.md and this file in sync with what you change. Product feedback from
+  the author goes into `docs/product.md`.
 - Examples use neutral, varied game names (docs, UI text, tests); no single game stands for "a game". A test uses a
   real file's name only if it needs that file.
-- A finished feature's report has a **"Needs human testing"** list: exact PowerShell commands to run on real clips
-  and the expected output (tests cannot press Ctrl+C or prove QSV on real hardware).
-- A run that changes the GUI ends its report with a short self-check against docs/product.md's UX principles, page
-  by page, naming anything the author may find unclear (text only).
+
+## Checks
+- While working, run the test files of what you change.
+- Before every commit: `ruff format .`, then `python tools/check.py --fast` (format, lint, types, all tests but the
+  slow ones). Small, logical commits.
+- **Before every push: `python tools/check.py`**, everything including the slow tests, about two minutes. Push only
+  when it says "All good.". CI leaves the slow tests out unless it is started by hand with `full`.
+- A test that hangs is a bug to fix or report, not to wait for: pytest stops one after 300 s, `check.py` a whole part.
+- Check GUI changes against the UX principles in docs/product.md. Offscreen screenshots are fine; ask before opening
+  a window or capturing the screen, the author may be using the PC.
+
+## Reports
+What changed, test results, decisions for the author, and what in the GUI they may find unclear. A finished feature
+also has a **"Needs human testing"** list: exact PowerShell commands to run on real clips and the expected output
+(tests cannot press Ctrl+C or prove QSV on real hardware).
+
+## Public repo
+`zeqlous/clipdump` is public. Commit with the GitHub no-reply address, never a personal one. Never push commits from a
+clone made before 2026-12-27 or from the private backup `clipdump-old`: the history was rewritten.

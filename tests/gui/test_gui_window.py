@@ -132,7 +132,9 @@ def window(qtbot: QtBot, session: Session) -> Iterator[MainWindow]:
     made.show()
     made.open_area(Area.STORAGE)
     yield made
-    made.close()
+    # A window that still has work running refuses to close, and then nobody waits for its threads:
+    # Qt ends the whole process if one is still running when Python closes.
+    assert made.close()
 
 
 def highlighted(window: MainWindow) -> list[NavButton]:
@@ -234,6 +236,7 @@ def test_the_longest_work_line_fits(qapp: QApplication, window: MainWindow, dark
         assert cut_texts(window.sidebar) == [], area
     for step in (Step.REVIEW, Step.COMPRESS, Step.FREE):
         window.session.set_running(step, None)
+    window.session.set_clip_job("")
 
 
 def test_arrows_move_the_ring_and_enter_opens(qtbot: QtBot, window: MainWindow) -> None:

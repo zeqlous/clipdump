@@ -23,7 +23,7 @@ concurrency:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: ${{ inputs.full && 25 || 10 }}
+    timeout-minutes: ${{ inputs.full && 25 || 15 }}  # usually 6 to 9 without the slow tests
     steps:
       - uses: actions/checkout@v4
 

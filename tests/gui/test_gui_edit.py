@@ -443,10 +443,15 @@ def test_a_new_time_does_not_lay_the_page_out_again(
     page.resize(880, 720)
     page.show()
     player._duration_changed(3_600_000)  # an hour: the longest text the label gets
-    qtbot.wait(50)
-    size = player.time_label.size()
+    settle(qtbot, page)
     spy = LayoutRequests()
     qapp.installEventFilter(spy)
+    for _ in range(100):  # on a slow PC the page is still being laid out for the first time
+        spy.count = 0
+        qtbot.wait(20)
+        if spy.count == 0:
+            break
+    size = player.time_label.size()
     for ms in (1, 9_999, 61_000, 3_599_999):
         player._show_position(ms)
         QApplication.processEvents()

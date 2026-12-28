@@ -205,7 +205,10 @@ class Dialog(QDialog):
 class CloseDialog(Dialog):
     """Asked before the app closes while something runs. Enter and Esc both keep it running."""
 
-    def __init__(self, running: list[str], parent: QWidget | None = None) -> None:
+    def __init__(
+        self, running: list[str], parent: QWidget | None = None, *, undoing: bool = False
+    ) -> None:
+        waits = "An Undo is not stopped but finished first, so closing can take a moment."
         self.keep_button = button("Keep running", kind="primary")
         self.close_button = button("Close anyway")
         super().__init__(
@@ -216,6 +219,7 @@ class CloseDialog(Dialog):
                 "your originals are safe. You can start it again later.",
                 wrap=True,
             ),
+            *([text(waits, wrap=True)] if undoing else []),
             buttons=(self.close_button, self.keep_button),
             parent=parent,
         )
@@ -224,9 +228,10 @@ class CloseDialog(Dialog):
         self.close_button.clicked.connect(self.accept)
 
 
-def ask_close(parent: QWidget | None, running: list[str]) -> bool:
-    """`running`: a line for each thing that runs. True: close and stop them."""
-    return CloseDialog(running, parent).exec() == QDialog.DialogCode.Accepted
+def ask_close(parent: QWidget | None, running: list[str], *, undoing: bool = False) -> bool:
+    """`running`: a line for each thing that runs. True: close and stop them. `undoing`: an Undo is
+    one of them, which closing waits for."""
+    return CloseDialog(running, parent, undoing=undoing).exec() == QDialog.DialogCode.Accepted
 
 
 def run(dialog: QDialog) -> None:

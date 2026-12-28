@@ -4,6 +4,7 @@ here: the right questions are asked, their answers are what the core gets, and t
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -12,13 +13,14 @@ from pytestqt.qtbot import QtBot
 
 from clipdump.core import undo as core_undo
 from clipdump.core.overview import FileState
-from clipdump.core.quarantine import MoveResult
+from clipdump.core.quarantine import Entry, MoveResult, State
 from clipdump.core.sources import Kind, Layout, load_layout, save_layout
 from clipdump.core.undo import UndoItem, UndoPlan
 from clipdump.gui import clip_actions, dialogs, undo_dialogs
 from clipdump.gui.main_window import MainWindow
 from clipdump.gui.pages.overview import OverviewPage
 from clipdump.gui.session import Session
+from clipdump.gui.steps import Step
 
 from .conftest import Shown
 from .support import cut_texts, make_names, settle, texts
@@ -132,7 +134,7 @@ def test_undo_asks_and_hands_on_the_answers(
     settle(qtbot, window.overview)
     assert done == ([] if ran is None else [ran])
     assert asked == ["undo", *(["forever"] if yes and no_bin else [])]
-    assert not actions.busy
+    assert not actions.busy and session.undoing is None
     assert [t for t in shown.titles() if t.startswith("Done")] == (["Done: 1 clip"] if yes else [])
 
 
@@ -200,3 +202,93 @@ def test_the_dialog_says_what_goes_back_and_what_is_removed(qtbot: QtBot, tmp_pa
     said = texts(dialog)
     assert "Removed: 1 compressed copy" in said and "No original is ever deleted" in said
     assert dialog.table.shown(tmp_path / "a.mp4")[-2:] == ["stays", "5 B"]
+
+
+def an_entry(state: State) -> Entry:
+    return Entry(
+        id="1", original="a", quarantined="b", replacement="c", output="d", original_bytes=1,
+        replacement_bytes=1, original_mtime_ns=0, replaced_at="", state=state,
+    )  # fmt: skip
+
+
+def test_giving_up_does_not_say_that_it_was_undone(
+    qtbot: QtBot,
+    window: MainWindow,
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    shown: Shown,
+) -> None:
+    back = MoveResult(Path("a.mp4"), True, "stays there", an_entry(State.RESTORED))
+    still = MoveResult(Path("b.mp4"), True, "as before", an_entry(State.REPLACED))
+    stuck = MoveResult(Path("c.mp4"), False, "in the way", an_entry(State.REPLACED))
+    logged: list[str] = []
+    monkeypatch.setattr(clip_actions, "log_moves", lambda _o, action, _r: logged.append(action))
+    monkeypatch.setattr(clip_actions, "is_unfinished", lambda _out: True)
+    monkeypatch.setattr(
+        undo_dialogs, "ask_unfinished", lambda _w, _o: undo_dialogs.Unfinished.GIVE_UP
+    )
+    for results in ([back, still, still], [stuck], []):
+        monkeypatch.setattr(clip_actions, "cancel_undo", lambda _out, r=results: r)
+        window.overview.ticked.offer_unfinished()
+        settle(qtbot, window.overview)
+    assert logged == ["undo --cancel"] * 3 and session.undoing is None
+    assert shown.titles() == ["Undo given up"] * 3
+    said = [str(m) for m in shown.messages]
+    assert "1 original is back in its place and stays there." in said[0]
+    assert "2 clips are still replaced, as before." in said[0]
+    assert "c.mp4: in the way" in said[1] and "1 clip is still replaced" in said[1]
+    assert "Nothing more was removed." in said[2] and "Compressing would" not in "".join(said)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_running_undo_is_announced_until_it_ends(
+    qtbot: QtBot,
+    window: MainWindow,
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    shown: Shown,
+    fails: bool,
+) -> None:
+    out = session.out_dir
+    assert out is not None
+    going = threading.Event()
+
+    def undo(_plan: UndoPlan, **_answers: object) -> list[MoveResult]:
+        assert going.wait(30)
+        if fails:
+            raise core_undo.UndoError("the drive is gone")
+        return []
+
+    monkeypatch.setattr(clip_actions, "plan_undo", lambda *_a: a_plan(out))
+    monkeypatch.setattr(clip_actions, "undo", undo)
+    monkeypatch.setattr(undo_dialogs, "ask_undo", lambda _w, _p: True)
+    window.overview.games.set_checked([window.overview.games.rows[0].key])
+    window.overview.ticked.undo()
+    try:
+        qtbot.waitUntil(lambda: session.undoing is Step.REVIEW)
+        assert session.library_work() == ["Review library: Undoing..."]
+        assert "Undoing..." in texts(window.steps[Step.REVIEW])
+        session.set_running(Step.REVIEW, "Scanning...")  # other work of the page comes and goes
+        session.set_running(Step.REVIEW, None)
+        assert session.library_work() == ["Review library: Undoing..."]
+        monkeypatch.setattr(clip_actions, "is_unfinished", lambda _out: True)  # as its journal says
+        for actions in (window.overview.ticked, window.compress.ticked, window.free.ticked):
+            assert not actions.exclude_button.isEnabled() and not actions.undo_button.isEnabled()
+            actions.offer_unfinished()
+        assert shown.called("ask_unfinished") == []  # it was not cut short: it is running
+        assert not window.close()  # it asks, and the answer is "keep running"
+        assert len(shown.called("ask_close")) == 1
+    finally:
+        going.set()
+        settle(qtbot, window.overview)
+    assert session.undoing is None and session.library_work() == []
+    qtbot.waitUntil(window.free.ticked.exclude_button.isEnabled)  # on the other pages too
+    assert len(shown.errors) == (1 if fails else 0)
+
+
+def test_closing_says_that_it_waits_for_an_undo(qtbot: QtBot) -> None:
+    for undoing in (False, True):
+        dialog = dialogs.CloseDialog(["Review library: Undoing..."], undoing=undoing)
+        qtbot.addWidget(dialog)
+        dialog.show()
+        assert ("finished first" in texts(dialog)) is undoing and cut_texts(dialog) == []

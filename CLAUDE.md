@@ -114,8 +114,8 @@ Pattern everywhere: a pure layer (parse/build/decide) plus a thin subprocess or 
 - Two areas that never share a sidebar: Storage optimization and Clip editing (`sidebar.Area`). Clip editing needs
   no library and has its own quality and encoder. Exactly one sidebar entry is highlighted, the open page; badges
   are outlines, never filled. Home belongs to neither and has no sidebar.
-- Work that takes long is announced with `session.set_running` or `set_clip_job`: the other area, Home and the
-  question before closing read it. Dropped files are only ever taken as a copy.
+- Work that takes long is announced with `session.set_running`, `set_undoing` or `set_clip_job`: the other area,
+  Home and the question before closing read it. Dropped files are only ever taken as a copy.
 - One library (`session.out_dir`). Pages ask the window for another page through `step_wanted`; step states come
   from `session.steps`, never worked out in a page.
 - The app never scans on its own (not at launch, not when a page or folder is opened). It scans when the user asks

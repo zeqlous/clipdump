@@ -393,7 +393,7 @@ def test_closing_while_something_runs_asks_first(
     assert not window.close() and window.isVisible()  # the stub answers "keep running"
     asked = shown.called("ask_close")
     assert asked == [(["Compress: 212 of 1,386 done", "Clip editing: encoding, 45%"],)]
-    monkeypatch.setattr(dialogs, "ask_close", lambda _w, _r: True)
+    monkeypatch.setattr(dialogs, "ask_close", lambda _w, _r, **_k: True)
     event = QCloseEvent()
     window.closeEvent(event)
     assert event.isAccepted()

@@ -28,12 +28,14 @@ from clipdump.core.undo import (
     is_unfinished,
     plan_undo,
     resume_undo,
+    still_replaced,
     undo,
 )
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.gui import dialogs, undo_dialogs
 from clipdump.gui.controls import button, row, text
 from clipdump.gui.pages.base import Page
+from clipdump.gui.steps import Step
 from clipdump.gui.tasks import Report
 from clipdump.gui.undo_dialogs import Unfinished
 from clipdump.gui.words import plural
@@ -85,10 +87,38 @@ def run_undo(plan: UndoPlan, permanent: bool, _t: CancelToken, _r: Report) -> li
     return results
 
 
-def finish_undo(out_dir: Path, answer: Unfinished, _t: CancelToken, _r: Report) -> list[MoveResult]:
-    results = resume_undo(out_dir) if answer is Unfinished.FINISH else cancel_undo(out_dir)
+def finish_undo(out_dir: Path, _t: CancelToken, _r: Report) -> list[MoveResult]:
+    results = resume_undo(out_dir)
     log_moves(out_dir, "undo", results)
     return results
+
+
+def give_up_undo(out_dir: Path, _t: CancelToken, _r: Report) -> list[MoveResult]:
+    results = cancel_undo(out_dir)
+    log_moves(out_dir, "undo --cancel", results)
+    return results
+
+
+def given_up_text(results: Sequence[MoveResult]) -> str:
+    """What giving up an Undo left behind. Copies removed before it was cut short stay removed."""
+    replaced = sum(1 for r in results if still_replaced(r))
+    back = len(results) - replaced
+    words = ["Nothing more was removed."]
+    if back:
+        put = "is back in its place and stays" if back == 1 else "are back in their place and stay"
+        words.append(f"{plural(back, 'original')} {put} there.")
+    if replaced:
+        verb = "is" if replaced == 1 else "are"
+        words.append(f"{plural(replaced, 'clip')} {verb} still replaced, as before.")
+    return " ".join(words)
+
+
+def _listed(results: Sequence[MoveResult]) -> list[str]:
+    """What went wrong, a line for each clip."""
+    problems = [f"{r.path}: {r.detail}" for r in results if not r.ok]
+    if len(problems) > 20:
+        problems = [*problems[:20], f"... and {len(problems) - 20:,} more"]
+    return problems
 
 
 # --- The row ------------------------------------------------------------------------------------
@@ -97,9 +127,11 @@ def finish_undo(out_dir: Path, answer: Unfinished, _t: CancelToken, _r: Report) 
 class ClipActions(QWidget):
     changed = Signal()  # files or exclusions changed
 
-    def __init__(self, page: Page, *extra: QWidget) -> None:
-        """`extra`: buttons of the page's own, shown before the others."""
+    def __init__(self, page: Page, step: Step, *extra: QWidget) -> None:
+        """`step`: the page's own, where a running Undo is shown. `extra`: buttons of the page's
+        own, shown before the others."""
         super().__init__()
+        self.step = step
         self.page = page
         self.session = page.session
         self.targets = Targets()
@@ -120,6 +152,7 @@ class ClipActions(QWidget):
             )
         )
         page.busy_changed.connect(lambda _busy: self._enable())
+        self.session.steps_changed.connect(self._enable)  # an Undo began or ended on any page
         self.hide()
 
     def show_for(self, targets: Targets, words: str = "", *, can_undo: bool = False) -> None:
@@ -144,7 +177,7 @@ class ClipActions(QWidget):
         self._enable()
 
     def _enable(self) -> None:
-        free = not (self.busy or self.page.busy)
+        free = not (self.busy or self.page.busy or self.session.undoing is not None)
         self.undo_button.setEnabled(free and self.can_undo)
         self.exclude_button.setEnabled(free)
         self.include_button.setEnabled(free)
@@ -201,33 +234,38 @@ class ClipActions(QWidget):
         forever: list[UndoItem] = [i for i in plan.items if i.no_bin and i.copy is not None]
         permanent = bool(forever) and undo_dialogs.ask_permanent(self.page, forever)
         self._working(True)
+        self.session.set_undoing(self.step)
         self.page.lookup(
             lambda t, r: run_undo(plan, permanent, t, r), self._undone, on_failed=self._failed
         )
 
     def offer_unfinished(self) -> bool:
-        """If an Undo was cut short, ask what to do about it. True: there was one."""
+        """If an Undo was cut short, ask what to do about it. True: there was one. One that is
+        still running looks the same on disk (its journal is there), but is left alone."""
+        if self.session.undoing is not None:
+            return True
         out = self.session.out_dir
         if out is None or not self.session.ready or not is_unfinished(out):
             return False
         answer = undo_dialogs.ask_unfinished(self.page.window(), out)
         if answer is not Unfinished.LATER:
+            finish = answer is Unfinished.FINISH
+            work = finish_undo if finish else give_up_undo
             self._working(True)
+            self.session.set_undoing(self.step)
             self.page.lookup(
-                lambda t, r: finish_undo(out, answer, t, r),
-                self._undone,
+                lambda t, r: work(out, t, r),
+                self._undone if finish else self._given_up,
                 on_failed=self._failed,
             )
         return True
 
     def _undone(self, results: object) -> None:
         assert isinstance(results, list)
-        self._working(False)
+        self._ended()
         done = sum(1 for r in results if r.ok)
-        problems = [f"{r.path}: {r.detail}" for r in results if not r.ok]
+        problems = _listed(results)
         if problems:
-            if len(problems) > 20:
-                problems = [*problems[:20], f"... and {len(problems) - 20:,} more"]
             title = f"{done:,} of {plural(len(results), 'clip')} done"
             dialogs.show_warning(self.page, title, "\n".join(problems))
         elif results:
@@ -239,7 +277,22 @@ class ClipActions(QWidget):
         self.session.library_changed.emit()
         self.changed.emit()
 
-    def _failed(self, exc: BaseException) -> None:
+    def _given_up(self, results: object) -> None:
+        assert isinstance(results, list)
+        self._ended()
+        words, problems = given_up_text(results), _listed(results)
+        if problems:
+            dialogs.show_warning(self.page, "Undo given up", "\n".join([words, "", *problems]))
+        else:
+            dialogs.show_info(self.page, "Undo given up", words)
+        self.session.library_changed.emit()
+        self.changed.emit()
+
+    def _ended(self) -> None:
+        self.session.set_undoing(None)
         self._working(False)
+
+    def _failed(self, exc: BaseException) -> None:
+        self._ended()
         self.page.show_error(exc)
         self.session.library_changed.emit()  # some of it may have happened

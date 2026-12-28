@@ -2206,7 +2206,7 @@ def undo_cmd(
         raise typer.Exit(1) from None
     except (UndoError, QuarantineError, LockError) as exc:
         _fail(str(exc))
-    _log(default_vault_path(out), out, "undo", results)
+    _log(default_vault_path(out), out, "undo --cancel" if cancel_it else "undo", results)
     if any(r.ok for r in results) and not cancel_it:
         console.print(
             "`compress` would compress these again; `clipdump exclude` stops that.",

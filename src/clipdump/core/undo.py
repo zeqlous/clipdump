@@ -492,7 +492,9 @@ def _remove_empty(folder: Path, out: Path) -> None:
 def cancel_undo(out_dir: Path | str) -> list[MoveResult]:
     """Give up an unfinished Undo. Removes nothing. A clip whose original is still in quarantine
     stays replaced (its copy goes back into place); one whose original is back stays back. What
-    was removed already stays removed. Raises LockError."""
+    was removed already stays removed. Raises LockError.
+
+    The results are the clips that were replaced, each with its record: see `still_replaced`."""
     out = Path(out_dir).resolve()
     with output_lock(out, "undo"):
         items = _read_journal(out)
@@ -505,17 +507,24 @@ def cancel_undo(out_dir: Path | str) -> list[MoveResult]:
         return results
 
 
+def still_replaced(result: MoveResult) -> bool:
+    """After `cancel_undo`: the original is still in quarantine, not back in its place."""
+    entry = result.entry
+    return entry is not None and entry.state in (State.REPLACED, State.PENDING)
+
+
 def _give_up(item: UndoItem) -> MoveResult:
     assert item.home is not None
     entries, index = _entry_of(item)
     entry = entries[index]
     original, replacement = Path(entry.original), Path(entry.replacement)
     if entry.state not in (State.REPLACED, State.PENDING):
-        return MoveResult(original, True, "the original is in its place and stays there")
+        return MoveResult(original, True, "the original is in its place and stays there", entry)
     if not Path(entry.quarantined).is_file():  # it went back just before the crash
         entries[index] = replace(entry, state=State.RESTORED)
         save_manifest(item.home, entries)
-        return MoveResult(original, True, "the original is in its place and stays there")
+        back = "the original is in its place and stays there"
+        return MoveResult(original, True, back, entries[index])
     moved = (
         item.copy is not None
         and not replacement.exists()
@@ -527,6 +536,6 @@ def _give_up(item: UndoItem) -> MoveResult:
             move_new(item.copy, replacement)
         except OSError as exc:
             return MoveResult(
-                original, False, f"the original is safe in quarantine; {item.copy}: {exc}"
+                original, False, f"the original is safe in quarantine; {item.copy}: {exc}", entry
             )
-    return MoveResult(original, True, "still replaced, as before")
+    return MoveResult(original, True, "still replaced, as before", entry)

@@ -11,6 +11,7 @@ import contextlib
 import ctypes
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -27,7 +28,7 @@ from clipdump.core import undo as u
 from clipdump.core.outputs import OUTPUT_TAG
 from clipdump.core.paths import path_key
 from clipdump.core.sources import Kind, Source, load_layout, save_layout, undo_journal_path
-from clipdump.core.vault import CompressedOutput, Fingerprint
+from clipdump.core.vault import CompressedOutput, Fingerprint, Vault, default_vault_path
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 STAMP = 1_790_000_000
@@ -478,14 +479,16 @@ def test_crash_after_every_step_then_give_up(
 ) -> None:
     assert _interrupt(lib, monkeypatch, step)
     removed = list(fake_bin.names)
-    u.cancel_undo(lib.out)
+    [given_up] = u.cancel_undo(lib.out)  # the clip that was replaced
     assert fake_bin.names == removed and not undo_journal_path(lib.out).exists()
     _never_neither(lib, fake_bin)
     [entry] = q.load_entries(lib.out)
     if entry.state == q.State.REPLACED:  # as it was: the copy in the original's place
         assert lib.held().exists() and lib.source().stat().st_size == entry.replacement_bytes
+        assert u.still_replaced(given_up) and "still replaced" in given_up.detail
     else:  # the original went back and stays
         assert entry.state == q.State.RESTORED and lib.original_in_place()
+        assert not u.still_replaced(given_up) and "stays there" in given_up.detail
         assert lib.output().exists() or "a.mp4" in removed
 
 
@@ -567,6 +570,24 @@ def test_cli_asks_once(
     code, _ = run("undo", "--out", lib.out, lib.source())
     assert code == (0 if gone else 1)
     assert lib.output().exists() is not gone and len(asked) == 1
+
+
+@pytest.mark.parametrize(
+    ("flag", "status"), [("--cancel", "undo-given-up"), ("--resume", "undone")]
+)
+def test_the_history_tells_given_up_from_undone(
+    lib: Library, monkeypatch: pytest.MonkeyPatch, flag: str, status: str
+) -> None:
+    Vault.open(default_vault_path(lib.out)).close()
+    assert _interrupt(lib, monkeypatch, 1)  # only the journal was written: nothing is undone yet
+    code, text = run("undo", "--out", lib.out, flag)
+    assert code == 0 and ("undone" in text) is (flag == "--resume")
+    with contextlib.closing(sqlite3.connect(default_vault_path(lib.out))) as db:
+        rows = db.execute("SELECT DISTINCT o.status, r.preset FROM outcomes o JOIN runs r"
+                          " ON r.id = o.run_id").fetchall()  # fmt: skip
+    assert rows == [(status, "undo")]
+    with Vault.open(default_vault_path(lib.out)) as vault:
+        assert vault.compress_runs() == []  # it is no compress run on the Savings page
 
 
 def test_cli_resume_and_cancel_without_an_unfinished_undo(lib: Library) -> None:

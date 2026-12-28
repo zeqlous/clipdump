@@ -11,6 +11,7 @@ counted against what pytest collected, so a part that ran too little cannot look
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import re
 import subprocess
@@ -84,6 +85,10 @@ def ran(output: str) -> int:
 
 
 def main() -> int:
+    # Windows gives piped output (CI) an encoding without characters like an arrow. Printing a
+    # failed test that has one must not end this script and hide which test it was.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description="Format, lint, types and tests.")
     parser.add_argument("--fast", action="store_true", help="without tests that encode real video")
     usual = max(2, (os.cpu_count() or 4) * 3 // 5)

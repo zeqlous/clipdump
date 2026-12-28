@@ -1094,20 +1094,31 @@ def _ids(preview: PurgeReport) -> frozenset[str]:
 # --- Logging ----------------------------------------------------------------------------------
 
 
+# What an action is logged as: the run's `preset`, and the status of a clip it worked for. The
+# vault takes a run with any other preset for a compress run (`Vault.compress_runs`), also in older
+# versions, so giving up an Undo is an "undo" run whose clips have a status of their own.
+_LOGGED = {
+    "replace": ("replace", "replaced"),
+    "restore": ("restore", "restored"),
+    "purge": ("purge", "purged"),
+    "undo": ("undo", "undone"),
+    "undo --cancel": ("undo", "undo-given-up"),
+}
+
+
 def log_to_vault(
     vault: Vault, out_dir: Path | str, action: str, results: Sequence[MoveResult]
 ) -> str | None:
     """Log replace/restore/purge/undo results in the vault, as a run of their own with one outcome
-    per file (status `replaced`, `restored`, `purged`, `undone` or `<action>-failed`). The vault
-    is only a log here: returns a warning instead of raising if it cannot be written.
+    per file (status as in `_LOGGED`, or `<preset>-failed`). The vault is only a log here: returns
+    a warning instead of raising if it cannot be written.
     """
     if not results:
         return None
-    names = {"replace": "replaced", "restore": "restored", "purge": "purged", "undo": "undone"}
-    status = names[action]
+    preset, status = _LOGGED[action]
     try:
         layout = load_layout(out_dir)
-        run_id = vault.start_run(out_dir=out_dir, preset=action, encoder="-", audio="-")
+        run_id = vault.start_run(out_dir=out_dir, preset=preset, encoder="-", audio="-")
         for r in results:
             entry = r.entry
             home = layout.game_folder(r.path.parent) or r.path.parent
@@ -1122,8 +1133,8 @@ def log_to_vault(
                     ),
                     game=game,
                     relative=(Path(game) / r.path.relative_to(home)).as_posix(),
-                    status=status if r.ok else f"{action}-failed",
-                    preset=action,
+                    status=status if r.ok else f"{preset}-failed",
+                    preset=preset,
                     encoder="-",
                     settings_key="quarantine",
                     detail=r.detail + (f" (quarantine: {entry.quarantined})" if entry else ""),

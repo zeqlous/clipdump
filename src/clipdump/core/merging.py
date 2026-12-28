@@ -53,12 +53,10 @@ def merged_layout(layout: Layout, merges: Iterable[Merge]) -> Layout:
     return layout
 
 
-def copies_moved(out_dir: Path, moves: Iterable[Move]) -> tuple[CopiesMoved, ...]:
-    """The moves, added up by the game folder of the output folder they leave and reach."""
-    found = Counter(
-        (move.old.relative_to(out_dir).parts[0], move.new.relative_to(out_dir).parts[0])
-        for move in moves
-    )
+def copies_moved(moves: Iterable[Move]) -> tuple[CopiesMoved, ...]:
+    """The moves, added up by the game folder of the output folder they leave and reach. (The
+    paths of a move are relative to the output folder, so that is their first part.)"""
+    found = Counter((move.old.parts[0], move.new.parts[0]) for move in moves)
     return tuple(CopiesMoved(old, new, count) for (old, new), count in sorted(found.items()))
 
 
@@ -77,7 +75,7 @@ def preview_merge(
             why = claims.problem(video.path)
             if why:
                 shared.append((video.path, why))
-    return MergePreview(merge, copies_moved(new.out_dir, plan.moves), len(plan.left), tuple(shared))
+    return MergePreview(merge, copies_moved(plan.moves), len(plan.left), tuple(shared))
 
 
 def keep_apart(out_dir: Path | str, folders: Iterable[Path]) -> None:

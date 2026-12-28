@@ -5,6 +5,7 @@ Clips are only names here; what a merge does to the copies is covered by the cor
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -71,6 +72,35 @@ def test_the_matches_are_merged_after_the_dialog_alone(
     assert list(shared_names(session).values()) == [2]
     assert shown.called("ask_moves") == [] and shown.errors == []
     assert "Separate..." in texts(window.folders)
+
+
+def test_the_dialog_says_which_copies_move_and_then_they_do(
+    qtbot: QtBot, session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shown: Shown
+) -> None:
+    root = library(tmp_path, session, "Anno/a.mp4", "Anno (PC)/b.mp4")
+    out = session.out_dir or Path()
+    shutil.copytree(root, out, dirs_exist_ok=True)  # the finished copies: same times
+    window = open_folders(qtbot, session)
+    words: list[str] = []
+
+    def yes(
+        _parent: object,
+        found: Sequence[tuple[MergePreview, bool]],
+        keep: Callable[[Merge], bool],
+    ) -> list[Merge]:
+        dialog = merge_dialogs.MergeDialog(found, keep)
+        check(qtbot, dialog)
+        words.append(texts(dialog))
+        assert dialog.merges() == []  # a label at the end is only a maybe: not ticked
+        dialog.choices[0][1].setChecked(True)
+        return dialog.merges()
+
+    monkeypatch.setattr(merge_dialogs, "ask_merge", yes)
+    press(window.folders, "Check matches...")
+    settle(qtbot, window.folders)
+    assert shown.errors == [] and len(words) == 1
+    assert "1 compressed copy moves from Anno (PC) to Anno." in words[0]
+    assert (out / "Anno" / "b.mp4").is_file() and not (out / "Anno (PC)").exists()
 
 
 def test_no_matches_says_so(qtbot: QtBot, session: Session, tmp_path: Path, shown: Shown) -> None:

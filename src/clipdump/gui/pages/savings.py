@@ -144,7 +144,7 @@ class SavingsPage(Page):
         )
         self.counts = {label: text("0", "strong") for label in STATUS_GROUPS}
         self.bars = {label: ShareBar() for label in STATUS_GROUPS}
-        self.status_note = text("Counted once the Overview has scanned your clips.", "small")
+        self.status_note = text("Counted once your clips are scanned in Review library.", "small")
         status_card = card(
             text("Clips by status", "strong"),
             *(

@@ -206,6 +206,27 @@ def test_game_folders_with_exactly_the_same_name_share_it(tmp_path: Path) -> Non
     assert outputs(recorded) == together
 
 
+def test_recording_many_names_is_the_same_as_one_by_one(tmp_path: Path) -> None:
+    first, second = two_anno(tmp_path)
+    taken = touch(tmp_path / "Other" / "Hades", "a.mp4")
+    renamed = touch(tmp_path / "Captures" / "Doom", "a.mp4")
+    unusable = touch(tmp_path / "Captures" / ".clipdump-x", "a.mp4")
+    base = layout(tmp_path, (tmp_path / "Captures", Kind.COLLECTION), (second, Kind.GAME))
+    base = base.with_name(renamed, "Hades").with_source(taken, Kind.GAME)
+    folders = [second, first, taken, renamed, unusable, second]
+    one_by_one = base
+    for folder in folders:
+        one_by_one = one_by_one.with_recorded([folder])
+    recorded = base.with_recorded(folders)
+    assert recorded == one_by_one
+    assert {g.folder.name: g.output for g in recorded.games} == {
+        "Doom": "Hades",
+        "anno 1800": "Anno 1800",
+        "Anno 1800": "Anno 1800",
+    }
+    assert recorded.with_recorded(folders) is recorded  # nothing new: nothing to read again
+
+
 def test_a_similar_name_is_never_shared_without_asking(tmp_path: Path) -> None:
     names = ["Hades", "Hades II", "(PC) Hades", "Hades!", "Hades modded"]
     folders = [touch(tmp_path / name, "a.mp4") for name in names]

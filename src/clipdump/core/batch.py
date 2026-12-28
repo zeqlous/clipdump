@@ -217,6 +217,7 @@ def _check_existing(
     tolerance: float,
     session: VaultSession,
     ffprobe: str,
+    source: MediaInfo | None = None,
 ) -> FileResult:
     """Is the file already at `final` this source's output? RESUMED or CONFLICT (or FAILED
     if the source itself can't be read). Never modifies anything.
@@ -229,7 +230,7 @@ def _check_existing(
     if abs(stat.st_mtime_ns - video.mtime_ns) > timestamp_tolerance_ns(final):
         return _conflict(video, final, "its modified time does not match the source's")
     try:
-        source = _probe(video.path, fp, session, ffprobe)
+        source = source or _probe(video.path, fp, session, ffprobe)
     except ProbeError as exc:
         return FileResult(video, Status.FAILED, str(exc))
     output_fp = Fingerprint(path_key(final), stat.st_size, stat.st_mtime_ns)
@@ -253,19 +254,24 @@ def existing_output(
     video: VideoFile,
     out_dir: Path,
     *,
+    source: MediaInfo | None = None,
     duration_tolerance: float = 0.5,
     ffprobe: str = "ffprobe",
 ) -> FileResult | None:
     """The resume check on its own, for UIs: None if `video` has no output yet, else RESUMED
     (a verified output exists), CONFLICT (another file is in the way) or FAILED (the source
-    can't be read). Exactly the check `process_file` makes; reads only, changes nothing."""
+    can't be read). Exactly the check `process_file` makes; reads only, changes nothing.
+
+    `source` is what a probe of the clip as it is now found, if the caller has it. The copy is
+    always probed afresh."""
     if video.problem:
         return FileResult(video, Status.CONFLICT, video.problem)
     final = output_path(video, Path(out_dir).resolve())
     if not final.exists():
         return None
     session = VaultSession(None, dry_run=True)
-    return _check_existing(video, fingerprint(video), final, duration_tolerance, session, ffprobe)
+    fp = fingerprint(video)
+    return _check_existing(video, fp, final, duration_tolerance, session, ffprobe, source)
 
 
 def process_file(

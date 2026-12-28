@@ -23,7 +23,7 @@ from clipdump.core.cancel import CancelToken, stop_on_cancel, stop_process
 from clipdump.core.outputs import commit_new, tag_args
 from clipdump.core.presets import Encoder, Preset, video_args
 from clipdump.core.probe import MediaInfo
-from clipdump.core.proc import start_process
+from clipdump.core.proc import CREATE_NEW_PROCESS_GROUP, start_process
 
 AudioMode = Literal["all", "first"]
 
@@ -31,8 +31,8 @@ PARTIAL_SUFFIX = ".partial"
 
 # On Windows, Ctrl+C is delivered to every process attached to the console. Starting ffmpeg
 # in its own process group means only Python sees it, so Python alone decides how to shut
-# ffmpeg down and clean up. (The attribute only exists on Windows, hence getattr.)
-_NEW_PROCESS_GROUP: int = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+# ffmpeg down and clean up.
+_NEW_PROCESS_GROUP = CREATE_NEW_PROCESS_GROUP
 
 _STDERR_LINES_KEPT = 20
 

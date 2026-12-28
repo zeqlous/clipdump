@@ -376,7 +376,7 @@ def build_overview(
         key = path_key(video.path)
         existing = None
         if key not in replaced and (video.problem or output_path(video, out).exists()):
-            existing = existing_output(video, out, ffprobe=ffprobe)
+            existing = existing_output(video, out, source=analysis.info, ffprobe=ffprobe)
         statuses.append(
             decide(analysis, replaced=replaced.get(key), existing=existing, last=history.get(key))
         )

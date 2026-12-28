@@ -2,7 +2,8 @@
 
 The vault *remembers* (probe results, "output was larger" outcomes, storage snapshots) so
 later runs can skip work, and it *logs* what happened. It never decides what counts as
-verified: that is always "the final output file exists" on disk. Deleting the vault only
+verified: that is read from the disk every time (a final file with the source's modified time
+and length, see `batch.py`). Deleting the vault only
 costs time (re-probing, retrying files that came out larger), never correctness.
 
 Files are identified by a fingerprint of (path, size, mtime). If any of those change, the

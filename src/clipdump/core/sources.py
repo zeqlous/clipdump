@@ -429,14 +429,17 @@ class Layout:
 
     def with_recorded(self, folders: Iterable[Path]) -> Layout:
         """Put the names these game folders have now on record, so no later change to other
-        folders changes them. Folders whose name has a problem are left out."""
-        layout = self
+        folders changes them. Folders whose name has a problem are left out.
+
+        Recording one name never changes another (it is the name the folder has already), so all
+        of them are looked up in this layout, which remembers what it read from the disk."""
+        known, added = set(self._on_record()), list[Game]()
         for folder in folders:
-            found = layout.name_of(folder)
-            recorded = any(path_key(g.folder) == path_key(folder) for g in layout.games)
-            if not found.problem and not recorded:
-                layout = replace(layout, games=(*layout.games, Game(folder, found.name)))
-        return layout
+            found, key = self.name_of(folder), path_key(folder)
+            if not found.problem and key not in known:
+                known.add(key)
+                added.append(Game(folder, found.name))
+        return replace(self, games=(*self.games, *added)) if added else self
 
     # --- Folders on disk ---
 

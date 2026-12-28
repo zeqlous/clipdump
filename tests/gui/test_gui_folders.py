@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -41,6 +42,7 @@ from clipdump.gui.folder_dialogs import (
 )
 from clipdump.gui.main_window import MainWindow
 from clipdump.gui.pages import folder_base
+from clipdump.gui.pages import folders as folders_module
 from clipdump.gui.pages.add import AddClipsPage
 from clipdump.gui.pages.folders import FoldersPage
 from clipdump.gui.pages.overview import OverviewPage
@@ -374,6 +376,7 @@ def test_the_clip_folder_cannot_be_the_output_folder(
     out = ready.out_dir
     pick(tmp_path / "Captures" / "Anno")
     press(page, "Change...")
+    settle(qtbot, page)
     (kind, title, message) = shown.messages[0]
     assert kind == "error" and title == "Could not do that"
     assert "different" in message and "Traceback" not in message
@@ -552,6 +555,7 @@ def test_choosing_another_output_folder_moves_its_copies_only_after_a_yes(
     answers: list[Answer],
     pick: Callable[[Path | None], None],
     copies: Callable[..., list[Path]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The game has another name here than in the folder that is picked."""
     first, other = ready.layout.out_dir, (tmp_path / "other").resolve()
@@ -567,10 +571,23 @@ def test_choosing_another_output_folder_moves_its_copies_only_after_a_yes(
     settle(qtbot, page)
     assert found(other) == ["Anno/a.mp4"] and load_layout(other).games == ()
     assert ready.out_dir == first
+    announced = watch_running(monkeypatch, folders_module, "apply", ready)
+    threads: list[bool] = []
+    for name in ("check_output", "plan_edit", "apply"):
+        real = getattr(folders_module, name)
+
+        def watched(*args: object, real: Callable[..., object] = real, **kwargs: object) -> object:
+            threads.append(threading.current_thread() is threading.main_thread())
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(folders_module, name, watched)
     answers.append(accept)
     press(page, "Change...")
     settle(qtbot, page)
     assert found(other) == ["Anno 1800/a.mp4"] and ready.out_dir == other
+    assert threads == [False] * 3  # the window never waits for the disk
+    assert announced == [{Step.ADD: "Moving copies..."}] and ready.running == {}
+    assert "Moved 1 compressed copy" in texts(page)
 
 
 @pytest.mark.slow

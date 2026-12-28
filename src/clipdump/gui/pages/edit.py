@@ -846,7 +846,7 @@ class EditPage(Page):
         else:
             self._say("Looking for the closest place to cut...")
             self.lookup(
-                lambda _t, _r: (start, find_keyframe(info, start)),
+                lambda _t, _r: (start, find_keyframe(info, start).time),
                 self._keyframe_found,
                 on_failed=lambda exc: self._say(str(exc), problem=True),
             )

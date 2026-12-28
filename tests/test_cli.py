@@ -1098,6 +1098,7 @@ def test_replace_restore_cycle(
 ) -> None:
     from clipdump import cli
 
+    tmp_path /= "[old] clips"
     source, out = compressed_tree(tmp_path, clip_single_audio)
     original = source.read_bytes()
     output = (out / "Game" / "clip.mp4").read_bytes()
@@ -1110,6 +1111,7 @@ def test_replace_restore_cycle(
     assert result.exit_code == 0, text
     assert "1 original(s)" in text and "Space freed" in text
     assert "1 of 1 replaced" in text
+    assert f'clipdump restore --out "{out}" --all' in text  # "[old]" is not taken for markup
     assert source.read_bytes() == output
     quarantined = tmp_path / "src" / "Game" / ".clipdump-quarantine" / "clip.mp4"
     assert quarantined.read_bytes() == original

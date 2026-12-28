@@ -1,7 +1,7 @@
 """Quality presets and the per-encoder ffmpeg flags that implement them.
 
 Everything here is pure data and pure functions: no subprocesses. `encoder.py` calls
-`video_args` to build commands, `scan` calls `estimate_output_size`, and `batch` calls
+`video_args` to build commands, `analyze` calls `estimate_output_size`, and `batch` calls
 `skip_reason` to decide what not to touch.
 """
 

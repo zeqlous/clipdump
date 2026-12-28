@@ -92,12 +92,15 @@ def by_game(rows: Iterable[GameSnapshot], layout: Layout | None) -> list[tuple[G
     return [tuple(group) for group in found.values()]
 
 
+def _is_called(name: str, game: str | None) -> bool:
+    return game is not None and name.casefold() == game.casefold()
+
+
 def select_games(games: Iterable[GameSnapshot], game: str | None) -> list[GameSnapshot]:
     """All games, or just the one named `game` (case-insensitive)."""
     if game is None:
         return list(games)
-    wanted = game.casefold()
-    return [g for g in games if g.game.casefold() == wanted]
+    return [g for g in games if _is_called(g.game, game)]
 
 
 def _key(game: GameSnapshot, root: str) -> str:
@@ -216,7 +219,10 @@ def build_report(
         run
         for run in vault.compress_runs()
         if (game is None and source is None)
-        or any(folder in folders or (not folder and name == game) for name, folder in run.games)
+        or any(
+            folder in folders or (not folder and _is_called(name, game))
+            for name, folder in run.games
+        )
     ]
     return StatsReport(
         taken_at=snapshots[0].taken_at,

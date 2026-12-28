@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -144,6 +145,29 @@ def test_with_a_console_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(proc, "has_console", lambda: True)
     assert proc.creation_flags() == 0
     assert proc.creation_flags(proc.CREATE_NEW_PROCESS_GROUP) == proc.CREATE_NEW_PROCESS_GROUP
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows leaves the child running")
+def test_a_time_limit_also_ends_what_a_launcher_started(tmp_path: Path) -> None:
+    """Chocolatey's ffprobe.exe only starts the real one, which keeps the output open."""
+    alive = tmp_path / "still running"
+    child = "import pathlib, sys, time; time.sleep(4); pathlib.Path(sys.argv[1]).touch()"
+    launcher = "import subprocess, sys; subprocess.call([sys.executable, '-c', *sys.argv[1:]])"
+    command = [sys.executable, "-c", launcher, child, str(alive)]
+    begun = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        proc.run_process(command, capture_output=True, text=True, timeout=1)
+    time.sleep(max(0.0, begun + 6 - time.monotonic()))
+    assert not alive.exists()
+
+
+def test_with_a_time_limit_the_result_is_that_of_subprocess_run() -> None:
+    code = "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"
+    command = [sys.executable, "-c", code]
+    done = proc.run_process(command, capture_output=True, text=True, timeout=30)
+    assert (done.returncode, done.stdout, done.stderr) == (3, "out\n", "err\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        proc.run_process(command, capture_output=True, text=True, timeout=30, check=True)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="consoles are a Windows matter")

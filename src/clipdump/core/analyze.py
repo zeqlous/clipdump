@@ -31,7 +31,8 @@ class FileAnalysis:
 
     @property
     def estimated_saving(self) -> int:
-        if self.estimated_bytes is None:
+        """0 for a clip that is left alone, also if it is the user who excluded it."""
+        if self.estimated_bytes is None or self.skip is not None:
             return 0
         return max(self.video.size_bytes - self.estimated_bytes, 0)
 

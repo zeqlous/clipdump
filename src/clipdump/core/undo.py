@@ -27,7 +27,11 @@ from clipdump.core import recycle
 from clipdump.core.claims import Claims
 from clipdump.core.lock import output_lock
 from clipdump.core.outputs import is_compress_output, move_new
-from clipdump.core.paths import path_key, write_json_atomically
+from clipdump.core.paths import (
+    path_key,
+    remove_empty,
+    write_json_atomically,
+)
 from clipdump.core.probe import ProbeError, probe
 from clipdump.core.quarantine import (
     Entry,
@@ -57,8 +61,8 @@ from clipdump.core.volume import timestamp_tolerance_ns
 
 _FORMAT_VERSION = 1
 UNFINISHED = (
-    "an Undo was not finished; finish it with `clipdump undo --resume` or give it up with "
-    "`clipdump undo --cancel`"
+    "an Undo was not finished; finish it or give it up first, in the app or with "
+    "`clipdump undo --resume` or `--cancel`"
 )
 
 
@@ -334,7 +338,8 @@ def _read_journal(out: Path) -> list[UndoItem]:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise UndoError(
             f"{path} is damaged ({exc}). Nothing was changed. Every original is in its place or "
-            "still in quarantine; `clipdump restore` puts it back. Then delete that file."
+            "still in quarantine; restore it under Free up space, or with "
+            "`clipdump restore`. Then delete that file."
         ) from exc
 
 
@@ -472,18 +477,8 @@ def _remove_copy(item: UndoItem, copy: Path, out: Path) -> tuple[bool, str]:
             done = "copy moved to the Recycle Bin"
     except OSError as exc:
         return False, f"{copy} is kept: {exc}"
-    _remove_empty(copy.parent, out)
+    remove_empty(copy.parent, out)
     return True, done
-
-
-def _remove_empty(folder: Path, out: Path) -> None:
-    """Tidy folders of the output folder that are empty now. Never the output folder itself."""
-    while folder != out and folder.is_relative_to(out):
-        try:
-            folder.rmdir()  # fails unless empty
-        except OSError:
-            return
-        folder = folder.parent
 
 
 # --- Giving up --------------------------------------------------------------------------------

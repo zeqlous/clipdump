@@ -585,8 +585,8 @@ def _replace_all(
             result = MoveResult(
                 candidate.source,
                 False,
-                f"stopped: could not update the manifest ({exc}); run `clipdump restore` "
-                "for this file if it is not in place",
+                f"stopped: could not update the manifest ({exc}); if this file is not in "
+                "place, restore it: under Free up space, or with `clipdump restore`",
             )
             results.append(result)
             if on_result is not None:
@@ -660,7 +660,7 @@ def _replace_one(c: Candidate, entries: list[Entry], now: datetime) -> MoveResul
                 c.source,
                 False,
                 f"FAILED and could not roll back ({back}); the original is safe at "
-                f"{c.quarantined}. Run `clipdump restore` to put it back.",
+                f"{c.quarantined}. Restore it under Free up space, or with `clipdump restore`.",
                 entry,
             )
         entries.pop()

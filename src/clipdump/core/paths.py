@@ -100,6 +100,17 @@ def output_filename(name: str) -> str:
     return str(Path(name).with_suffix(output_suffix(Path(name).suffix)))
 
 
+def remove_empty(folder: Path, top: Path) -> None:
+    """Tidy `folder` and the folders above it that are empty now, up to `top`, which stays. Never
+    removes a folder with anything in it, or one that is not inside `top`."""
+    while folder != top and folder.is_relative_to(top):
+        try:
+            folder.rmdir()  # fails unless empty
+        except OSError:
+            return
+        folder = folder.parent
+
+
 def write_json_atomically(path: Path, data: dict[str, Any]) -> None:
     """Write to a temp file, flush it to disk, then swap it in: a crash leaves either the
     old file or the new one, never half of one."""

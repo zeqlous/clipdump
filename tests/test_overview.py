@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from clipdump.core import batch as batch_module
 from clipdump.core import hwdetect
 from clipdump.core import overview as overview_module
+from clipdump.core import probe as probe_module
 from clipdump.core.analyze import FileAnalysis, judge
 from clipdump.core.batch import BatchError, BatchOptions, FileResult, Status, run_batch
 from clipdump.core.cancel import Cancelled, CancelToken
@@ -313,6 +317,32 @@ def test_a_rescan_only_reads_what_changed(
     monkeypatch.setattr(overview_module, "analyze_file", recording)
     again = build_overview(out, BALANCED, layout=layout, known=first)
     assert read == [changed.resolve()]
+    assert [f.state for f in again.files] == [f.state for f in first.files]
+
+
+def test_a_scan_probes_each_clip_once_and_a_rescan_only_the_copies(
+    library: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, layout = (tmp_path / "out").resolve(), layout_of(library, tmp_path / "out")
+    clip = (library / "Game One" / "clip a.mp4").resolve()
+    copy = out / "Game One" / "clip a.mp4"
+    copy.parent.mkdir(parents=True)
+    shutil.copy2(clip, copy)
+    probed: list[Path] = []
+    real = probe_module.run_ffprobe
+
+    def recording(path: Path | str, **kwargs: object) -> dict[str, Any]:
+        probed.append(Path(path))
+        return real(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(probe_module, "run_ffprobe", recording)
+    monkeypatch.setattr(batch_module, "run_ffprobe", recording)
+    first = build_overview(out, BALANCED, layout=layout)
+    assert probed.count(clip) == 1 and probed.count(copy) == 1
+    assert {f.video.path: f.state for f in first.files}[clip] is FileState.COMPRESSED
+    probed.clear()
+    again = build_overview(out, BALANCED, layout=layout, known=first)
+    assert probed == [copy]  # what counts as done is checked on the disk every time
     assert [f.state for f in again.files] == [f.state for f in first.files]
 
 

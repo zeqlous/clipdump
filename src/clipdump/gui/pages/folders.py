@@ -5,12 +5,14 @@ output folders made by an older version. A new library is set up on the Add clip
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 
 from PySide6.QtWidgets import QFrame, QGridLayout
 
-from clipdump.core.migrate import apply, plan_edit
+from clipdump.core.cancel import CancelToken
+from clipdump.core.migrate import MovePlan, apply, plan_edit
 from clipdump.core.overview import FileState
-from clipdump.core.setup import check_output, no_output_yet
+from clipdump.core.setup import OutputCheck, check_output, no_output_yet
 from clipdump.core.sources import Kind, Source, SourcesError, load_layout
 from clipdump.gui import dialogs, folder_dialogs
 from clipdump.gui.controls import (
@@ -37,6 +39,7 @@ from clipdump.gui.pages.folder_base import (
 )
 from clipdump.gui.session import Recent, Session
 from clipdump.gui.steps import NAMES, Step
+from clipdump.gui.tasks import Report
 from clipdump.gui.theme import XS, L, M
 from clipdump.gui.words import listing, moment
 
@@ -289,24 +292,49 @@ class FoldersPage(FolderPage):
             self._use_output(folder)
 
     def _use_output(self, folder: Path) -> None:
+        """Take the folders along to another output folder. Looking at it, and moving copies that
+        are in it already, can take a while, so both are done in the background."""
         chosen = self.session.layout
         if not self.session.ready or chosen.needs_update:
             chosen = no_output_yet()
-        try:
+
+        def look(token: CancelToken, _report: Report) -> tuple[OutputCheck, MovePlan | None]:
             found = check_output(folder, chosen)
-        except SourcesError as exc:
-            self.show_error(exc)
-            return
-        self.out_notes = found.notes
-        if not found.layout.needs_update:
-            try:
-                plan = plan_edit(found.layout)
-                if plan.moves and not folder_dialogs.ask_moves(self, plan, update=False):
-                    return
-                apply(plan)
-            except Exception as exc:
-                self.show_error(exc)
-                return
-        self.session.set_out_dir(found.layout.out_dir)
-        if found.layout.needs_update:
+            old = found.layout.needs_update
+            return found, None if old else plan_edit(found.layout, cancel=token)
+
+        self._say("Looking at the folder...")
+        self.start(
+            look,
+            lambda result: self.when_idle(lambda: self._output_checked(result)),
+            on_failed=self._failed,
+        )
+
+    def _output_checked(self, result: object) -> None:
+        found, plan = cast(tuple[OutputCheck, MovePlan | None], result)
+        self._say("")
+
+        def switch() -> None:
+            self.out_notes = found.notes
+            self.session.set_out_dir(found.layout.out_dir)
+
+        if plan is None:
+            switch()
             self.offer_update()
+            return
+        if plan.moves and not folder_dialogs.ask_moves(self, plan, update=False):
+            return
+
+        def saved(report: object) -> None:
+            switch()
+            if plan.moves:
+                self._moved(report)
+
+        if plan.moves:
+            self.session.set_running(Step.ADD, "Moving copies...")
+        self.start(
+            lambda _t, report: apply(plan, on_move=lambda i, n, move: report((i, n, move))),
+            saved,
+            on_progress=self._move_progress,
+            on_failed=self._failed,
+        )

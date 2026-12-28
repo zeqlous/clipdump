@@ -99,6 +99,8 @@ class Session(QObject):
         self._steps_task: Task | None = None
         self._steps_done: Task | None = None
         self._steps_again = False
+        # Connected before any page is, so every page sees the list as the run left it.
+        self.library_changed.connect(self.read_again)
         self.reload()
         self._note_recent()
         self.overview = self._saved_scan()
@@ -134,13 +136,24 @@ class Session(QObject):
 
     def reload(self) -> None:
         """Read the source folders again (they changed, or may have: the CLI shares them)."""
+        self._read_layout()
+        self.folders_changed.emit()
+
+    def read_again(self) -> None:
+        """After a run: a compress records the names of its games, and the retention period is kept
+        in the same file. The pages only hear about it if something is different."""
+        before = (self.layout, str(self.layout_error))
+        self._read_layout()
+        if before != (self.layout, str(self.layout_error)):
+            self.folders_changed.emit()
+
+    def _read_layout(self) -> None:
         self.layout_error = None
         out = self.out_dir
         try:
             self.layout = load_layout(out) if out is not None else no_output_yet()
         except SourcesError as exc:
             self.layout, self.layout_error = no_output_yet(), exc
-        self.folders_changed.emit()
 
     # --- Output folders used lately ---
 

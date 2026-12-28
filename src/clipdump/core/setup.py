@@ -242,9 +242,10 @@ def estimate_space(
 
 def finish(layout: Layout) -> None:
     """Record the folders chosen at the first start. Raises LockError if another run is using
-    the output folder (it may be recording names at this moment), SourcesError if it fails."""
+    the output folder (it may be recording names at this moment), SourcesError if it fails.
+    A folder used before keeps its retention period and exclusions as they are now."""
     with output_lock(layout.out_dir, "update"):
-        save_layout(layout)
+        save_layout(layout.with_choices_of(load_layout(layout.out_dir)))
 
 
 def no_output_yet() -> Layout:

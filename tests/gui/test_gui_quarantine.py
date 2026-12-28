@@ -19,18 +19,21 @@ from clipdump.core.batch import BatchOptions, Status, run_batch
 from clipdump.core.encoder import EncodeOptions
 from clipdump.core.lock import LockError
 from clipdump.core.presets import Encoder, get_preset
+from clipdump.core.sources import Kind, load_layout
 from clipdump.core.vault import Vault, default_vault_path
 from clipdump.core.verify import VerifyOptions
 from clipdump.gui import confirm, dialogs, theme
 from clipdump.gui.confirm import TypedConfirmDialog
+from clipdump.gui.main_window import MainWindow
 from clipdump.gui.pages import quarantine
+from clipdump.gui.pages.folders import FoldersPage
 from clipdump.gui.pages.quarantine import QuarantinePage
 from clipdump.gui.session import Session
 from clipdump.gui.steps import Step
 from clipdump.gui.table import Cell, Table
 
 from .conftest import Shown
-from .support import cut_texts, press, settle, texts, watch_running
+from .support import cut_texts, make_names, press, settle, texts, watch_running
 
 Held = Callable[..., AbstractContextManager[None]]  # the `held_elsewhere` fixture
 OPTIONS = BatchOptions(
@@ -268,6 +271,35 @@ def test_setting_a_retention_asks_before_the_purge_it_causes(
     assert len(page.held.rows) == 0
     assert q.load_retention(out) == 5
     assert running == [{Step.FREE: "Checking..."}] * 2 and page.session.running == {}
+
+
+@pytest.mark.slow
+def test_editing_the_folders_does_not_turn_deleting_on_again(
+    qtbot: QtBot, session: Session, library: tuple[Path, Path], answers: Answers, tmp_path: Path
+) -> None:
+    """Turned off on this page, then a folder added on another one: the old period came back, and
+    the next compress deleted the originals the user had chosen to keep."""
+    root, out = library
+    q.save_retention(out, 30)
+    session.set_out_dir(out)
+    window = MainWindow(session)
+    qtbot.addWidget(window)
+    window.show_page(QuarantinePage)
+    idle(qtbot, window.free)
+    replace_both(qtbot, window.free, answers)
+    window.free.retention_on.setChecked(False)
+    window.free.apply_retention()
+    idle(qtbot, window.free)
+    assert q.load_retention(out) is None and session.layout.retention_days is None
+
+    window.show_page(FoldersPage)
+    settle(qtbot, window.folders)
+    more = make_names(tmp_path / "More", "Celeste/c.mp4")
+    window.folders._save(window.folders.layout_shown.with_source(more, Kind.COLLECTION))
+    settle(qtbot, window.folders)
+    assert len(load_layout(out).sources) == 2 and q.load_retention(out) is None
+    age_manifest(root, 400)
+    assert q.purge(out).removed == () and len(q.load_entries(out)) == 2
 
 
 @pytest.mark.slow

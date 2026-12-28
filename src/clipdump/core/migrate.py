@@ -157,6 +157,7 @@ def plan_update(
     if old is None:
         raise MigrationError(f"{out_dir} does not need an update. Nothing was changed.")
     out = Path(out_dir).resolve()
+    before = _recorded(out)
     if journal_path(out).exists():
         raise MigrationError("an earlier update was interrupted: finish or undo that first")
     try:
@@ -169,14 +170,22 @@ def plan_update(
             layout = layout.with_name(old.root, name)
         except SourcesError as exc:
             raise MigrationError(str(exc)) from exc
-    return _plan(layout, lambda relative: [old.root / relative], cancel)
+    return _plan(layout, lambda relative: [old.root / relative], before, cancel)
 
 
 def plan_edit(new: Layout, *, cancel: CancelToken | None = None) -> MovePlan:
-    """What moves if `new` replaces the recorded layout of its output folder."""
+    """What moves if `new` replaces the recorded layout of its output folder. The retention period
+    and the exclusions stay as they are recorded now, whatever `new` says. Raises MigrationError
+    if the folders were changed since the list that `new` is an edit of was read."""
+    before = _recorded(new.out_dir)  # first, so that `apply` notices any change from here on
     old = _load(new.out_dir)
     if old.needs_update:
         raise MigrationError("this output folder has to be updated first. Nothing was changed.")
+    if new.as_read is not None and new.as_read != old.folder_list:
+        raise MigrationError(
+            "the list of folders was changed since it was read. Nothing was changed; try again."
+        )
+    new = new.with_choices_of(old)
     folders = old.folders_by_name()  # whose copies are in which folder now
 
     def clips_of(relative: Path) -> list[Path]:
@@ -185,7 +194,7 @@ def plan_edit(new: Layout, *, cancel: CancelToken | None = None) -> MovePlan:
         found = folders.get(relative.parts[0].casefold(), [])
         return [folder.joinpath(*relative.parts[1:]) for folder in found]
 
-    return _plan(new, clips_of, cancel)
+    return _plan(new, clips_of, before, cancel)
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,7 +221,10 @@ def _place(layout: Layout, clip: Path) -> _Place | None:
 
 
 def _plan(
-    layout: Layout, clips_of: Callable[[Path], list[Path]], cancel: CancelToken | None
+    layout: Layout,
+    clips_of: Callable[[Path], list[Path]],
+    before: dict[str, Any],
+    cancel: CancelToken | None,
 ) -> MovePlan:
     """`clips_of` says which clips a copy at a relative path can have been made from in the old
     layout: one per folder of its game (apart from the extension, which the copy may have
@@ -262,7 +274,7 @@ def _plan(
             wanted[relative] = Move(relative, place.path, stat.st_size, stat.st_mtime_ns)
     moves, blocked = _in_order(wanted, out)
     recorded = layout.with_recorded(sorted(folders))
-    return MovePlan(out, recorded, tuple(moves), tuple(left + blocked), _recorded(out))
+    return MovePlan(out, recorded, tuple(moves), tuple(left + blocked), before)
 
 
 def _origins(claims: Claims, copy: Path, clips: list[Path]) -> list[Path]:

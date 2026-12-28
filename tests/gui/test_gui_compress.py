@@ -22,6 +22,7 @@ from clipdump.core.presets import Encoder, get_preset
 from clipdump.core.quarantine import MoveResult, PurgeReport
 from clipdump.core.sources import Kind, load_layout, save_layout
 from clipdump.gui import theme
+from clipdump.gui.main_window import MainWindow
 from clipdump.gui.pages import compress
 from clipdump.gui.pages.compress import CompressPage, View
 from clipdump.gui.session import Session
@@ -131,6 +132,26 @@ def test_a_game_with_two_folders_is_one_row(
     assert page.bar.summary.text().startswith("3 clips from 1 game")
     ready.select((twin / "old.mp4",))  # one clip of the second folder
     assert page.selection() == (twin / "old.mp4",) and page.games.checked() == [key]
+
+
+@pytest.mark.slow
+def test_the_scan_after_a_run_is_still_there_at_the_next_start(
+    qtbot: QtBot, ready: Session
+) -> None:
+    """A run puts the names of its games on record. The app went on with the list from before,
+    so it saved a scan that the next start did not accept: "Not scanned yet"."""
+    window = MainWindow(ready)
+    qtbot.addWidget(window)
+    page = window.compress
+    window.show_page(CompressPage)
+    settle(qtbot, page)
+    page.games.set_checked([game(ready, "Game One")])
+    page.ssim.setValue(0.9)
+    run(qtbot, page, dry_run=False)
+    settle(qtbot, window.overview)
+    assert ready.layout == load_layout(ready.layout.out_dir) and ready.layout.games
+    again = Session(ready.settings).overview
+    assert again is not None and any(f.state is FileState.COMPRESSED for f in again.files)
 
 
 @pytest.mark.slow

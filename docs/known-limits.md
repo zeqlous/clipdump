@@ -14,6 +14,10 @@ Read the sections for the modules you are changing.
   3. Install 0.5 and **check the retention days before compressing or replacing**: the old file brings back the old
      setting. Folders added and names changed since the update must be entered again. A copy that 0.5 does not find
      stays where it is, and the clip counts as not compressed.
+- `sources.json` also holds the retention period and the exclusions, and the app keeps the list in memory. An edit
+  of the folders (`migrate.plan_edit`) never writes those two from memory, and is refused ("try again") if the list
+  itself changed since it was read. `Session` reads it again after every run. Save an edit only through `plan_edit`,
+  or load, change and save under the output folder's lock.
 - A clip on an unplugged drive is not seen by `claims.py`: another folder's clip can take the path they share. The
   returning clip is then blocked, or its restore refused, until they are separated.
 - A scan skips `paths.SKIP_DIRS`, which includes ReLive's `replay_cache`. A layout move only skips `SYSTEM_DIRS`:

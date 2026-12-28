@@ -129,6 +129,7 @@ class OverviewPage(Page):
     compress_wanted = Signal()  # the session's selection says what
     folders_wanted = Signal()
     matches_wanted = Signal()
+    edit_wanted = Signal(object)  # the path of a clip to open in Clip editing
 
     def __init__(self, session: Session) -> None:
         super().__init__(session)
@@ -198,7 +199,8 @@ class OverviewPage(Page):
         self.clear_button = button("Clear selection", self._clear_selection)
         self.compress_button = button("Compress", self._main_action, kind="primary")
         self.next_card = NextCard()
-        self.ticked = ClipActions(self)
+        self.edit_button = button("Edit this clip", self._edit)
+        self.ticked = ClipActions(self, self.edit_button)
         self.bar = ActionBar(self.clear_button, self.compress_button)
         self.content = holder(
             column(tiles(*self.tiles), (self.games_box, 1), (self.clips_box, 1), gap=24)
@@ -337,7 +339,7 @@ class OverviewPage(Page):
         shown: list[QFrame] = []
         session, overview = self.session, self.session.overview
         add = button("Go to Add clips", lambda: self.step_wanted.emit(Step.ADD))
-        folders = button("Open Folders", self.folders_wanted.emit)
+        folders = button("Manage folders", self.folders_wanted.emit)
         if session.layout_error is not None:
             shown.append(notice("The list of folders could not be read",
                                 text(str(session.layout_error), wrap=True)))  # fmt: skip
@@ -604,6 +606,8 @@ class OverviewPage(Page):
         picked = overview.pick(chosen) if overview is not None else []
         work = work_in(picked) if overview is not None else None
         done = (FileState.COMPRESSED, FileState.REPLACED)
+        readable = [f for f in picked if f.state is not FileState.UNREADABLE]
+        self.edit_button.setVisible(not of_games and count == 1 and len(readable) == 1)
         self.ticked.show_for(
             targets_of(chosen, overview) if overview is not None else Targets(),
             f"{plural(count, noun)} ticked",
@@ -628,6 +632,11 @@ class OverviewPage(Page):
                 f"{plural(count, noun)} selected",
                 f"{amount}, about {size(work.saving)} to save",
             )
+
+    def _edit(self) -> None:
+        chosen = self.selection()
+        if len(chosen) == 1:
+            self.edit_wanted.emit(chosen[0])
 
     def _compress(self) -> None:
         self.session.select(self.selection())

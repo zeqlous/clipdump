@@ -1,8 +1,9 @@
 """What the pages share: the output folder with its source folders, the last scan, what was
 selected to be compressed, and the remembered choices.
 
-Settings (QSettings) only remember the output folders used lately, the last one, and choices to
-pre-fill: preset, encoder, audio, theme. The source folders live in the output folder's
+Settings (QSettings) only remember the output folders used lately, the last one, choices to
+pre-fill (preset, encoder, audio, theme), the clip that was edited last with its marks, and where
+the window was. The source folders live in the output folder's
 `sources.json`, shared with the CLI. Nothing stored here changes what counts as verified or done;
 that is always decided by the core from the files on disk.
 
@@ -18,7 +19,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSettings, QStandardPaths, Signal
+from PySide6.QtCore import QByteArray, QObject, QSettings, QStandardPaths, Signal
 
 from clipdump.core import overview_cache
 from clipdump.core.overview import LibraryOverview
@@ -27,13 +28,16 @@ from clipdump.core.setup import no_output_yet
 from clipdump.core.sources import SourcesError, load_layout
 from clipdump.core.vault import default_vault_path
 from clipdump.gui.journey_task import Steps, read_steps
-from clipdump.gui.steps import Step
+from clipdump.gui.steps import NAMES, Step
 from clipdump.gui.tasks import Task
 
 ORGANIZATION = "clipdump"
 APPLICATION = "clipdump-gui"
 MOST_RECENT = 8
 RECENT_KEY = "recent/outputs"
+LAST_CLIP_KEY = "clip/last"
+WINDOW_KEY = "window/geometry"
+OPENS_WITH = ("ask", "storage", "clips")  # "When clipdump opens": Home, or straight to an area
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,12 +46,34 @@ class Recent:
     opened: datetime | None
 
 
-def _cache_dir(settings: QSettings) -> Path:
+@dataclass(frozen=True, slots=True)
+class LastClip:
+    """The clip that was open in Cut or share, with the marks as seconds."""
+
+    path: Path
+    mark_in: float | None = None
+    mark_out: float | None = None
+
+
+def open_settings(profile: str = "") -> QSettings:
+    """The app's settings. A profile has settings and saved scans of its own, so the app can be
+    tried out (`--profile test`) without opening the library that is in daily use."""
+    return QSettings(ORGANIZATION, f"{APPLICATION}-{profile}" if profile else APPLICATION)
+
+
+def data_dir(settings: QSettings) -> Path:
     """Beside the settings file if there is one (tests), else the app's local data folder."""
     if settings.format() == QSettings.Format.IniFormat:
-        return Path(settings.fileName()).parent / "scans"
+        return Path(settings.fileName()).parent
     location = QStandardPaths.StandardLocation.GenericDataLocation
-    return Path(QStandardPaths.writableLocation(location)) / ORGANIZATION / "scans"
+    return Path(QStandardPaths.writableLocation(location)) / ORGANIZATION
+
+
+def _cache_dir(settings: QSettings) -> Path:
+    if settings.format() == QSettings.Format.IniFormat:
+        return data_dir(settings) / "scans"
+    scans = "scans" + settings.applicationName().removeprefix(APPLICATION)  # "scans-test"
+    return data_dir(settings) / scans
 
 
 class Session(QObject):
@@ -56,10 +82,11 @@ class Session(QObject):
     library_changed = Signal()  # files were written or moved: the last scan is out of date
     selection_changed = Signal()  # what the Overview page chose to compress
     steps_changed = Signal()  # `steps` or `running` changed
+    clip_job_changed = Signal()
 
     def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
-        self.settings = settings or QSettings(ORGANIZATION, APPLICATION)
+        self.settings = settings or open_settings()
         self.overview: LibraryOverview | None = None
         self.layout = no_output_yet()
         self.layout_error: SourcesError | None = None  # sources.json could not be read
@@ -68,6 +95,7 @@ class Session(QObject):
         self.cache_dir = _cache_dir(self.settings)
         self.steps: Steps | None = None  # the four steps, once read (`update_steps`)
         self.running: dict[Step, str] = {}  # what a page is doing right now, in words
+        self.clip_job = ""  # what Clip editing is making right now, in words
         self._steps_task: Task | None = None
         self._steps_done: Task | None = None
         self._steps_again = False
@@ -222,6 +250,17 @@ class Session(QObject):
             self.running[step] = words
         self.steps_changed.emit()
 
+    def set_clip_job(self, words: str) -> None:
+        """What Clip editing is making right now; "" when it has ended. Apart from `running`: it
+        is not a step, and nothing about the library changes with it."""
+        if words != self.clip_job:
+            self.clip_job = words
+            self.clip_job_changed.emit()
+
+    def library_work(self) -> list[str]:
+        """What runs for the library right now, a line for each step."""
+        return [f"{NAMES[step]}: {words}" for step, words in self.running.items()]
+
     def shutdown(self) -> None:
         self._steps_again = False
         if self._steps_task is not None:
@@ -236,6 +275,43 @@ class Session(QObject):
 
     def set_theme(self, mode: str) -> None:
         self.remember("theme", mode)
+
+    @property
+    def opens_with(self) -> str:
+        """One of `OPENS_WITH`."""
+        value = self.choice("opens_with", OPENS_WITH[0])
+        return value if value in OPENS_WITH else OPENS_WITH[0]
+
+    def set_opens_with(self, value: str) -> None:
+        self.remember("opens_with", value)
+
+    # --- Where the user left off ---
+
+    @property
+    def last_clip(self) -> LastClip | None:
+        try:
+            path, mark_in, mark_out = json.loads(str(self.settings.value(LAST_CLIP_KEY, "")))
+            return LastClip(
+                Path(path),
+                None if mark_in is None else float(mark_in),
+                None if mark_out is None else float(mark_out),
+            )
+        except (ValueError, TypeError):
+            return None
+
+    def set_last_clip(self, clip: LastClip) -> None:
+        if clip != self.last_clip:
+            stored = json.dumps([str(clip.path), clip.mark_in, clip.mark_out])
+            self.settings.setValue(LAST_CLIP_KEY, stored)
+
+    @property
+    def window_place(self) -> QByteArray | None:
+        """What `QWidget.saveGeometry` gave: Qt also checks that the screen is still there."""
+        value = self.settings.value(WINDOW_KEY)
+        return value if isinstance(value, QByteArray) else None
+
+    def set_window_place(self, place: QByteArray) -> None:
+        self.settings.setValue(WINDOW_KEY, place)
 
     # --- Remembered choices ---
 

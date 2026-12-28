@@ -24,10 +24,11 @@ Colors exist only in `theme.py`. No page sets a color, margin or font size of it
 | 24 | Between sections; page top and bottom; inside dialogs |
 | 32 | Page left and right |
 
-- Sidebar 200 px wide, its entries 40 px high with 12 px text inset.
+- Sidebar 232 px wide, its entries 40 px high (the steps 48) with 12 px text inset.
 - Every page is built the same way: title, one-line purpose, content, and (if the page has an
   action) a bar fixed at the bottom with *what is selected* on the left and the action on the right.
-- **One filled button per page**, bottom right. Everything else is outlined or a link.
+- **One filled button per page**, bottom right. Everything else is outlined or a link. Home has two,
+  one for each of its choices, because neither is the usual one.
 - Cards: 1 px border, 8 px corners. No group boxes with a title in the border, no nested cards.
 - Design size 1280 × 800, minimum 1080 × 720. Pages taller than the window scroll as a whole.
 
@@ -128,8 +129,39 @@ that need you.
   the end of each line, and the exact values on hover. The same numbers are in the Runs table.
 - With fewer than 3 points there is no chart, but a sentence saying when it will appear.
 
+## Sidebar
+
+1. It shows the pages of one area: Storage optimization or Clip editing. Its name is at the top, the
+   switch to the other one at the bottom, with a line above it for work that runs over there.
+2. **The open page is the only strong mark:** a 4 px accent bar at the left, a `soft` background and a
+   bold name. The tint alone is too pale to be seen (1.2 to 1); the bar has 4.8 to 1 or more.
+3. **Badges are outlines, never filled:** grey number (not started), teal number (next), teal arc
+   (running), teal tick (done), amber number (needs you). The line below says the same in words.
+4. A page that is not in the sidebar highlights the entry it belongs to (Manage folders: step 1).
+5. Home belongs to neither area, so it has no sidebar. The link *Home* at the top left leads there.
+
+## Timeline
+
+1. The timeline and what acts on it are one card, without reserved empty space:
+   - The first row mirrors the timeline: *Start here* at the left, Play (round, larger) exactly in the
+     middle with 5 seconds back and forward beside it, *End here* at the right.
+   - The second row is for finer work: *Play part* and *Clear*, one frame back and forward around the
+     time, *All keys*.
+   - The last line explains what the pointer is on, or shows the whole clip while zoomed. The zoom
+     buttons are beside it, not among the playing buttons.
+   - No "..." menu: an action has a button, or it is in *All keys*, which lists every one.
+2. **Handles are always there**, at the clip's own ends while nothing is marked. They lie outside the
+   part to keep, so the playhead never covers one; the playhead is taken by its grip in the ruler.
+3. **Cursors:** sideways arrows on a handle, open hand on the playhead (closed while held), pointing
+   hand on the track. No clip open: the usual arrow, and nothing reacts.
+4. A label over the ruler gives the exact time of what is pointed at or dragged. The line below says
+   what a press does, also for every button, with its key.
+5. The icons of *Start here* and *End here* look like the handles. With the pointer on one of them,
+   the timeline shows the handle where it would go.
+
 ## Keyboard and focus
 
-Every control can be reached with Tab and shows a 2 px accent ring. Ctrl+0 to Ctrl+8 switch pages,
-Ctrl+F goes to the search field, Esc closes a dialog without doing anything. In the replace and
+Every control can be reached with Tab and shows a 2 px accent ring. In the sidebar, Tab goes to the
+open page's entry; Up and Down move the ring, Enter or Space opens. Pages have no shortcuts of their
+own. Ctrl+F goes to the search field, Esc closes a dialog without doing anything. In the replace and
 delete dialogs Enter still means *Cancel* until the word is typed, as today.

@@ -23,12 +23,14 @@ from clipdump.core.vault import Vault, default_vault_path
 from clipdump.core.verify import VerifyOptions
 from clipdump.gui import confirm, dialogs, theme
 from clipdump.gui.confirm import TypedConfirmDialog
+from clipdump.gui.pages import quarantine
 from clipdump.gui.pages.quarantine import QuarantinePage
 from clipdump.gui.session import Session
+from clipdump.gui.steps import Step
 from clipdump.gui.table import Cell, Table
 
 from .conftest import Shown
-from .support import cut_texts, press, settle, texts
+from .support import cut_texts, press, settle, texts, watch_running
 
 Held = Callable[..., AbstractContextManager[None]]  # the `held_elsewhere` fixture
 OPTIONS = BatchOptions(
@@ -167,8 +169,11 @@ def test_cancelling_the_replace_changes_nothing(
     (row,) = page.games.rows
     assert [c.text for c in row.cells[:2]] == ["Game", "2"]
     answers.word = None  # the user cancels
+    session, announced = page.session, list[str]()
+    session.steps_changed.connect(lambda: announced.extend(session.running.values()))
     page.replace()
     idle(qtbot, page)
+    assert announced == []  # a question is no work
     assert len(answers.requests) == 1
     assert answers.requests[0].files == 2 and answers.requests[0].word == "replace"
     assert (root / "Game" / "a.mp4").read_bytes() == original
@@ -189,11 +194,18 @@ def test_a_wrong_word_changes_nothing(
 
 @pytest.mark.slow
 def test_replace_restore_cycle(
-    qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path], shown: Shown
+    qtbot: QtBot,
+    page: QuarantinePage,
+    answers: Answers,
+    library: tuple[Path, Path],
+    shown: Shown,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root, _out = library
     original = (root / "Game" / "a.mp4").read_bytes()
+    running = watch_running(monkeypatch, q, "_replace_all", page.session)
     replace_both(qtbot, page, answers)
+    assert running == [{Step.FREE: "Replacing..."}] and page.session.running == {}
     assert shown.messages == []
     assert "2 of 2 originals replaced" in page.status.text()
     assert len(page.held.rows) == 2
@@ -222,9 +234,14 @@ def age_manifest(root: Path, days: int) -> None:
 
 @pytest.mark.slow
 def test_setting_a_retention_asks_before_the_purge_it_causes(
-    qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path]
+    qtbot: QtBot,
+    page: QuarantinePage,
+    answers: Answers,
+    library: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root, out = library
+    running = watch_running(monkeypatch, quarantine, "run_set_retention", page.session)
     replace_both(qtbot, page, answers)
     age_manifest(root, 10)
     page.refresh()
@@ -250,6 +267,7 @@ def test_setting_a_retention_asks_before_the_purge_it_causes(
     assert not (q.quarantine_root(root / "Game") / "a.mp4").exists()
     assert len(page.held.rows) == 0
     assert q.load_retention(out) == 5
+    assert running == [{Step.FREE: "Checking..."}] * 2 and page.session.running == {}
 
 
 @pytest.mark.slow
@@ -442,7 +460,12 @@ def test_the_page_notices_what_other_pages_did(
 
 @pytest.mark.slow
 def test_the_next_deletion_is_announced(
-    qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path]
+    qtbot: QtBot,
+    page: QuarantinePage,
+    answers: Answers,
+    library: tuple[Path, Path],
+    shown: Shown,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root, out = library
     replace_both(qtbot, page, answers)
@@ -464,6 +487,14 @@ def test_the_next_deletion_is_announced(
     page.view.choose("held")
     assert page.due_label.text() == "2 originals can be deleted now"
     assert page.purge_button.isVisibleTo(page)
+    running = watch_running(monkeypatch, quarantine, "run_purge", page.session)
+    page.purge_now()  # answered with no
+    assert not page.busy and running == []
+    shown.yes_no_answer = True
+    page.purge_now()
+    idle(qtbot, page)
+    assert page.held.rows == [] and page.session.running == {}
+    assert running == [{Step.FREE: "Deleting..."}]
 
 
 @pytest.mark.slow

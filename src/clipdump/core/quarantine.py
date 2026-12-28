@@ -790,7 +790,7 @@ def _place_is_taken(entry: Entry, output: Path, layout: Layout) -> str:
                 way_out = (
                     "Give its game folder a place of its own, by separating it from the other "
                     f'folders of {name.name} (`clipdump sources separate "{folder}" --out '
-                    f'"{layout.out_dir}"`, or a new name for it on the Folders page)'
+                    f'"{layout.out_dir}"`, or a new name for it on the Manage folders page)'
                 )
     return (
         f"not restored: its compressed copy has to go to {output}, but {holder} is there. "

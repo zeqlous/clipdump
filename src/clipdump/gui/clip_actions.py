@@ -97,7 +97,8 @@ def finish_undo(out_dir: Path, answer: Unfinished, _t: CancelToken, _r: Report) 
 class ClipActions(QWidget):
     changed = Signal()  # files or exclusions changed
 
-    def __init__(self, page: Page) -> None:
+    def __init__(self, page: Page, *extra: QWidget) -> None:
+        """`extra`: buttons of the page's own, shown before the others."""
         super().__init__()
         self.page = page
         self.session = page.session
@@ -109,7 +110,14 @@ class ClipActions(QWidget):
         self.exclude_button = button("Don't compress again", lambda: self.exclude(True))
         self.undo_button = button("Undo compressing...", self.undo)
         self.setLayout(
-            row(self.label, None, self.include_button, self.exclude_button, self.undo_button)
+            row(
+                self.label,
+                None,
+                *extra,
+                self.include_button,
+                self.exclude_button,
+                self.undo_button,
+            )
         )
         page.busy_changed.connect(lambda _busy: self._enable())
         self.hide()

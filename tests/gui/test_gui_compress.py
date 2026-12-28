@@ -25,10 +25,11 @@ from clipdump.gui import theme
 from clipdump.gui.pages import compress
 from clipdump.gui.pages.compress import CompressPage, View
 from clipdump.gui.session import Session
+from clipdump.gui.steps import Step
 from clipdump.gui.words import FAILED_CHECKS
 
 from .conftest import Shown
-from .support import cut_texts, press, settle, texts
+from .support import cut_texts, press, settle, texts, watch_running
 
 Held = Callable[..., AbstractContextManager[None]]  # the `held_elsewhere` fixture
 CPU_ONLY = HardwareReport(listed=frozenset({Encoder.CPU}), working=frozenset({Encoder.CPU}))
@@ -192,10 +193,15 @@ def test_no_folders_or_selection_is_a_warning(
 
 
 def test_preview_writes_nothing_and_shows_the_plan(
-    qtbot: QtBot, ready: Session, tmp_path: Path, shown: Shown
+    qtbot: QtBot,
+    ready: Session,
+    tmp_path: Path,
+    shown: Shown,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     page = open_page(qtbot, ready)
     ready.select((game(ready, "Game One"), game(ready, "Already Small")))
+    running = watch_running(monkeypatch, compress, "run_compress", ready)
 
     def files() -> dict[Path, int]:
         found = [p for p in tmp_path.rglob("*") if p.name != "settings.ini"]
@@ -207,20 +213,23 @@ def test_preview_writes_nothing_and_shows_the_plan(
     assert page.title_label.text() == "2 clips would be compressed"
     assert len(page.results.rows) == 3 and "1 already small" in page.kept.note.text()
     assert files() == before
+    assert running == [{}]  # nothing is lost by closing: no question
     press(page, "Back")  # the choices are still there
     assert len(page.games.checked()) == 2 and page.start_button.isEnabled()
 
 
 @pytest.mark.slow
 def test_a_real_run_compresses_the_selection(
-    qtbot: QtBot, ready: Session, out: Path, shown: Shown
+    qtbot: QtBot, ready: Session, out: Path, shown: Shown, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     page = open_page(qtbot, ready)
     ready.select((game(ready, "Game One") / "clip a.mp4",))
+    running = watch_running(monkeypatch, compress, "run_compress", ready)
     with qtbot.waitSignal(ready.library_changed, timeout=120_000):
         run(qtbot, page, dry_run=False)
     assert shown.messages == []
     assert page.title_label.text() == "Done: 1 clip compressed"
+    assert running == [{Step.COMPRESS: "Starting..."}] and ready.running == {}
     assert copies(out) == ["Game One/clip a.mp4"]
     assert ready.choice("encoder", "") == "cpu"  # remembered for next time
     (row,) = page.results.rows

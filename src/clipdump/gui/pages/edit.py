@@ -1,6 +1,9 @@
-"""Edit clips page: cut a clip, make it small enough to share, or join several. Every result is a
+"""Clip editing: cut a clip, make it small enough to share, or join several. Every result is a
 new file; the core never overwrites anything and never touches the source (invariant 9). The
-page only collects choices and shows plans and results."""
+page only collects choices and shows plans and results.
+
+It is one page with two views (`CUT` and `JOIN`), chosen in the sidebar: they share the running
+job and its result. Nothing here needs a library or depends on a choice made for one."""
 
 from __future__ import annotations
 
@@ -10,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QButtonGroup, QLineEdit, QRadioButton, QWidget
+from PySide6.QtWidgets import QButtonGroup, QComboBox, QLineEdit, QRadioButton, QWidget
 
 from clipdump.core.cancel import CancelToken
 from clipdump.core.compile import (
@@ -37,7 +40,7 @@ from clipdump.core.export import (
 )
 from clipdump.core.hwdetect import HardwareReport, detect_encoders, resolve_encoder
 from clipdump.core.job import JobError, JobHooks, check_range
-from clipdump.core.presets import Encoder, get_preset
+from clipdump.core.presets import DEFAULT_PRESET, PRESETS, Encoder, get_preset
 from clipdump.core.probe import MediaInfo, probe
 from clipdump.core.trim import TrimResult, find_keyframe, trim
 from clipdump.core.units import (
@@ -55,6 +58,7 @@ from clipdump.gui.controls import (
     box,
     button,
     card,
+    choose,
     column,
     combo,
     field,
@@ -66,13 +70,22 @@ from clipdump.gui.controls import (
     text,
 )
 from clipdump.gui.pages.base import ActionBar, Page
+from clipdump.gui.pages.compress import QUALITIES
 from clipdump.gui.player import ClipPlayer
-from clipdump.gui.session import Session
+from clipdump.gui.session import LastClip, Session
 from clipdump.gui.table import Cell, Column, Row, Table, table_card
 from clipdump.gui.tasks import Report, Work
 from clipdump.gui.theme import XS, L, M
 from clipdump.gui.words import ENCODERS, codec, listing, picture, plural
 
+Marks = tuple[float | None, float | None]  # seconds; None: the clip's own start or end
+
+CUT, JOIN = "cut", "join"  # the views
+TITLES = {CUT: "Cut or share", JOIN: "Join clips"}
+PURPOSES = {
+    CUT: "Cut a clip, or make it small enough to share. Always makes a new file.",
+    JOIN: "Put several clips together, one after the other. Always makes a new file.",
+}
 SIZES: list[tuple[str, object]] = [
     ("10 MB (Discord)", "10MB"),
     ("8 MB", "8MB"),
@@ -106,7 +119,7 @@ def _hooks(token: CancelToken, report: Report) -> JobHooks:
 
 
 def compress_options(preset: str, encoder: str) -> EncodeOptions:
-    """The Compress page's quality and encoder, for exact cuts and joins that re-encode."""
+    """For exact cuts and joins that are encoded again."""
     return EncodeOptions(get_preset(preset), resolve_encoder(encoder, detect_encoders()))
 
 
@@ -294,6 +307,15 @@ def describe_join(plan: CompilePlan) -> tuple[str, str]:
     )
 
 
+def usable_marks(marks: Marks, duration: float) -> Marks:
+    """Remembered marks, unless the clip is another one by now and they do not fit in it. The
+    player rounds a clip's length, so an end just past it is fine."""
+    mark_in, mark_out = marks
+    start = 0.0 if mark_in is None else mark_in
+    end = duration if mark_out is None else mark_out
+    return marks if 0 <= start < end <= duration + 0.05 else (None, None)
+
+
 def suggest_output(source: Path, tag: str, folder: Path | None = None) -> Path:
     """`<stem>-<tag>.mp4` next to the source (or in `folder`), numbered if taken."""
     base = (folder or source.parent) / f"{source.stem}-{tag}.mp4"
@@ -338,14 +360,70 @@ class JoinClip:
     path: Path
 
 
+class EncodeChoice:
+    """Quality and encoder for clips that are encoded again. They are Clip editing's own: the
+    choices on the Compress page are about the library."""
+
+    def __init__(self, session: Session, on_change: Callable[[], object]) -> None:
+        self._session = session
+        self._on_change = on_change
+        self.quality = combo([(title, name) for name, (title, _note) in QUALITIES.items()])
+        self.encoder = combo([])
+        self.fill(None)
+        self.quality.activated.connect(lambda _i: self._chosen("clip_quality", self.quality))
+        self.encoder.activated.connect(lambda _i: self._chosen("clip_encoder", self.encoder))
+        self.widget = holder(
+            row(
+                (labelled("Quality", self.quality), 1),
+                (labelled("Encoder", self.encoder), 1),
+                gap=M,
+            )
+        )
+
+    def fill(self, report: HardwareReport | None) -> None:
+        """Offer what works on this PC. Until that is tested (None), an encoder chosen earlier
+        stays chosen, so a quick start does not swap it for another one (invariant 4). If the
+        test says it does not work here, the box goes back to Automatic, as on Compress."""
+        earlier = self._session.choice("clip_encoder", "auto")
+        self.encoder.clear()
+        self.encoder.addItem("Automatic", "auto")
+        for encoder in Encoder:
+            works = encoder in report.working if report is not None else encoder.value == earlier
+            if works or encoder is Encoder.CPU:
+                name = ENCODERS[encoder]
+                self.encoder.addItem(name[:1].upper() + name[1:], encoder.value)
+        self.show_chosen()
+
+    def show_chosen(self) -> None:
+        quality = self._session.choice("clip_quality", DEFAULT_PRESET)
+        choose(self.quality, quality if quality in PRESETS else DEFAULT_PRESET)
+        choose(self.encoder, self._session.choice("clip_encoder", "auto"))
+
+    def _chosen(self, key: str, box: QComboBox) -> None:
+        self._session.remember(key, str(box.currentData()))
+        self._on_change()
+
+    @property
+    def preset(self) -> str:
+        return str(self.quality.currentData())
+
+    @property
+    def encoder_name(self) -> str:
+        return str(self.encoder.currentData())
+
+
 class EditPage(Page):
-    title = "Edit clips"
+    title = "Clip editing"
 
     def __init__(self, session: Session) -> None:
         super().__init__(session)
+        self.view = CUT
         self.info: MediaInfo | None = None
+        self._opening: Path | None = None  # the clip that was asked for last
         self.saved: Path | None = None
         self._job_seconds = 0.0
+        self._job_words = ""
+        self._encoders_tested = False
         self._export_reports: dict[Codec, HardwareReport] = {}
         self._testing: set[Codec] = set()  # codecs whose encoders are being tested
         self._joining: list[JoinClip] = []
@@ -358,8 +436,8 @@ class EditPage(Page):
         self._plan_timer.setInterval(200)
         self._plan_timer.timeout.connect(self._update_plans)
 
-        self.view = Segments([("Cut or share one clip", "cut"), ("Join clips", "join")])
-        self.view.changed.connect(self._view_chosen)
+        self.cut_encode = EncodeChoice(session, self._encode_chosen)
+        self.join_encode = EncodeChoice(session, self._encode_chosen)
         self.cut_box = self._build_cut()
         self.join_box = self._build_join()
 
@@ -385,9 +463,8 @@ class EditPage(Page):
         self.save_button = button("Save new clip...", self.save, kind="primary")
         self.bar = ActionBar(self.cancel_button, self.save_button)
         self.compose(
-            self.title,
-            "Cut a clip, make it small enough to share, or join several. Always makes a new file.",
-            row(self.view, None),
+            TITLES[CUT],
+            PURPOSES[CUT],
             self.progress_card,
             self.result_card,
             (self.cut_box, 1),
@@ -395,7 +472,7 @@ class EditPage(Page):
             bar=self.bar,
             gap=L,
         )
-        self.busy_changed.connect(lambda _busy: self._show_bar())
+        self.busy_changed.connect(self._busy_changed)
         self._fill_export_encoders(test_hardware=False)  # tested when the page is first shown
         self._show_view()
         self._update_plans()
@@ -405,12 +482,13 @@ class EditPage(Page):
     def _build_cut(self) -> QWidget:
         self.open_button = button("Open a clip...", self.choose_clip)
         self.clip_label = ElidedText("No clip open", "strong")
-        self.clip_info = text("Open a recording, or a copy clipdump made.", "small", wrap=True)
+        self.clip_info = text(
+            "Open a recording or a copy clipdump made, or drop one on this window.",
+            "small",
+            wrap=True,
+        )
         self.player = ClipPlayer()
         self.player.marks_changed.connect(self._marks_changed)
-        if self.session.choice("zoom_hint", "show") == "used":
-            self.player.forget_hint()
-        self.player.zoomed.connect(lambda: self.session.remember("zoom_hint", "used"))
 
         self.in_edit = QLineEdit()
         self.out_edit = QLineEdit()
@@ -439,8 +517,9 @@ class EditPage(Page):
         modes = QButtonGroup(self)
         modes.addButton(self.lossless)
         modes.addButton(self.precise)
-        self.lossless.toggled.connect(lambda _on: self._schedule_plans())
-        self.same_box = holder(column(self.lossless, self.precise, gap=XS))
+        self.lossless.toggled.connect(self._show_exact)
+        self.cut_encode.widget.hide()
+        self.same_box = holder(column(self.lossless, self.precise, self.cut_encode.widget, gap=XS))
 
         self.limit = SizeChoice(self._schedule_plans)
         self.sound = combo(SOUND)
@@ -507,7 +586,8 @@ class EditPage(Page):
         self.join_format = combo(FORMATS)
         self.join_format_box = holder(labelled("Format", self.join_format))
         self.join_format_box.hide()
-        how = card(text("How they will be joined", "section"), self.join_head, self.join_tip, None)
+        how = card(text("How they will be joined", "section"), self.join_head, self.join_tip,
+                   self.join_encode.widget, None)  # fmt: skip
         limit = card(
             text("Largest file size", "section"),
             row((self.join_size.combo, 1), (self.join_size.custom, 1)),
@@ -540,14 +620,35 @@ class EditPage(Page):
     def refresh(self) -> None:
         if Codec(self.format.currentData()) not in self._export_reports:
             self._fill_export_encoders()
-        self._schedule_plans()  # the Compress page's quality may have changed
+        if not self._encoders_tested:
+            self._encoders_tested = True
+            self.lookup(
+                lambda _t, _r: detect_encoders(),  # quick after the first time
+                self._encoders_found,
+                on_failed=lambda _exc: None,  # automatic and the processor stay on offer
+            )
+        self._schedule_plans()
 
-    def _view_chosen(self, _view: object) -> None:
+    def take_focus(self) -> bool:
+        """An open clip can be played and marked with the keys at once."""
+        if self.view != CUT or self.info is None:
+            return False
+        self.player.setFocus()
+        return True
+
+    def show_view(self, view: str) -> None:
+        """`CUT` or `JOIN`."""
+        if view == self.view:
+            return
+        self.view = view
+        self.title_label.setText(TITLES[view])
+        self.purpose_label.setText(PURPOSES[view])
         self.result_card.hide()  # it was about the other view
+        self.player.player.pause()  # not on screen any more
         self._show_view()
 
     def _show_view(self) -> None:
-        cut = self.view.value == "cut"
+        cut = self.view == CUT
         self.cut_box.setVisible(cut)
         self.join_box.setVisible(not cut)
         self._show_make()
@@ -561,13 +662,32 @@ class EditPage(Page):
         self.same_box.setVisible(not share)
         self._schedule_plans()
 
+    def _show_exact(self) -> None:
+        self.cut_encode.widget.setVisible(self.precise.isChecked())
+        self._schedule_plans()
+
+    def _encoders_found(self, report: object) -> None:
+        assert isinstance(report, HardwareReport)
+        self.cut_encode.fill(report)
+        self.join_encode.fill(report)
+
+    def _encode_chosen(self) -> None:
+        """Cutting and joining share the choice."""
+        self.cut_encode.show_chosen()
+        self.join_encode.show_chosen()
+
     def _toggle_more(self) -> None:
         closed = self.more_link.text() == "More settings..."
         self.more_link.setText("Fewer settings" if closed else "More settings...")
         self.encoder_box.setVisible(closed)
 
+    def _busy_changed(self, busy: bool) -> None:
+        if not busy:
+            self.session.set_clip_job("")
+        self._show_bar()
+
     def _show_bar(self) -> None:
-        cut = self.view.value == "cut"
+        cut = self.view == CUT
         self.cancel_button.setVisible(self.busy)
         self.cancel_button.setEnabled(self.busy)
         self.progress_card.setVisible(self.busy)
@@ -584,43 +704,65 @@ class EditPage(Page):
                 "The original clips are not changed",
             )
 
-    def _encode_note(self) -> str:
-        choice = self.session.choice("encoder", "auto")
-        encoder = "automatic encoder" if choice == "auto" else ENCODERS.get(Encoder(choice), choice)
-        return f"Uses the Compress page's choices: {self.session.preset_name} quality, {encoder}."
-
     # --- One clip: open, marks, plans ---
 
-    def choose_clip(self) -> None:
+    def choose_clip(self) -> bool:
+        """Ask for a clip and open it. False: none was chosen."""
         start = self.session.choice("clip_folder", "")
         chosen = dialogs.ask_open_clips(self, Path(start) if start else None, many=False)
         if chosen:
             self.open_clip(chosen[0])
+        return bool(chosen)
 
-    def open_clip(self, path: Path) -> None:
+    def continue_last(self) -> None:
+        """The clip of last time with its marks, unless it is still open."""
+        last = self.session.last_clip
+        if last is not None and (self.info is None or self.info.path != last.path):
+            self.open_clip(last.path, (last.mark_in, last.mark_out))
+
+    def open_clip(self, path: Path, marks: Marks = (None, None)) -> None:
         self.session.remember("clip_folder", str(path.parent))
         self.info = None
+        self._opening = path
         self.clip_label.setText(path.name)
         self.clip_info.setText("Reading...")
         self.result_card.hide()
-        self.lookup(lambda _t, _r: probe(path), self._probed, on_failed=self._probe_failed)
+        self.lookup(
+            lambda _t, _r: probe(path),
+            lambda info: self._probed(path, info, marks),
+            on_failed=lambda exc: self._probe_failed(path, exc),
+        )
 
-    def _probed(self, info: object) -> None:
+    def _probed(self, path: Path, info: object, marks: Marks) -> None:
         assert isinstance(info, MediaInfo)
+        if path != self._opening:
+            return  # another clip was opened meanwhile
         self.info = info
         self.clip_info.setText(describe_info(info))
         self.open_button.setText("Open another clip...")
-        self.player.load(info.path, source_fps(info))
+        mark_in, mark_out = usable_marks(marks, info.duration)
+        self.player.load(info.path, source_fps(info), mark_in or 0.0)
+        self.player.set_marks(mark_in, mark_out)
+        self._remember_clip()
+        if self.isVisible():
+            self.take_focus()
         self._schedule_plans()
 
-    def _probe_failed(self, exc: object) -> None:
+    def _remember_clip(self) -> None:
+        """For "Continue" on Home."""
+        if self.info is not None:
+            self.session.set_last_clip(LastClip(self.info.path, *self.marks()))
+
+    def _probe_failed(self, path: Path, exc: object) -> None:
+        if path != self._opening:
+            return
         self.clip_label.setText("No clip open")
         self.clip_info.setText("That file could not be read.")
         self.player.unload()
         self._schedule_plans()
         self.show_error(exc)
 
-    def marks(self) -> tuple[float | None, float | None]:
+    def marks(self) -> Marks:
         return self.player.mark_in, self.player.mark_out
 
     def _marks_changed(self) -> None:
@@ -673,6 +815,7 @@ class EditPage(Page):
 
     def _update_plans(self) -> None:
         """Show what saving would make, before anything is made."""
+        self._remember_clip()
         self._show_times()
         self.range_problem.hide()
         span, info = self._range(), self.info
@@ -690,11 +833,14 @@ class EditPage(Page):
         if self.make.value == "share":
             self._plan_share(info, start, end)
         elif self.marks() == (None, None):
-            self._say("Choose a start or an end first", "Use the buttons below the preview.")
+            self._say(
+                "Choose a start or an end first",
+                "Drag an end of the timeline, or use Start here and End here.",
+            )
         elif self.precise.isChecked():
             self._say(
                 f"From {format_time(start)} to {format_time(end)}, exactly",
-                self._encode_note(),
+                "The part is encoded again, so the original's quality is not fully kept.",
                 ready=True,
             )
         else:
@@ -774,7 +920,7 @@ class EditPage(Page):
 
     def save(self) -> None:
         """The page's one button."""
-        if self.view.value == "join":
+        if self.view == JOIN:
             self.start_compile()
         elif self.make.value == "share":
             self.start_export()
@@ -798,8 +944,8 @@ class EditPage(Page):
             span[0],
             span[1],
             self.precise.isChecked(),
-            self.session.preset_name,
-            self.session.choice("encoder", "auto"),
+            self.cut_encode.preset,
+            self.cut_encode.encoder_name,
         )
         self._run(lambda token, report: run_trim(request, token, report), describe_trim)
 
@@ -900,8 +1046,6 @@ class EditPage(Page):
         plan = self._plan()
         if plan is not None:
             head, tip = describe_join(plan)
-            if not plan.can_copy:
-                tip = f"{tip} {self._encode_note()}".strip()
         elif len(self._joining) < 2:
             head, tip = "Add at least two clips, in the order they should play.", ""
         else:
@@ -909,6 +1053,7 @@ class EditPage(Page):
         self.join_head.setText(head)
         self.join_tip.setText(tip)
         self.join_tip.setVisible(bool(tip))
+        self._show_join_encode()
         self._show_join_buttons()
         self._show_bar()
 
@@ -920,6 +1065,14 @@ class EditPage(Page):
 
     def _join_size_changed(self) -> None:
         self.join_format_box.setVisible(self.join_size.limited)
+        self._show_join_encode()
+
+    def _show_join_encode(self) -> None:
+        """Clips that match are copied: then there is nothing to choose, unless they also have to
+        fit a size."""
+        plan = self._plan()
+        needed = plan is not None and (not plan.can_copy or self.join_size.limited)
+        self.join_encode.widget.setVisible(needed)
 
     def start_compile(self) -> None:
         clips = self.compile_list()
@@ -941,8 +1094,8 @@ class EditPage(Page):
             final,
             cap,
             Codec(self.join_format.currentData()),
-            self.session.preset_name,
-            self.session.choice("encoder", "auto"),
+            self.join_encode.preset,
+            self.join_encode.encoder_name,
         )
         self._run(lambda token, report: run_compile(request, token, report), describe_compile)
 
@@ -952,6 +1105,8 @@ class EditPage(Page):
         self.saved = None
         self.result_card.hide()
         self.stage.setText("Starting...")
+        self._job_words = "starting"
+        self.session.set_clip_job(self._job_words)
         self.job_bar.setRange(0, 0)
         self.player.player.pause()
         self.start(
@@ -967,11 +1122,15 @@ class EditPage(Page):
             case ("stage", str(label), float(seconds)) | ("stage", str(label), int(seconds)):
                 self._job_seconds = float(seconds)
                 self.stage.setText(label[:1].upper() + label[1:] + "...")
+                self._job_words = label
+                self.session.set_clip_job(label)
                 self.job_bar.setRange(0, 100 if seconds else 0)
                 self.job_bar.setValue(0)
             case ("progress", Progress() as progress):
                 if self._job_seconds:
-                    self.job_bar.setValue(int(progress.fraction(self._job_seconds) * 100))
+                    percent = int(progress.fraction(self._job_seconds) * 100)
+                    self.job_bar.setValue(percent)
+                    self.session.set_clip_job(f"{self._job_words}, {percent}%")
             case _:
                 pass
 
@@ -1009,6 +1168,7 @@ class EditPage(Page):
             dialogs.open_folder(self.saved)
 
     def shutdown(self) -> None:
+        self._remember_clip()
         self.player.unload()
         super().shutdown()
 

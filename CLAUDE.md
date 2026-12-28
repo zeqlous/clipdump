@@ -1,12 +1,12 @@
 # clipdump: project context for Claude Code
 
-Open-source (GPLv3) Windows tool that compresses, trims and organizes large libraries of gameplay clips. Author:
+Open-source (MIT), free Windows tool that compresses, trims and organizes large libraries of gameplay clips. Author:
 zeqlous (amateur SWE; learning project: keep code readable, explain non-obvious decisions in 2-3 sentences).
 
 **Read docs/product.md in every run** (who the app is for, UX principles).
 
 ## Scope
-- v0.6.0 is finished. **Next, v0.7:** `docs/v0.7-plan.md`.
+- v0.7.0 is finished. **Next, v0.8:** `docs/v0.8-plan.md`.
 - While a version is being built, its files are `docs/vX.Y-*.md`. Versions and later ideas: `ROADMAP.md`.
 
 ## Environment
@@ -18,7 +18,8 @@ zeqlous (amateur SWE; learning project: keep code readable, explain non-obvious 
 
 ## Stack and layout
 Python 3.12, hatchling, Typer + Rich, stdlib `sqlite3`, PySide6 (extra `gui`, also in `dev`) with QtMultimedia,
-pytest (+ qt, timeout), ruff, pyright. ffmpeg/ffprobe by subprocess only. **Ask before adding any dependency.**
+pytest (+ qt, timeout), ruff, pyright, pyinstaller (extra `build`, only for the exe). ffmpeg/ffprobe by subprocess
+only. **Ask before adding any dependency.**
 
 ```
 src/clipdump/cli.py   Typer app; thin client
@@ -29,11 +30,16 @@ src/clipdump/core/    all logic, UI-free. Where the name is not enough:
   undo.py        get the original back, remove the copy; journaled (invariant 14)
   recycle.py     Windows Recycle Bin
   quarantine.py  replace/restore/purge and the typed-word confirmation
-  proc.py        the only way to start ffmpeg/ffprobe (no console windows)
+  proc.py        the only way to start ffmpeg/ffprobe (no console windows, not our DLL folder)
   cancel.py      stops ffmpeg and its process tree
   journey.py     the four steps' states; never scans
   overview_cache.py  last scan, for display only
-src/clipdump/gui/     thin client: pages/ (one per page), theme/controls/table (all looks)
+src/clipdump/gui/     thin client: pages/ (one per page), theme/controls/table (all looks). Also:
+  sidebar.py     the two areas, their sidebars, the steps' badges
+  single.py      one window per profile (lock file and local socket)
+  check.py       `clipdump.exe --check <report>`: the built exe tests itself, no window
+tools/                check.py (every check, before a push), make-shortcut.ps1, build-exe.ps1 (what is packed:
+                      clipdump.spec), make-icon.py
 tests/, tests/gui/    fixtures are generated with ffmpeg
 ```
 Pattern everywhere: a pure layer (parse/build/decide) plus a thin subprocess or I/O runner.
@@ -103,12 +109,18 @@ Pattern everywhere: a pure layer (parse/build/decide) plus a thin subprocess or 
 - No text may be cut: `support.cut_texts` runs over every page and dialog at the smallest window size, light and
   dark, and `test_gui_layout.py` walks every page state at the default size. Add new pages, states and dialogs.
 - After anything that changes files, emit `session.library_changed`; every page listens to it.
+- Two areas that never share a sidebar: Storage optimization and Clip editing (`sidebar.Area`). Clip editing needs
+  no library and has its own quality and encoder. Exactly one sidebar entry is highlighted, the open page; badges
+  are outlines, never filled. Home belongs to neither and has no sidebar.
+- Work that takes long is announced with `session.set_running` or `set_clip_job`: the other area, Home and the
+  question before closing read it. Dropped files are only ever taken as a copy.
 - One library (`session.out_dir`). Pages ask the window for another page through `step_wanted`; step states come
   from `session.steps`, never worked out in a page.
 - The app never scans on its own (not at launch, not when a page or folder is opened). It scans when the user asks
   (Scan now, finishing a setup), and refreshes a list on screen after a run that changed files.
-- QSettings stores only recent output folders, the last one and choices (preset, encoder, theme, ...), never
-  anything that changes what counts as verified. Source folders live in `sources.json`, shared with the CLI.
+- QSettings stores only recent output folders, the last one, the last clip with its marks, the window's place and
+  choices (preset, encoder, theme, ...), never anything that changes what counts as verified. Source folders live in
+  `sources.json`, shared with the CLI.
 - Core errors are shown with `dialogs.show_error` (plain message, details folded away), never as tracebacks.
 - GUI tests are offscreen (`QT_QPA_PLATFORM=offscreen`). `tests/gui/conftest.py` stubs every dialog entry point
   (they record and answer "cancelled"), fails the test on any real modal and makes stdin raise. New dialog
@@ -124,8 +136,8 @@ Pattern everywhere: a pure layer (parse/build/decide) plus a thin subprocess or 
 - **Never use subagents or Task agents.** Sabotage checks run in the main session from a ready list (guard, file,
   test file) and a runner script that breaks one guard, runs only that test file, restores the file and prints one
   line. No reading docs or diffs for it.
-- **Every pytest call gets a hard time limit** (one file 3 min, fast suite 10 min, full 20 min; run the full suite
-  in the background). A run that hits it is stopped and the stuck test fixed or reported, never waited on.
+- **Every pytest call gets a hard time limit** (one file 3 min, fast suite 10 min, full 20 min; `tools/check.py`
+  limits each of its parts itself). A run that hits it is stopped and the stuck test fixed or reported, never waited on.
 - No screenshots or image review unless the author asks; layout is checked by the tests and by the author.
 - Reports are short: what changed, decisions for the author, test results, "Needs human testing". No restating
   the plan.
@@ -133,7 +145,10 @@ Pattern everywhere: a pure layer (parse/build/decide) plus a thin subprocess or 
 ## Workflow
 - Work on a branch per feature (`git switch -c v0.2-vault`); never commit to `main`. Small, logical commits.
 - Before every commit, fix until clean: `ruff format . ; ruff check . ; pyright ; pytest -m "not slow"`.
-  Full `pytest` at the end of each phase (and in CI).
+  (or `python tools/check.py --fast`, the same in parallel).
+- **Before every push: `python tools/check.py`**, everything including the slow tests, about two minutes. Push only
+  when it says "All good.". CI is a short second check on a clean machine: it leaves out the slow tests, which only run
+  there when started by hand (Actions > CI > Run workflow > full).
 - Write tests alongside code. Mark a test `slow` when it encodes or decodes real video. Hardware tests must skip
   when no encoder works.
 - For anything that touches an invariant, the CLI's public behavior or the vault schema: propose the design first

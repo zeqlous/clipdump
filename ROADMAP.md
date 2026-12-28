@@ -15,16 +15,24 @@ same core.
 | 0.5.0 | Source folders (output paths depend on the clip), redesigned app |
 | 0.5.1 | Smoother preview, no unasked scans, quality hint, timeline zoom, themes |
 | 0.6.0 | One library, four-step workflow, merging games, Undo, exclude |
+| 0.7.0 | Two areas (Storage optimization, Clip editing), Home and reopening, new timeline, app icon, a first `.exe` |
 
 Records are in `docs/history/` (0.5.1: `docs/v0.5.1-decisions.md`).
 
-## Next: v0.7, packaging and encoder choice
+The `.exe` of 0.7 is for the author's own PCs (FFmpeg on PATH); a public download comes with v0.8.
 
-See `docs/v0.7-plan.md`.
+**Decided: clip editing stays in this app.** Two apps would need the same core (encoding, checks, and the tag that
+keeps `compress` off edited clips) and two downloads, settings and releases. A second exe from this repo stays
+possible: the editing page needs no library.
+
+## Next: v0.8, encoder choice
+
+See `docs/v0.8-plan.md`: FFmpeg and the license texts in the `.exe` download, encoder order, exact frame steps, scan
+cache.
 
 ## Later
 
-- Cross-drive `replace` (after v0.7; needs its own design review): copy to `.partial` on the library's drive,
+- Cross-drive `replace` (after v0.8; needs its own design review): copy to `.partial` on the library's drive,
   verify its hash, rename into place after the original is quarantined, delete the output copy last. It matters
   more with one output folder.
 - libmpv for the preview (exact frame stepping, every codec ffmpeg plays).
@@ -42,5 +50,4 @@ See `docs/v0.7-plan.md`.
 - Better savings estimate (container overhead on tiny files).
 - NVENC hardware tests (never done).
 - Config file for default preset/encoder/threshold.
-- Auto-update, packaging, Steam, paid build. Distribution and licensing (including x265 and Steam) are deferred
-  until the personal build is finished.
+- Auto-update and an installer.

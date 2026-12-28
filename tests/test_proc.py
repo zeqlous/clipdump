@@ -160,3 +160,19 @@ def test_has_console_from_a_console_and_without_one(tmp_path: Path) -> None:
         pytest.skip("no pythonw.exe next to this python")
     detached = subprocess.run([str(pythonw), "-c", script], capture_output=True, text=True)
     assert detached.stdout.strip() == "False"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows DLL search")
+def test_started_programs_do_not_get_our_dll_folder(tmp_path: Path) -> None:
+    """The exe's loader sets this folder, and ffmpeg would inherit it."""
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    before = proc.own_dll_folder()
+    try:
+        kernel32.SetDllDirectoryW(str(tmp_path))
+        assert proc.own_dll_folder() == str(tmp_path)
+        proc.keep_own_dlls_private()
+        assert proc.own_dll_folder() == ""
+    finally:
+        kernel32.SetDllDirectoryW(before or None)

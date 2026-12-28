@@ -4,11 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "clipdump"
-version = "0.6.0"
-description = "Compress, verify, and organize large libraries of gameplay clips."
+version = "0.7.0"
+description = "Make a large library of game clips smaller, safely, and cut, shrink or join clips. For Windows."
 readme = "README.md"
 requires-python = ">=3.12"
-license = "GPL-3.0-only"
+license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "zeqlous" }]
 keywords = ["video", "ffmpeg", "hevc", "compression", "gameplay", "clips"]
@@ -34,6 +34,11 @@ dev = [
     "pytest-timeout>=2.3",
     "ruff>=0.6",
     "pyright>=1.1.380",
+    "PySide6>=6.7",
+]
+# Only to build the Windows app (tools/build-exe.ps1); clipdump itself never imports it.
+build = [
+    "pyinstaller>=6.22",
     "PySide6>=6.7",
 ]
 

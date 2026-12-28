@@ -443,8 +443,8 @@ class QuarantinePage(Page):
         pending = sum(e.state == State.PENDING for e in state.entries)
         if self.session.layout.needs_update:
             self._say_problem(
-                "This output folder has to be updated before anything can be replaced: see the "
-                "Folders page. You can still restore originals."
+                "This output folder has to be updated before anything can be replaced: open "
+                "Manage folders in step 1. You can still restore originals."
             )
             self.games.set_rows([])
         elif pending:
@@ -579,7 +579,12 @@ class QuarantinePage(Page):
         """The confirmation callback the core calls (on the UI thread, via the bridge)."""
         days = self.state.retention_days if self.state is not None else None
         setting = "never, until you choose so" if days is None else plural(days, "day")
-        return confirm.ask_typed_confirmation(self, request, setting)
+        typed = confirm.ask_typed_confirmation(self, request, setting)
+        if typed is not None and request.action == "replace":
+            # Before the first file is moved: closing the app has to ask from here on. If the core
+            # refuses the word after all, the run ends and this goes away with it.
+            self.session.set_running(Step.FREE, "Replacing...")
+        return typed
 
     def chosen(self) -> ReplacePlan | None:
         """What the Replace button is about: the open game, else the ticked games."""
@@ -671,6 +676,7 @@ class QuarantinePage(Page):
         if out is None:
             return
         self._say("Restoring...", total=0)
+        self.session.set_running(Step.FREE, "Restoring...")
         self.start(
             lambda t, r: run_restore(out, targets, t, r),
             self._restored,
@@ -708,6 +714,7 @@ class QuarantinePage(Page):
         # itself is only saved once the user confirmed. In the background, because finding out
         # what is due probes each of those files and its replacement.
         self._say("Checking what this would delete right away...", total=0)
+        self.session.set_running(Step.FREE, "Checking...")
         self.start(
             lambda t, r: run_set_retention(out, days, self.bridge.ask, t, r),
             lambda report: self._retention_set(days, report),
@@ -746,6 +753,7 @@ class QuarantinePage(Page):
         if not dialogs.ask_yes_no(self, "Delete now", question):
             return
         self._say("Deleting...", total=0)
+        self.session.set_running(Step.FREE, "Deleting...")
         self.start(lambda t, r: run_purge(out, t, r), self._purged, on_failed=self._action_failed)
 
     def _purged(self, report: object) -> None:

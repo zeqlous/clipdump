@@ -46,6 +46,7 @@ from clipdump.gui.controls import Item, button, clear_layout, column, notice, ro
 from clipdump.gui.folder_dialogs import Interrupted
 from clipdump.gui.pages.base import Page
 from clipdump.gui.session import Session
+from clipdump.gui.steps import Step
 from clipdump.gui.tasks import Report
 from clipdump.gui.theme import XL
 from clipdump.gui.words import plural
@@ -94,6 +95,11 @@ class FolderPage(Page):
         self.status = text("", tone="text2", wrap=True)
         self.status.hide()
         self.busy_changed.connect(lambda _busy: self._set_busy())
+        self.busy_changed.connect(self._ended)
+
+    def _ended(self, busy: bool) -> None:
+        if not busy:
+            self.session.set_running(Step.ADD, None)
 
     # --- What is shown ---
 
@@ -329,6 +335,7 @@ class FolderPage(Page):
                 return
             undo = answer is Interrupted.UNDO
             self._say("Putting everything back..." if undo else "Finishing the move...")
+            self.session.set_running(Step.ADD, "Moving copies...")
             self.start(
                 lambda _t, _r: rollback(out) if undo else resume(out),
                 self._moved,
@@ -365,6 +372,8 @@ class FolderPage(Page):
         ):
             self._rebuild()  # the drop-downs show again what is saved
             return
+        if plan.moves:
+            self.session.set_running(Step.ADD, "Moving copies...")
         self.start(
             lambda _t, report: apply(plan, on_move=lambda i, n, move: report((i, n, move))),
             self._moved,
@@ -376,6 +385,7 @@ class FolderPage(Page):
         index, total, move = update  # type: ignore[misc]
         assert isinstance(move, Move)
         self._say(f"Moving {index:,} of {total:,}: {move.new}")
+        self.session.set_running(Step.ADD, f"Moving {index:,} of {total:,}")
 
     def _moved(self, report: object) -> None:
         assert isinstance(report, MoveReport)

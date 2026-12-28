@@ -1,6 +1,6 @@
-"""Folders page: what was chosen, to change later. Remove a folder, change what it is, rename
-a game, choose another output folder, and the one-time update of output folders made by an older
-version. A new library is set up on the Add clips page."""
+"""Manage folders, a part of step 1 that opens from it: what was chosen, to change later. Remove a
+folder, change what it is, rename a game, choose another output folder, and the one-time update of
+output folders made by an older version. A new library is set up on the Add clips page."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ from clipdump.gui.pages.folder_base import (
     library_missing,
 )
 from clipdump.gui.session import Recent, Session
-from clipdump.gui.steps import Step
+from clipdump.gui.steps import NAMES, Step
 from clipdump.gui.theme import XS, L, M
 from clipdump.gui.words import listing, moment
 
@@ -62,20 +62,29 @@ def describe_folder(out: Path) -> tuple[str, bool]:
 
 
 class FoldersPage(FolderPage):
-    title = "Folders"
+    title = "Manage folders"
 
     def __init__(self, session: Session) -> None:
         super().__init__(session)
         self.out_notes: tuple[str, ...] = ()
+        back = button(
+            f"\N{SINGLE LEFT-POINTING ANGLE QUOTATION MARK} {NAMES[Step.ADD]}",
+            self.go_back,
+            kind="link",
+        )
         self.compose(
             self.title,
             "Which folders clipdump reads, and where it writes compressed copies.",
             self.status,
             self.content,
             None,
+            crumb=holder(row(back, None)),
         )
         session.folders_changed.connect(self._rebuild)
         self._rebuild()
+
+    def go_back(self) -> None:
+        self.step_wanted.emit(Step.ADD)
 
     def _build(self) -> None:
         session = self.session

@@ -538,6 +538,8 @@ class CompressPage(Page):
         self.kept.caption.setText("Would be compressed" if dry_run else "Compressed")
         self._show_results()
         self._show_view()
+        if not dry_run:
+            self.session.set_running(Step.COMPRESS, "Starting...")
         self.start(
             lambda token, report: run_compress(request, token, report),
             self._finished,
@@ -646,7 +648,7 @@ class CompressPage(Page):
         session = self.session
         why = ""
         if session.layout.needs_update:
-            why = "This output folder has to be updated first. See the Folders page."
+            why = "This output folder has to be updated first. Open Manage folders in step 1."
         elif not session.ready:
             why = "No clip folders yet. Add them in step 1."
         elif session.overview is None:

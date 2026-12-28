@@ -96,7 +96,7 @@ Read the sections for the modules you are changing.
 
 ## App (`gui/`)
 - Undo planning and Undo have no Cancel button or progress bar. Closing the app waits for them; an Undo cut short is
-  offered again at the next start.
+  offered again when Storage optimization is next opened.
 - The merge dialog works out each match on its own. Two matches cannot share a clip, so the total after "Merge 3
   games" is the same, but it is moved as one journaled move.
 - Savings counts excluded clips under "Excluded", also if a saved scan is older than the exclusion.
@@ -104,6 +104,15 @@ Read the sections for the modules you are changing.
 - Preview draws through `QGraphicsVideoItem`. Don't go back to `QVideoWidget`: it showed about 100 of a 120 fps
   clip's frames a second (`docs/v0.5.1-decisions.md`). Qt Quick used about a third of the CPU but held more
   pictures too long (`docs/history/v0.6-progress.md`).
-- Preview: the keys in the player's menu are only shown there; `keyPressEvent` handles them, so a new action needs
+- Preview: the keys under "All keys" in the player are only shown there; `keyPressEvent` handles them, so a new action needs
   both (`ACTIONS` and `_action_for`).
+- Two clipdump windows open if the first one does not answer for 10 seconds (`single.py`).
+- A dropped folder is refused; only files with a known video extension are taken.
+- A very long folder path without spaces (about 130 characters) is cut off on the Summary.
 - Qt stores StrEnum values in combo boxes as plain `str`: store `.value`, convert back.
+
+## The exe (`tools/build-exe.ps1`, `tools/clipdump.spec`)
+- PyInstaller's loader sets a DLL folder that ffmpeg would inherit. Every entry point that is packed has to call
+  `proc.keep_own_dlls_private` first (`gui/app.py` does).
+- The version comes from what pip noted at install time: after changing it in `pyproject.toml`, install again
+  (`build-exe.ps1` refuses otherwise).

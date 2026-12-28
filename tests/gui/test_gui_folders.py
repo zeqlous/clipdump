@@ -39,12 +39,14 @@ from clipdump.gui.folder_dialogs import (
     NameDialog,
 )
 from clipdump.gui.main_window import MainWindow
+from clipdump.gui.pages import folder_base
 from clipdump.gui.pages.add import AddClipsPage
 from clipdump.gui.pages.folders import FoldersPage
 from clipdump.gui.session import Session
+from clipdump.gui.steps import Step
 
 from .conftest import REAL_FOLDER_DIALOGS, Shown
-from .support import cut_texts, make_names, press, settle, settle_steps, texts
+from .support import cut_texts, make_names, press, settle, settle_steps, texts, watch_running
 
 Answer = Callable[[QDialog], bool]
 
@@ -167,6 +169,8 @@ def test_a_new_setup_from_the_start_screen_ends_with_a_scan(
 ) -> None:
     window = MainWindow(session)
     qtbot.addWidget(window)
+    assert window.current_page is window.home
+    press(window.home, "Open Storage optimization")
     assert window.current_page is window.start
     settle_steps(qtbot, session)
     press(window.start, "Add clips")
@@ -183,7 +187,7 @@ def test_a_new_setup_from_the_start_screen_ends_with_a_scan(
 
     again = MainWindow(session)
     qtbot.addWidget(again)
-    assert again.current_page is again.start and not again.overview.busy
+    assert again.current_page is again.home and not again.overview.busy
     again.close()
 
 
@@ -488,8 +492,13 @@ def test_an_interrupted_move_can_be_finished_or_undone(
 
 @pytest.mark.slow
 def test_renaming_a_game_moves_its_copies_after_a_yes(
-    qtbot: QtBot, ready: Session, answers: list[Answer], copies: Callable[..., list[Path]]
+    qtbot: QtBot,
+    ready: Session,
+    answers: list[Answer],
+    copies: Callable[..., list[Path]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    running = watch_running(monkeypatch, folder_base, "apply", ready)
     out = ready.layout.out_dir
     copies(out, "Anno/a.mp4")
     page = open_page(qtbot, ready)
@@ -510,6 +519,7 @@ def test_renaming_a_game_moves_its_copies_after_a_yes(
     settle(qtbot, page)
     assert found(out) == ["Anno 1800/a.mp4"]
     assert changed  # the other pages read the moved copies again
+    assert running == [{Step.ADD: "Moving copies..."}] and ready.running == {}
 
 
 @pytest.mark.slow

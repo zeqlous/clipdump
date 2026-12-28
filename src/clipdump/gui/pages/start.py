@@ -1,5 +1,5 @@
-"""The start screen, "continue where you left off": the next step with its button, the four
-steps, three numbers and the library. Nothing is scanned from here unless a button says so."""
+"""The summary of Storage optimization: the next step with its button, the four steps, three
+numbers and the library. Nothing is scanned from here unless a button says so."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ def next_step(journey: Journey, overview: LibraryOverview | None, out: str) -> N
             return NextStep(
                 "Your library's drive is not there",
                 f"Connect the drive with {out}, or choose another folder.",
-                "Open Folders",
+                "Manage folders",
             )
         case Next.UPDATE:
             return NextStep(
@@ -184,7 +184,7 @@ LINKS = {Step.ADD: "Add more", Step.REVIEW: "Review", Step.COMPRESS: "Go on", St
 
 
 class StartPage(Page):
-    title = "Start"
+    title = "Summary"
     scan_wanted = Signal()  # a button that says "scan" was pressed
     update_wanted = Signal()  # the library has to be updated, or a move finished
 
@@ -192,8 +192,9 @@ class StartPage(Page):
         super().__init__(session)
         self.content = column(gap=L)
         self.compose(
-            "Continue where you left off",
-            "Nothing is scanned or changed until you ask.",
+            self.title,
+            "Where your library stands and what comes next. Nothing is scanned or changed until "
+            "you ask.",
             self.content,
             None,
             gap=L,
@@ -235,7 +236,7 @@ class StartPage(Page):
                     text("Your library", "strong"),
                     (ElidedText(str(out), tone="text2"), 1),
                     button("Open", lambda: dialogs.open_folder(out), kind="link"),
-                    button("Change in Folders", lambda: self.step_wanted.emit(None), kind="link"),
+                    button("Manage folders", lambda: self.step_wanted.emit(None), kind="link"),
                     gap=M,
                 )
             )
@@ -267,7 +268,7 @@ class StartPage(Page):
             Next.ADD_CLIPS: Step.ADD,
             Next.COMPRESS: Step.COMPRESS,
             Next.FREE_UP: Step.FREE,
-            Next.LIBRARY_MISSING: None,  # the Folders page
+            Next.LIBRARY_MISSING: None,  # the Manage folders page
         }[following]
         return lambda: self.step_wanted.emit(step)
 

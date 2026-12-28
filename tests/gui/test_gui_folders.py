@@ -43,6 +43,7 @@ from clipdump.gui.main_window import MainWindow
 from clipdump.gui.pages import folder_base
 from clipdump.gui.pages.add import AddClipsPage
 from clipdump.gui.pages.folders import FoldersPage
+from clipdump.gui.pages.overview import OverviewPage
 from clipdump.gui.session import Session
 from clipdump.gui.steps import Step
 
@@ -647,3 +648,34 @@ def test_dialogs_get_a_parent(
     monkeypatch.setattr(folder_dialogs, "ask_rename", ask)
     press(page, "Rename...")
     assert parents == [page]
+
+
+def test_skipped_links_are_shown_until_the_real_folder_is_added(
+    qtbot: QtBot, ready: Session, tmp_path: Path
+) -> None:
+    captures, out = (tmp_path / "Captures").resolve(), ready.layout.out_dir
+    moved = make_names(tmp_path / "Disk", *(f"Game {n}/a.mp4" for n in range(7)))
+    for folder in moved.iterdir():
+        command = ["cmd", "/c", "mklink", "/J", str(captures / "Anno" / folder.name), str(folder)]
+        subprocess.run(command, check=True, capture_output=True)
+    window = MainWindow(ready)
+    qtbot.addWidget(window)
+    window.show()
+    window.resize(window.minimumSize())
+    window.show_page(FoldersPage)
+    settle(qtbot, window.folders)
+    assert "7 links were skipped" in texts(window.folders)
+    assert f"Game 0 → {moved / 'Game 0'}" in texts(window.folders)
+    assert "and 2 more" in texts(window.folders) and cut_texts(window) == []
+
+    window.show_page(OverviewPage)
+    window.overview.scan()
+    settle(qtbot, window.overview)
+    assert "Some links were skipped" in texts(window.overview) and cut_texts(window) == []
+
+    save_layout(load_layout(out).with_source(moved, Kind.COLLECTION))
+    ready.reload()
+    settle(qtbot, window.folders)
+    settle(qtbot, window.overview)
+    assert "links were skipped" not in texts(window.folders)
+    assert "links were skipped" not in texts(window.overview)

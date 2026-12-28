@@ -47,6 +47,7 @@ from clipdump.gui.controls import (
     tiles,
 )
 from clipdump.gui.pages.base import ActionBar, NextCard, Page
+from clipdump.gui.pages.folder_base import link_lines
 from clipdump.gui.session import Session
 from clipdump.gui.steps import NAMES, Step, following, game_folders
 from clipdump.gui.table import ROW_IN_DIALOG, Cell, Column, Row, Table, table_card
@@ -370,6 +371,11 @@ class OverviewPage(Page):
                                     row(folders, None)))  # fmt: skip
         if overview is not None:
             shown += self._checks()
+            links = [k for k in overview.links if not k.covered(session.layout)]
+            if links:
+                title = "A link was skipped" if len(links) == 1 else "Some links were skipped"
+                manage = button("Manage folders", self.folders_wanted.emit)
+                shown.append(notice(title, *link_lines(links), row(manage, None)))
         if overview is not None and overview.vault_warning:
             shown.append(notice("Past results are missing",
                                 text(f"{overview.vault_warning}.", wrap=True)))  # fmt: skip

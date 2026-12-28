@@ -45,9 +45,11 @@ from clipdump.core.paths import (
     QUARANTINE_DIRNAME,
     SKIP_DIRS,
     VAULT_DIRNAME,
+    is_link,
     is_video,
     output_filename,
     path_key,
+    walk_videos,
     write_json_atomically,
 )
 
@@ -165,6 +167,7 @@ class Layout:
     _names: dict[Path, GameName] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    _linked: dict[Path, bool] = field(default_factory=dict, init=False, repr=False, compare=False)
     _recorded: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
     _excluded: set[str] = field(default_factory=set[str], init=False, repr=False, compare=False)
 
@@ -437,6 +440,16 @@ class Layout:
 
     # --- Folders on disk ---
 
+    def behind_link(self, folder: Path) -> bool:
+        """Is `folder` a link, or reached through one, inside its source folder? Its clips do not
+        count then: they belong to the folder the link points to (`paths.walk_videos`). A source
+        folder may be a link itself."""
+        if folder not in self._linked:
+            source = self.owner(folder)
+            inside = source is not None and folder != source.path
+            self._linked[folder] = inside and (is_link(folder) or self.behind_link(folder.parent))
+        return self._linked[folder]
+
     def _children(self, source: Source) -> list[Path]:
         """The folders directly inside a collection (never the output folder)."""
         return [c for c in _subfolders(source.path) if c != self.out_dir]
@@ -526,33 +539,24 @@ def _subfolders(folder: Path) -> list[Path]:
 def _clips_in(folder: Path) -> list[str]:
     try:
         with os.scandir(folder) as entries:
-            return sorted(e.name for e in entries if is_video(e.name) and e.is_file())
+            return sorted(
+                e.name for e in entries if is_video(e.name) and e.is_file() and not e.is_symlink()
+            )
     except OSError:
         return []
-
-
-def _walk(folder: Path, exclude: Path | None = None) -> Iterator[tuple[Path, list[str]]]:
-    """(folder, names of its videos) for `folder` and everything below it."""
-    for dirpath, dirnames, filenames in os.walk(folder):
-        here = Path(dirpath)
-        dirnames[:] = sorted(
-            (d for d in dirnames if d.lower() not in SKIP_DIRS and here / d != exclude),
-            key=str.lower,
-        )
-        yield here, sorted(n for n in filenames if is_video(n))
 
 
 def _has_clips(folder: Path, *, loose_only: bool) -> bool:
     if loose_only:
         return bool(_clips_in(folder))
-    return any(names for _, names in _walk(folder))
+    return any(names for _, names in walk_videos(folder))
 
 
 def count_clips(layout: Layout, game_folder: Path) -> int:
     """How many clips a game folder has. Clips of a listed folder inside it are not its own."""
     return sum(
         len(names)
-        for folder, names in _walk(game_folder, layout.out_dir)
+        for folder, names in walk_videos(game_folder, exclude=[layout.out_dir])
         if layout.game_folder(folder) == game_folder
     )
 
@@ -596,13 +600,14 @@ class Detection:
 def detect_kind(folder: Path, *, exclude: Path | None = None) -> Detection:
     """Guess whether `folder` is a game folder or a collection. Reads names only."""
     loose = _clips_in(folder)
+    avoid = [] if exclude is None else [exclude]
     folders: list[tuple[str, int]] = []
     named_after_folder = 0  # subfolders whose clips start with the subfolder's own name
     named_after_parent = 0
     for child in _subfolders(folder):
         if child == exclude:
             continue
-        clips = [name for _, names in _walk(child, exclude) for name in names]
+        clips = [name for _, names in walk_videos(child, exclude=avoid) for name in names]
         if not clips:
             continue
         folders.append((child.name, len(clips)))

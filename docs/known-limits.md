@@ -20,6 +20,10 @@ Read the sections for the modules you are changing.
   or load, change and save under the output folder's lock.
 - A clip on an unplugged drive is not seen by `claims.py`: another folder's clip can take the path they share. The
   returning clip is then blocked, or its restore refused, until they are separated.
+- Links inside a source folder are never followed (`paths.walk_videos`, the only way to walk source folders; the
+  source folder itself may be one). They are reported, and their clips count once the real folder is added. Copies
+  that 0.7 and older made through a link stay in the output folder: nothing removes them. A drive mounted as a folder
+  looks like a junction too (not tested). A layout move still follows links inside the output folder.
 - A scan skips `paths.SKIP_DIRS`, which includes ReLive's `replay_cache`. A layout move only skips `SYSTEM_DIRS`:
   0.5 may have made copies from such a folder. NVIDIA's buffer folder is not known.
 - `suggest.py` goes by names only: a label it does not know (`_LABELS`, `sources.looks_like_part`) counts as

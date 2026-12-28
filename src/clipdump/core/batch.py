@@ -38,7 +38,7 @@ from clipdump.core.outputs import OutputExistsError
 from clipdump.core.presets import estimate_output_size, skip_reason
 from clipdump.core.probe import MediaInfo, ProbeError, parse_probe_output, run_ffprobe
 from clipdump.core.quarantine import QuarantineError, replacements, taken
-from clipdump.core.scan import VideoFile, output_path, scan_layout
+from clipdump.core.scan import SkippedLink, VideoFile, output_path, scan_layout
 from clipdump.core.sources import Kind, Layout, Scope, SourcesError, resolve_scope, save_layout
 from clipdump.core.vault import (
     Fingerprint,
@@ -109,6 +109,7 @@ class BatchResult:
     results: list[FileResult] = field(default_factory=list)
     interrupted: bool = False
     vault_warning: str | None = None  # set if the vault failed and was turned off mid-run
+    links: list[SkippedLink] = field(default_factory=list[SkippedLink])  # not looked into
 
     def count(self, status: Status) -> int:
         return sum(1 for r in self.results if r.status is status)
@@ -531,7 +532,9 @@ def run_batch(
             entries = replacements(layout.quarantine_homes())
         except QuarantineError as exc:
             raise BatchError(str(exc)) from exc
-        files = scan_layout(layout, scope.targets, taken=taken(layout, entries.values()))
+        links: list[SkippedLink] = []
+        kept = taken(layout, entries.values())
+        files = scan_layout(layout, scope.targets, taken=kept, on_link=links.append)
         if only is not None:
             files = select_files(files, only, layout)
         replaced = {key: e.original_bytes for key, e in entries.items()}
@@ -543,7 +546,7 @@ def run_batch(
                     save_layout(named)
                 except SourcesError as exc:
                     raise BatchError(str(exc)) from exc
-        result = BatchResult(dry_run=options.dry_run)
+        result = BatchResult(dry_run=options.dry_run, links=links)
         session = VaultSession(vault, dry_run=options.dry_run)
         complete: set[Path] = set()
         if session.writable:

@@ -128,8 +128,9 @@ class Claims:
         """The videos in the folder of `path` whose copies are called like the copy of `path`."""
         folder = path.parent
         if folder not in self._names:
-            inside_out = folder.is_relative_to(self.layout.out_dir)  # those are copies, not clips
-            self._names[folder] = {} if inside_out else output_names_in(folder)
+            # Copies in the output folder are no clips, and neither is what a link leads to.
+            none = folder.is_relative_to(self.layout.out_dir) or self.layout.behind_link(folder)
+            self._names[folder] = {} if none else output_names_in(folder)
         names = self._names[folder].get(output_filename(path.name).casefold(), [])
         return [folder / name for name in names]
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 import contextlib
 import re
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -90,7 +90,7 @@ from clipdump.core.quarantine import (
     retention_preview,
     terminal_confirmation,
 )
-from clipdump.core.scan import EXCLUDED, ScanError, VideoFile, scan_layout
+from clipdump.core.scan import EXCLUDED, ScanError, SkippedLink, VideoFile, scan_layout
 from clipdump.core.setup import describe_games
 from clipdump.core.sources import (
     UPDATE_FIRST,
@@ -387,11 +387,20 @@ def scan_cmd(
         def on_file(index: int, total: int, video: VideoFile) -> None:
             progress.update(task, total=total, completed=index - 1)
 
+        links: list[SkippedLink] = []
         try:
-            analyses = analyze_library(path, preset_obj, layout=layout, on_file=on_file)
+            analyses = analyze_library(
+                path, preset_obj, layout=layout, on_file=on_file, on_link=links.append
+            )
         except ScanError as exc:
             _fail(str(exc))
     _print_scan(console, analyses, preset_obj.name, summary_only=summary)
+    _print_links(console, links)
+
+
+def _print_links(console: Console, links: Iterable[SkippedLink]) -> None:
+    for link in links:
+        console.print(f"[yellow]{escape(str(link))}[/]", soft_wrap=True)
 
 
 # --- compress -------------------------------------------------------------------------------
@@ -857,6 +866,7 @@ def _run_compress(
             result = _execute(paths, only, out, options, hooks, vault, kind)
 
     print_summary(console, result)
+    _print_links(console, result.links)
     return result
 
 
@@ -1042,7 +1052,8 @@ def sources_command(
     table.add_column("Clips", justify="right")
     table.add_column("Folders", overflow="fold")
     counts: dict[Path, int] = {}
-    for video in scan_layout(layout):
+    links: list[SkippedLink] = []
+    for video in scan_layout(layout, on_link=links.append):
         counts[video.game_folder] = counts.get(video.game_folder, 0) + 1
     flagged: list[str] = []
     games: dict[str, list[Path]] = {}  # output name -> its folders; one line per game
@@ -1064,6 +1075,7 @@ def sources_command(
     console.print(table)
     for line in flagged:
         console.print(f"[yellow]{escape(line)}[/]")
+    _print_links(console, links)
     if not layout.needs_update:
         _print_suggestions(console, layout, out)
 

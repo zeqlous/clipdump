@@ -84,7 +84,8 @@ Pattern everywhere: a pure layer (parse/build/decide) plus a thin subprocess or 
     `use_metadata_tags`). `compress` never re-encodes a tagged file or a path that the manifest of any quarantine
     folder known for any folder of its game lists as a replacement.
 13. **An output path depends only on the clip: `<out>\<game>\<path inside its game folder>`.** It is the same
-    whichever source folder the clip was reached through. `<game>` is the game folder's own name unless another name
+    whichever source folder the clip was reached through. **Linked folders (junctions, symbolic links) inside a
+    source folder are never followed.** `<game>` is the game folder's own name unless another name
     is on record for it. **Several game folders may share one `<game>`: automatically only if their names are exactly
     the same (ignoring case) and no other name is on record, otherwise only after the user confirmed the merge.** Two
     different source files never share an output: **if clips in a game's folders have the same path inside, a

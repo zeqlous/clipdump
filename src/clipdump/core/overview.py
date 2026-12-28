@@ -28,7 +28,7 @@ from clipdump.core.cancel import CancelToken, check
 from clipdump.core.paths import path_key
 from clipdump.core.presets import Preset
 from clipdump.core.quarantine import Entry, State, replacements, taken
-from clipdump.core.scan import EXCLUDED, VideoFile, output_path, scan_layout
+from clipdump.core.scan import EXCLUDED, SkippedLink, VideoFile, output_path, scan_layout
 from clipdump.core.sources import Layout, SourcesError, load_layout
 from clipdump.core.vault import LastOutcome, Vault, VaultError, fingerprint
 
@@ -132,6 +132,7 @@ class LibraryOverview:
     scanned_at: datetime | None = None  # when the files were looked at
     # The one the clips are judged by.
     preset: Preset | None = field(default=None, compare=False)
+    links: tuple[SkippedLink, ...] = ()  # linked folders and clips that were not looked into
 
     def game_with(self, folder: Path | None) -> GameOverview | None:
         """The game that this game folder belongs to."""
@@ -357,7 +358,8 @@ def build_overview(
             raise BatchError(str(exc)) from exc
     out = layout.out_dir
     replaced = replacements(layout.quarantine_homes())
-    files = scan_layout(layout, taken=taken(layout, replaced.values()))
+    links: list[SkippedLink] = []
+    files = scan_layout(layout, taken=taken(layout, replaced.values()), on_link=links.append)
     history, warning = _vault_history(vault)
 
     probed = {f.video.path: f.analysis for f in known.files} if known is not None else {}
@@ -386,4 +388,5 @@ def build_overview(
         vault_warning=warning,
         scanned_at=datetime.now().astimezone(),
         preset=preset,
+        links=tuple(links),
     )

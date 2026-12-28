@@ -409,7 +409,9 @@ def test_the_window_closes_cleanly_while_scanning(
     qtbot: QtBot, ready: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked: list[list[str]] = []
-    monkeypatch.setattr(dialogs, "ask_close", lambda _w, running: asked.append(running) or True)
+    monkeypatch.setattr(
+        dialogs, "ask_close", lambda _w, running, **_k: asked.append(running) or True
+    )
     window = MainWindow(ready)
     qtbot.addWidget(window)
     window.overview.scan()

@@ -178,7 +178,7 @@ class MainWindow(QMainWindow):
         return button
 
     def _show_steps(self) -> None:
-        steps, running = self.session.steps, self.session.running
+        steps, running = self.session.steps, self.session.working()
         for step, widget in self.steps.items():
             if step in running:
                 widget.show_status(running[step], "text2", "running")
@@ -362,7 +362,8 @@ class MainWindow(QMainWindow):
         running = self.session.library_work()
         if self.session.clip_job:
             running.append(f"{Area.CLIPS.value}: {self.session.clip_job}")
-        if running and not dialogs.ask_close(self, running):
+        undoing = self.session.undoing is not None
+        if running and not dialogs.ask_close(self, running, undoing=undoing):
             event.ignore()
             return
         self.session.set_window_place(self.saveGeometry())

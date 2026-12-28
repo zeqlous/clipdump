@@ -215,7 +215,7 @@ class CompressPage(Page):
         self.missing_button = button("", self._go_missing, kind="primary")
         self._missing = Step.ADD  # where `missing_button` leads
         self.next_card = NextCard()
-        self.ticked = ClipActions(self)
+        self.ticked = ClipActions(self, Step.COMPRESS)
         self.ticked.changed.connect(self._acted)
         self.bar = ActionBar(
             self.cancel_button,

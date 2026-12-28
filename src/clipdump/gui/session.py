@@ -95,6 +95,7 @@ class Session(QObject):
         self.cache_dir = _cache_dir(self.settings)
         self.steps: Steps | None = None  # the four steps, once read (`update_steps`)
         self.running: dict[Step, str] = {}  # what a page is doing right now, in words
+        self.undoing: Step | None = None  # the step whose page an Undo runs on
         self.clip_job = ""  # what Clip editing is making right now, in words
         self._steps_task: Task | None = None
         self._steps_done: Task | None = None
@@ -263,6 +264,17 @@ class Session(QObject):
             self.running[step] = words
         self.steps_changed.emit()
 
+    def set_undoing(self, step: Step | None) -> None:
+        """An Undo runs on the page of `step`; None when it has ended. Apart from `running`: other
+        work of that page can start and end meanwhile, and must not wipe this out."""
+        if step is not self.undoing:
+            self.undoing = step
+            self.steps_changed.emit()
+
+    def working(self) -> dict[Step, str]:
+        """What runs for each step right now, in words."""
+        return self.running | ({self.undoing: "Undoing..."} if self.undoing is not None else {})
+
     def set_clip_job(self, words: str) -> None:
         """What Clip editing is making right now; "" when it has ended. Apart from `running`: it
         is not a step, and nothing about the library changes with it."""
@@ -272,7 +284,7 @@ class Session(QObject):
 
     def library_work(self) -> list[str]:
         """What runs for the library right now, a line for each step."""
-        return [f"{NAMES[step]}: {words}" for step, words in self.running.items()]
+        return [f"{NAMES[step]}: {words}" for step, words in self.working().items()]
 
     def shutdown(self) -> None:
         self._steps_again = False

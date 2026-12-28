@@ -221,7 +221,7 @@ class QuarantinePage(Page):
         self.restore_all_button = button("Restore all", self.restore_all)
         self.restore_button = button("Restore", self.restore_selected, kind="primary")
         self.bar = ActionBar(self.restore_all_button, self.restore_button, self.replace_button)
-        self.ticked = ClipActions(self)
+        self.ticked = ClipActions(self, Step.FREE)
         self.compose(
             self.title,
             PURPOSE,

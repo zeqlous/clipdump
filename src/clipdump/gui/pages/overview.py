@@ -201,7 +201,7 @@ class OverviewPage(Page):
         self.compress_button = button("Compress", self._main_action, kind="primary")
         self.next_card = NextCard()
         self.edit_button = button("Edit this clip", self._edit)
-        self.ticked = ClipActions(self, self.edit_button)
+        self.ticked = ClipActions(self, Step.REVIEW, self.edit_button)
         self.bar = ActionBar(self.clear_button, self.compress_button)
         self.content = holder(
             column(tiles(*self.tiles), (self.games_box, 1), (self.clips_box, 1), gap=24)

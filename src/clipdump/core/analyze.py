@@ -13,7 +13,7 @@ from pathlib import Path
 from clipdump.core.cancel import CancelToken, check
 from clipdump.core.presets import Preset, estimate_output_size, skip_reason
 from clipdump.core.probe import MediaInfo, ProbeError, probe
-from clipdump.core.scan import EXCLUDED, VideoFile, scan
+from clipdump.core.scan import EXCLUDED, OnLink, VideoFile, scan
 from clipdump.core.sources import Layout
 
 
@@ -77,13 +77,14 @@ def analyze_library(
     exclude: Path | str | None = None,
     layout: Layout | None = None,
     on_file: Callable[[int, int, VideoFile], None] | None = None,
+    on_link: OnLink | None = None,
     cancel: CancelToken | None = None,
     ffprobe: str = "ffprobe",
 ) -> list[FileAnalysis]:
     """Scan `path` and analyze every video in it. With the `layout` of an output folder, what it
     excludes counts as skipped. Raises ScanError for a bad path, and
     Cancelled if `cancel` is cancelled (checked before each file; nothing is written)."""
-    files = scan(path, exclude=exclude)
+    files = scan(path, exclude=exclude, on_link=on_link)
     if layout is not None:
         files = [replace(v, excluded=EXCLUDED[layout.exclusion(v.path.resolve())]) for v in files]
     analyses: list[FileAnalysis] = []

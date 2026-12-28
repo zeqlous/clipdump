@@ -7,6 +7,7 @@ gives compressed copies another place, the moves are shown first and made only a
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -28,6 +29,7 @@ from clipdump.core.migrate import (
     resume,
     rollback,
 )
+from clipdump.core.scan import SkippedLink, skipped_links
 from clipdump.core.setup import FoundGame, describe_games, on_other_drive
 from clipdump.core.sources import (
     Coverage,
@@ -42,7 +44,16 @@ from clipdump.core.sources import (
 from clipdump.core.suggest import suggestions
 from clipdump.core.units import format_size
 from clipdump.gui import dialogs, folder_dialogs, merge_dialogs
-from clipdump.gui.controls import Item, button, clear_layout, column, notice, row, text
+from clipdump.gui.controls import (
+    ElidedText,
+    Item,
+    button,
+    clear_layout,
+    column,
+    notice,
+    row,
+    text,
+)
 from clipdump.gui.folder_dialogs import Interrupted
 from clipdump.gui.pages.base import Page
 from clipdump.gui.session import Session
@@ -61,6 +72,7 @@ class SourceFacts:
     found: Detection
     games: tuple[FoundGame, ...]
     other_drive: bool
+    links: tuple[SkippedLink, ...]  # not looked into
 
     @property
     def clips(self) -> int:
@@ -73,6 +85,7 @@ def read_facts(layout: Layout) -> dict[Path, SourceFacts]:
             detect_kind(source.path, exclude=layout.out_dir),
             tuple(describe_games(layout, source)),
             on_other_drive(source.path, layout.out_dir),
+            tuple(skipped_links(layout, source)),
         )
         for source in layout.sources
         if source.path.is_dir()
@@ -405,6 +418,29 @@ class FolderPage(Page):
     def _say(self, message: str) -> None:
         self.status.setText(message)
         self.status.setVisible(bool(message))
+
+
+# --- Links that were skipped ------------------------------------------------------------------
+
+SHOWN_LINKS = 5
+
+
+def link_lines(links: Sequence[SkippedLink]) -> list[Item]:
+    """What was skipped and what to do about it, for a notice or a card."""
+    one = len(links) == 1
+    words = (
+        f"{plural(len(links), 'link')} {'was' if one else 'were'} skipped. Links are not looked "
+        f"into, so that no clip is compressed twice. To include {'its' if one else 'their'} clips, "
+        "add the folder shown after the arrow."
+    )
+    lines: list[Item] = [text(words, tone="warn", wrap=True)]
+    for link in links[:SHOWN_LINKS]:
+        line = ElidedText(f"{link.path.name} → {link.folder}", "small")
+        line.setToolTip(str(link))
+        lines.append(line)
+    if len(links) > SHOWN_LINKS:
+        lines.append(text(f"and {len(links) - SHOWN_LINKS:,} more", "small"))
+    return lines
 
 
 # --- Text (pure) ------------------------------------------------------------------------------

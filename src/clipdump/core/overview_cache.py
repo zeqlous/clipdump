@@ -19,12 +19,13 @@ from clipdump.core.overview import FileState, FileStatus, LibraryOverview, games
 from clipdump.core.paths import path_key, write_json_atomically
 from clipdump.core.presets import Preset
 from clipdump.core.probe import AudioStream, MediaInfo, VideoStream
-from clipdump.core.scan import VideoFile
+from clipdump.core.scan import SkippedLink, VideoFile
 from clipdump.core.sources import Layout
 
 # 1 (clipdump 0.5): scans from before games could share a name. They can call clips blocked, or
 # compressed, that are not any more, so they are not shown.
-VERSION = 2
+# 2 (0.6 and 0.7): the scan followed links, so a clip could be in it twice.
+VERSION = 3
 
 
 def cache_path(cache_dir: Path, out_dir: Path) -> Path:
@@ -41,6 +42,7 @@ def save(path: Path, overview: LibraryOverview) -> None:
             "folders": _folders(overview.layout),
             "scanned_at": overview.scanned_at.isoformat() if overview.scanned_at else None,
             "files": [_file(status) for status in overview.files],
+            "links": [[str(k.path), str(k.target), str(k.folder)] for k in overview.links],
         },
     )
 
@@ -60,6 +62,7 @@ def load(path: Path, layout: Layout, preset: Preset) -> LibraryOverview | None:
             files=files,
             games=games_of(files, layout),
             scanned_at=datetime.fromisoformat(when) if when else None,
+            links=tuple(SkippedLink(*map(Path, link)) for link in data["links"]),
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None

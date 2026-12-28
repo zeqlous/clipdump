@@ -33,6 +33,7 @@ from clipdump.gui.pages.folder_base import (
     detected_text,
     games_text,
     library_missing,
+    link_lines,
 )
 from clipdump.gui.session import Recent, Session
 from clipdump.gui.steps import NAMES, Step
@@ -209,6 +210,8 @@ class FoldersPage(FolderPage):
                         None,
                     )
                 )  # fmt: skip
+        if facts.links:
+            items += link_lines(facts.links)
         if facts.other_drive:
             items.append(
                 text(

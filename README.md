@@ -108,6 +108,10 @@ copied to the output folder.
 **Is anything lost in a copy?** A little picture quality, by design. Also: only the first video stream is kept,
 subtitle and data tracks are dropped, and 10-bit video becomes 8-bit. All sound tracks are kept.
 
+**Why does it say that a link was skipped?** A folder can be a link to another one (a "junction"), for example after
+moving a game's clips to another drive. clipdump does not look inside links, so that no clip is compressed twice. Add
+the real folder instead.
+
 **Why can't I replace some originals?** The output folder has to be on the same drive as the clips.
 
 **What if I move or edit files?** clipdump may no longer recognize a clip you moved, renamed or changed. It

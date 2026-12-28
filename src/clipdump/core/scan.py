@@ -7,9 +7,8 @@ output path (invariant 13; the rule is in `claims.py`).
 
 from __future__ import annotations
 
-import os
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,11 +16,11 @@ from clipdump.core.claims import Claims, Taken
 from clipdump.core.paths import (
     KEEP_CONTAINERS,
     QUARANTINE_DIRNAME,
-    SKIP_DIRS,
     VAULT_DIRNAME,
     VIDEO_EXTENSIONS,
     is_video,
     output_filename,
+    walk_videos,
 )
 from clipdump.core.sources import Kind, Layout, Source, detect_kind
 
@@ -31,11 +30,13 @@ __all__ = [
     "QUARANTINE_DIRNAME",
     "VIDEO_EXTENSIONS",
     "ScanError",
+    "SkippedLink",
     "VideoFile",
     "group_by_game",
     "output_path",
     "scan",
     "scan_layout",
+    "skipped_links",
 ]
 
 
@@ -80,8 +81,33 @@ class VideoFile:
         return Path(self.game) / self.inside
 
 
+@dataclass(frozen=True, slots=True)
+class SkippedLink:
+    """A linked folder or clip that was not looked into (see `paths.walk_videos`)."""
+
+    path: Path
+    target: Path  # what it points to
+    folder: Path  # the folder to add if its clips are wanted: the target, or the one it is in
+
+    def covered(self, layout: Layout) -> bool:
+        """The clips it leads to are in a source folder anyway, or are finished copies."""
+        inside = self.folder.is_relative_to(layout.out_dir)
+        return inside or layout.game_folder(self.folder) is not None
+
+    def __str__(self) -> str:
+        add = "that folder" if self.folder == self.target else f"the folder {self.folder}"
+        return f"{self.path} is a link to {self.target} and was skipped. To include it, add {add}."
+
+
+OnLink = Callable[[SkippedLink], None]
+
+
 def scan(
-    path: Path | str, *, exclude: Path | str | None = None, kind: Kind | None = None
+    path: Path | str,
+    *,
+    exclude: Path | str | None = None,
+    kind: Kind | None = None,
+    on_link: OnLink | None = None,
 ) -> list[VideoFile]:
     """Find every video under `path` (or the single file `path`) on its own, without an output
     folder's list of source folders. A folder is taken as `kind`, or as what it looks like."""
@@ -96,7 +122,8 @@ def scan(
     else:
         raise ScanError(f"{target}: not found")
     no_output = source.path / VAULT_DIRNAME  # a layout needs one; never looked into anyway
-    return scan_layout(Layout(no_output, (source,)), [target], exclude=exclude)
+    layout = Layout(no_output, (source,))
+    return scan_layout(layout, [target], exclude=exclude, on_link=on_link)
 
 
 def scan_layout(
@@ -105,6 +132,7 @@ def scan_layout(
     *,
     taken: Taken | None = None,
     exclude: Path | str | None = None,
+    on_link: OnLink | None = None,
 ) -> list[VideoFile]:
     """Every clip in the layout's source folders, or only those that are, or are inside, one of
     `targets`. Sorted by game folder, each clip once, however many source folders contain it.
@@ -112,7 +140,8 @@ def scan_layout(
     `taken` (from `quarantine.taken`) is needed to know which output paths replaced clips keep.
 
     The output folder is never looked into, nor is `exclude`. A source folder that is not there
-    (an unplugged drive) simply has no clips.
+    (an unplugged drive) simply has no clips. Links are not followed; `on_link` is told about each
+    one that leads to clips outside the source folders.
     """
     if targets is None:
         roots = [s.path for s in layout.sources]
@@ -123,24 +152,43 @@ def scan_layout(
                 raise ScanError(f"{target}: not a recognised video file")
             if not target.exists():
                 raise ScanError(f"{target}: not found")
-    skip = {layout.out_dir} | ({Path(exclude).resolve()} if exclude is not None else set())
+    skip = [layout.out_dir] + ([Path(exclude).resolve()] if exclude is not None else [])
+    links: list[Path] = []
 
     finder = _Finder(layout, taken)
     for root in roots:
         if root.is_file():
             finder.add(root)
             continue
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [
-                d
-                for d in dirnames
-                if d.lower() not in SKIP_DIRS and Path(dirpath, d).resolve() not in skip
-            ]
-            for name in filenames:
-                if is_video(name):
-                    finder.add(Path(dirpath, name))
+        for folder, names in walk_videos(root, exclude=skip, links=links):
+            for name in names:
+                finder.add(folder / name)
+    if on_link is not None:
+        for link in _outside(layout, links):
+            on_link(link)
 
     return sorted(finder.found.values(), key=_order)
+
+
+def skipped_links(layout: Layout, source: Source) -> list[SkippedLink]:
+    """The links in one source folder that lead to clips outside the source folders. A link inside
+    another listed folder is left to that one."""
+    links: list[Path] = []
+    for _ in walk_videos(source.path, exclude=[layout.out_dir], links=links):
+        pass
+    return _outside(layout, [link for link in links if layout.owner(link.parent) == source])
+
+
+def _outside(layout: Layout, links: Iterable[Path]) -> list[SkippedLink]:
+    found: list[SkippedLink] = []
+    for path in dict.fromkeys(links):
+        target = path.resolve()
+        # By its name: a link whose target is gone (an unplugged drive) cannot be asked.
+        clip = is_video(path.name) and not target.is_dir()
+        link = SkippedLink(path, target, target.parent if clip else target)
+        if not link.covered(layout):
+            found.append(link)
+    return found
 
 
 class _Finder:

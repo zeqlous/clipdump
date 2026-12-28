@@ -7,12 +7,14 @@ from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 
+import pytest
+
 from clipdump.core import overview_cache
 from clipdump.core.analyze import FileAnalysis, judge
 from clipdump.core.overview import FileState, FileStatus, LibraryOverview, games_of
 from clipdump.core.presets import get_preset
 from clipdump.core.probe import AudioStream, MediaInfo, VideoStream
-from clipdump.core.scan import VideoFile
+from clipdump.core.scan import SkippedLink, VideoFile
 from clipdump.core.sources import Kind, Layout, Source
 
 PRESET = get_preset("balanced")
@@ -38,7 +40,10 @@ def made(tmp_path: Path) -> LibraryOverview:
     layout = Layout(tmp_path / "out", (Source(tmp_path / "Captures", Kind.COLLECTION),))
     files = (done, unread)
     when = datetime(2026, 12, 1, 18, 30).astimezone()
-    return LibraryOverview(layout, layout.out_dir, files, games_of(files, layout), scanned_at=when)
+    links = (SkippedLink(tmp_path / "Captures" / "Hades", tmp_path / "H", tmp_path / "H"),)
+    return LibraryOverview(
+        layout, layout.out_dir, files, games_of(files, layout), scanned_at=when, links=links
+    )
 
 
 def test_a_saved_scan_is_read_back_as_it_was(tmp_path: Path) -> None:
@@ -65,13 +70,15 @@ def test_a_missing_or_damaged_cache_is_no_scan(tmp_path: Path) -> None:
         assert overview_cache.load(cache, layout, PRESET) is None
 
 
-def test_a_scan_saved_by_0_5_is_not_shown(tmp_path: Path) -> None:
-    """It can call a clip blocked because "another game is already called ..."."""
+@pytest.mark.parametrize("version", [1, 2])
+def test_a_scan_saved_by_an_older_version_is_not_shown(tmp_path: Path, version: int) -> None:
+    """0.5 can call a clip blocked because "another game is already called ...", and 0.7 can have
+    a clip in it twice, found through a link."""
     overview = made(tmp_path)
     cache = tmp_path / "scan.json"
     overview_cache.save(cache, overview)
     data = json.loads(cache.read_text(encoding="utf-8"))
-    cache.write_text(json.dumps({**data, "version": 1}), encoding="utf-8")
+    cache.write_text(json.dumps({**data, "version": version}), encoding="utf-8")
     assert overview_cache.load(cache, overview.layout, PRESET) is None
 
 

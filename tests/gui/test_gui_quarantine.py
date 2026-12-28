@@ -169,8 +169,11 @@ def test_cancelling_the_replace_changes_nothing(
     (row,) = page.games.rows
     assert [c.text for c in row.cells[:2]] == ["Game", "2"]
     answers.word = None  # the user cancels
+    session, announced = page.session, list[str]()
+    session.steps_changed.connect(lambda: announced.extend(session.running.values()))
     page.replace()
     idle(qtbot, page)
+    assert announced == []  # a question is no work
     assert len(answers.requests) == 1
     assert answers.requests[0].files == 2 and answers.requests[0].word == "replace"
     assert (root / "Game" / "a.mp4").read_bytes() == original
@@ -191,11 +194,18 @@ def test_a_wrong_word_changes_nothing(
 
 @pytest.mark.slow
 def test_replace_restore_cycle(
-    qtbot: QtBot, page: QuarantinePage, answers: Answers, library: tuple[Path, Path], shown: Shown
+    qtbot: QtBot,
+    page: QuarantinePage,
+    answers: Answers,
+    library: tuple[Path, Path],
+    shown: Shown,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root, _out = library
     original = (root / "Game" / "a.mp4").read_bytes()
+    running = watch_running(monkeypatch, q, "_replace_all", page.session)
     replace_both(qtbot, page, answers)
+    assert running == [{Step.FREE: "Replacing..."}] and page.session.running == {}
     assert shown.messages == []
     assert "2 of 2 originals replaced" in page.status.text()
     assert len(page.held.rows) == 2

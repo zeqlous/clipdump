@@ -579,7 +579,12 @@ class QuarantinePage(Page):
         """The confirmation callback the core calls (on the UI thread, via the bridge)."""
         days = self.state.retention_days if self.state is not None else None
         setting = "never, until you choose so" if days is None else plural(days, "day")
-        return confirm.ask_typed_confirmation(self, request, setting)
+        typed = confirm.ask_typed_confirmation(self, request, setting)
+        if typed is not None and request.action == "replace":
+            # Before the first file is moved: closing the app has to ask from here on. If the core
+            # refuses the word after all, the run ends and this goes away with it.
+            self.session.set_running(Step.FREE, "Replacing...")
+        return typed
 
     def chosen(self) -> ReplacePlan | None:
         """What the Replace button is about: the open game, else the ticked games."""

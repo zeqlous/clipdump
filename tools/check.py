@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -99,9 +100,18 @@ def main() -> int:
     tests = collect(choice)
     parts = parts_of(tests)
     counted = 0
-    with ThreadPoolExecutor(given.jobs) as pool:
+    # Every part gets a short temp folder of its own. pytest's usual one has a longer name with a
+    # number that grows with each run, and the layout tests show paths from it: one digit more was
+    # enough to make a path too wide for its page (docs/known-limits.md).
+    with (
+        tempfile.TemporaryDirectory(prefix="cd-", ignore_cleanup_errors=True) as temp,
+        ThreadPoolExecutor(given.jobs) as pool,
+    ):
+        folders = [f"--basetemp={Path(temp, str(n))}" for n in range(len(parts))]
         checked = pool.map(lambda command: run(*command), checks.values())
-        results = pool.map(lambda part: run("pytest", "-q", *choice, *part[1]), parts)
+        results = pool.map(
+            lambda part, folder: run("pytest", "-q", folder, *choice, *part[1]), parts, folders
+        )
         for name, (code, out) in zip(checks, checked, strict=True):
             print(
                 f"{'FAILED' if code else 'ok':7} {name}" + (f"\n{out}" if code else ""), flush=True

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QWidget
 from pytestqt.qtbot import QtBot
 
 from clipdump.core import migrate
+from clipdump.core.exclude import set_excluded
 from clipdump.core.outputs import tag_args
 from clipdump.core.setup import no_output_yet
 from clipdump.core.sources import (
@@ -215,6 +216,26 @@ def ready(session: Session, tmp_path: Path) -> Session:
     save_layout(load_layout(out).with_source(captures / "Anno", Kind.GAME))
     session.set_out_dir(out)
     return session
+
+
+def test_an_edit_does_not_undo_what_the_cli_changed_meanwhile(
+    qtbot: QtBot, ready: Session, tmp_path: Path, shown: Shown
+) -> None:
+    captures, out = (tmp_path / "Captures").resolve(), ready.layout.out_dir
+    page = open_page(qtbot, ready)
+    set_excluded(out, [], ["Anno"], excluded=True)
+    page._save(page.layout_shown.with_source(captures / "Halo", Kind.GAME))
+    settle(qtbot, page)
+    assert shown.errors == [] and load_layout(out).excluded_games == (captures / "Anno",)
+
+    save_layout(load_layout(out).with_source(captures / "Doom", Kind.GAME))
+    page._save(page.layout_shown.without_source(captures / "Halo"))
+    settle(qtbot, page)
+    assert "try again" in str(shown.errors[0]) and len(load_layout(out).sources) == 3
+    page._save(page.layout_shown.without_source(captures / "Halo"))  # it read the list again
+    settle(qtbot, page)
+    listed = [s.path.name for s in load_layout(out).sources]
+    assert len(shown.errors) == 1 and listed == ["Anno", "Doom"]
 
 
 def test_adding_the_folder_above_a_game_is_no_error_and_moves_nothing(

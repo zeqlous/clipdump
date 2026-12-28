@@ -22,6 +22,10 @@ started by accident would write everything again in the old layout.
 `Layout` is immutable and, apart from looking at folder names on disk, pure. Edits return a
 new Layout; `save_layout` writes it. An edit that would move finished copies goes through
 `migrate.py`.
+
+The app keeps a Layout in memory while the CLI, or another page, may change the file. So an edit
+remembers the list it started from (`as_read`): `migrate.plan_edit` refuses it if that list has
+changed, and takes the retention period and the exclusions from the file (`with_choices_of`).
 """
 
 from __future__ import annotations
@@ -127,6 +131,16 @@ def name_problem(name: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class FolderList:
+    """The part of a layout that editing the folders changes."""
+
+    sources: tuple[Source, ...]
+    games: tuple[Game, ...]
+    old_homes: tuple[Path, ...]
+    kept_apart: tuple[tuple[Path, Path], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Layout:
     """The source folders of one output folder, and the rule that places every clip."""
 
@@ -143,6 +157,8 @@ class Layout:
     excluded_games: tuple[Path, ...] = ()
     legacy_root: Path | None = None  # made by clipdump 0.4 or older: needs the update
     interrupted: bool = False  # a layout move was cut short: finish or undo it first
+    # The list as `load_layout` found it; edits carry it along. None: not read from a file.
+    as_read: FolderList | None = field(default=None, repr=False, compare=False)
     _dirs: dict[Path, Path | None] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
@@ -156,6 +172,21 @@ class Layout:
     def needs_update(self) -> bool:
         """Compressing, replacing and purging are off until the layout move is done."""
         return self.legacy_root is not None or self.interrupted
+
+    @property
+    def folder_list(self) -> FolderList:
+        return FolderList(self.sources, self.games, self.old_homes, self.kept_apart)
+
+    def with_choices_of(self, recorded: Layout) -> Layout:
+        """This list of folders with the retention period and the exclusions of `recorded`. Editing
+        folders never changes those two, and an older value of the period, brought back by such an
+        edit, would delete originals the user chose to keep."""
+        return replace(
+            self,
+            retention_days=recorded.retention_days,
+            excluded_clips=recorded.excluded_clips,
+            excluded_games=recorded.excluded_games,
+        )
 
     # --- Which game a clip belongs to ---
 
@@ -740,7 +771,11 @@ def layout_to_json(layout: Layout) -> dict[str, Any]:
 def load_layout(out_dir: Path | str) -> Layout:
     """The recorded layout of an output folder; an empty one if nothing is recorded. An output
     folder made by clipdump 0.4 or older comes back with `legacy_root` set. Writes nothing."""
-    out = Path(out_dir).resolve()
+    layout = _load(Path(out_dir).resolve())
+    return replace(layout, as_read=layout.folder_list)
+
+
+def _load(out: Path) -> Layout:
     interrupted = journal_path(out).exists()
     path = sources_path(out)
     data = _read(path, "list of source folders")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -236,3 +237,16 @@ def test_space_after_a_scan_counts_only_the_clips_still_to_do(tmp_path: Path) ->
     found = estimate_space(tmp_path, layout, overview)
     assert (found.needed, found.at_most) == (70, False)
     assert found.free is not None
+
+
+def test_finishing_the_setup_keeps_the_retention_and_exclusions_set_meanwhile(
+    tmp_path: Path,
+) -> None:
+    out = (tmp_path / "out").resolve()
+    captures = touch(tmp_path / "Captures", "Anno/a.mp4")
+    save_layout(replace(load_layout(out).with_source(captures, Kind.COLLECTION), retention_days=30))
+    layout = check_output(out, no_output_yet()).layout
+    save_layout(replace(load_layout(out), retention_days=None, excluded_games=(captures / "Anno",)))
+    setup.finish(layout)
+    recorded = load_layout(out)
+    assert recorded.retention_days is None and recorded.excluded_games == (captures / "Anno",)

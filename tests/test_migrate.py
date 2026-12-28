@@ -13,8 +13,9 @@ import os
 import random
 import shutil
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -23,6 +24,7 @@ import pytest
 from clipdump.core import migrate
 from clipdump.core.batch import BatchError, BatchOptions, Status, run_batch
 from clipdump.core.encoder import EncodeOptions
+from clipdump.core.exclude import set_excluded
 from clipdump.core.lock import LockError
 from clipdump.core.migrate import (
     MigrationError,
@@ -599,6 +601,70 @@ def test_a_plan_made_for_other_folders_is_refused(new: Old) -> None:
     with pytest.raises(MigrationError, match="changed since"):
         apply(plan)
     assert new.copies() == before
+
+
+@pytest.mark.parametrize(("then", "now"), [(30, None), (None, 30)], ids=["off", "on"])
+def test_an_edit_keeps_the_retention_that_is_set_now(
+    shared: Shared, then: int | None, now: int | None
+) -> None:
+    """The app keeps a layout in memory. An edit of that older copy once turned a retention period
+    on again that the user had turned off, and the next purge deleted the originals."""
+    save_layout(replace(shared.apart, retention_days=then))
+    read_earlier = load_layout(shared.out)
+    save_layout(replace(read_earlier, retention_days=now))
+    apply(plan_edit(read_earlier.with_source(shared.root / "C", Kind.COLLECTION)))
+    recorded = load_layout(shared.out)
+    assert recorded.retention_days == now and len(recorded.sources) == 3
+
+
+def test_an_edit_keeps_what_was_excluded_or_included_since(shared: Shared) -> None:
+    clip = shared.a / "a.mp4"
+    read_earlier = load_layout(shared.out)
+    set_excluded(shared.out, [clip], ["Rust (B)"], excluded=True)
+    apply(plan_edit(read_earlier.merged([shared.a, shared.b], "Rust")))  # this one moves copies
+    recorded = load_layout(shared.out)
+    assert recorded.excluded_clips == (clip,) and recorded.excluded_games == (shared.b,)
+    assert len(recorded.folders_called("Rust")) == 2
+
+    set_excluded(shared.out, [clip], [], excluded=False)
+    apply(plan_edit(recorded.with_source(shared.root / "C", Kind.COLLECTION)))
+    assert load_layout(shared.out).excluded_clips == ()
+
+
+@pytest.mark.parametrize("change", ["folder", "name", "apart"])
+def test_an_edit_of_a_list_that_changed_since_it_was_read_is_refused(
+    shared: Shared, change: str
+) -> None:
+    read_earlier = load_layout(shared.out)
+    others = {
+        "folder": read_earlier.with_source(shared.root / "C", Kind.COLLECTION),
+        "name": read_earlier.with_name(shared.b, "Mine"),
+        "apart": read_earlier.with_kept_apart([(shared.a, shared.root / "C")]),
+    }
+    save_layout(others[change])
+    with pytest.raises(MigrationError, match="changed since"):
+        plan_edit(read_earlier.without_source(shared.a))
+    assert load_layout(shared.out) == others[change]
+    again = load_layout(shared.out).without_source(shared.a)  # read again: now it works
+    apply(plan_edit(again))
+    assert shared.a not in {s.path for s in load_layout(shared.out).sources}
+
+
+def test_a_change_while_the_plan_is_made_is_noticed(
+    shared: Shared, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Planning a large library takes a while: what `apply` compares with is read at its start."""
+    real = migrate._videos
+
+    def meanwhile(out: Path) -> Iterator[Path]:
+        save_layout(replace(load_layout(out), retention_days=5))
+        return real(out)
+
+    monkeypatch.setattr(migrate, "_videos", meanwhile)
+    plan = plan_edit(shared.together)
+    with pytest.raises(MigrationError, match="changed since"):
+        apply(plan)
+    assert load_layout(shared.out).retention_days == 5
 
 
 @pytest.mark.parametrize("undo", [False, True], ids=["resume", "rollback"])

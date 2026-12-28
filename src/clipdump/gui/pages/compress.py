@@ -771,6 +771,7 @@ class CompressPage(Page):
         self.purpose_label.setText(PURPOSE)
         self._show_notices()
         self._show_view()
+        self.session.read_again()  # it may have recorded names before it failed
         self.show_error(exc)
 
 

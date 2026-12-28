@@ -72,6 +72,12 @@ Read the sections for the modules you are changing.
 ## Export and compile (`export.py`, `compile.py`)
 - Export's size margin is 5% (`export.SIZE_MARGIN = 0.95`). At 3%, every H.264 encoder needed a retry on a 120 fps
   clip (x264 two-pass ran 2.7% over its bitrate target).
+- HEVC that is copied (lossless `trim` and `compile`) is tagged `hvc1` in MP4/MOV. With that tag ffmpeg keeps the
+  decoder settings of an MPEG-TS source only once. `.ts` clips with different settings are therefore joined without
+  the tag (`compile.copy_tags`) and stay `hev1`. A `.ts` whose settings change halfway fails the decode check of a
+  lossless cut to MP4; cut it to `.mkv` instead.
+- A lossless cut of an MKV or `.ts` clip with B-frames often fails its check, and nothing is kept: in these containers
+  ffmpeg starts such a copy a keyframe too early. `--precise` works. Seeking 3/23 s later helps but is not enough.
 - `compile --max-size` on mismatched clips encodes twice (normalise, then export).
 
 ## Replace, restore, purge (`quarantine.py`)

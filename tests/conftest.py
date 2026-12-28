@@ -176,6 +176,19 @@ def make_clip() -> Callable[..., Path]:
     return _make_clip
 
 
+@pytest.fixture
+def codec_tag() -> Callable[[Path], str]:
+    """The tag (fourcc) of a file's video, such as hvc1 or hev1."""
+
+    def read(path: Path) -> str:
+        cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
+        cmd += ["-show_entries", "stream=codec_tag_string", "-of", "default=nk=1:nw=1", str(path)]
+        done = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=30)
+        return done.stdout.strip()
+
+    return read
+
+
 @pytest.fixture(scope="session")
 def clip_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Session-wide scratch directory holding the generated master clips."""

@@ -229,6 +229,15 @@ def hevc_args(options: EncodeOptions, final: Path, *, cfr: Fraction | None = Non
     return video
 
 
+def copied_video_tag(codec: str, final: Path) -> list[str]:
+    """The tag for a video stream that is copied, not encoded: `hvc1` for HEVC in MP4/MOV.
+
+    ffmpeg keeps an MP4's own tag, but writes `hev1` for HEVC from any other container, and some
+    players (Apple's among them) do not open that. The picture data stays the same.
+    """
+    return ["-tag:v", "hvc1"] if codec == "hevc" and final.suffix.lower() != ".mkv" else []
+
+
 def build_command(
     source: Path,
     final: Path,

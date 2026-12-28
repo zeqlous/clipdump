@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +71,8 @@ def test_snap_to_keyframe() -> None:
 
 
 def test_copy_command_is_lossless_and_tagged() -> None:
-    cmd = build_trim_command(Path("in.mp4"), Path("out.mp4"), 2.0, 5.0)
+    cmd = build_trim_command(Path("in.mp4"), Path("out.mp4"), 2.0, 5.0, source_codec="h264")
+    assert "-tag:v" not in cmd  # only HEVC has one
     assert arg_after(cmd, "-c") == "copy"
     assert float(arg_after(cmd, "-ss")) == pytest.approx(2.001)  # nudged onto the keyframe
     assert float(arg_after(cmd, "-t")) == pytest.approx(3.0)
@@ -80,11 +82,21 @@ def test_copy_command_is_lossless_and_tagged() -> None:
 
 
 def test_precise_command_reencodes_from_the_exact_start() -> None:
-    cmd = build_trim_command(Path("in.mp4"), Path("out.mkv"), 2.5, 4.0, precise=FAST)
+    cmd = build_trim_command(
+        Path("in.mp4"), Path("out.mkv"), 2.5, 4.0, source_codec="hevc", precise=FAST
+    )
     assert float(arg_after(cmd, "-ss")) == pytest.approx(2.5)
     assert arg_after(cmd, "-c:v") == "libx265"
     assert arg_after(cmd, "-c:a") == "copy"
     assert "-tag:v" not in cmd  # mkv
+
+
+@pytest.mark.parametrize(("name", "tagged"), [("o.mp4", True), ("o.MOV", True), ("o.mkv", False)])
+def test_a_lossless_cut_of_hevc_is_tagged_hvc1(name: str, tagged: bool) -> None:
+    cmd = build_trim_command(Path("in.mkv"), Path(name), 0.0, 5.0, source_codec="hevc")
+    assert ("-tag:v" in cmd) is tagged
+    if tagged:
+        assert arg_after(cmd, "-tag:v") == "hvc1"
 
 
 # --- Real cuts --------------------------------------------------------------------------------
@@ -110,6 +122,18 @@ def test_lossless_trim_snaps_to_the_previous_keyframe(
     assert not partial_path(final).exists()
     after = clip_keyframes.stat()
     assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+
+@pytest.mark.slow
+def test_a_lossless_cut_from_mkv_to_mp4_is_really_hvc1(
+    clip_dir: Path, tmp_path: Path, make_clip: Callable[..., Path], codec_tag: Callable[..., str]
+) -> None:
+    params = "log-level=error:keyint=30:bframes=0"
+    args = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", params]
+    source = make_clip(clip_dir / "hevc_cut.mkv", duration=3.0, size="320x240", video_args=args)
+    result = trim(source, tmp_path / "cut.mp4", 1.0, 2.5)
+    assert result.report.passed
+    assert codec_tag(tmp_path / "cut.mp4") == "hvc1"
 
 
 @pytest.mark.slow

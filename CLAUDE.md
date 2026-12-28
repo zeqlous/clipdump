@@ -6,8 +6,7 @@ zeqlous (amateur SWE; learning project: keep code readable, explain non-obvious 
 **Read docs/product.md in every run** (who the app is for, UX principles).
 
 ## Scope
-- v0.6.0 is finished. **Now, v0.7:** `docs/ux/v0.7-proposal.md`, `docs/v0.7-progress.md`. After that, v0.8:
-  `docs/v0.8-plan.md`.
+- v0.7.0 is finished. **Next, v0.8:** `docs/v0.8-plan.md`.
 - While a version is being built, its files are `docs/vX.Y-*.md`. Versions and later ideas: `ROADMAP.md`.
 
 ## Environment

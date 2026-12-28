@@ -5,7 +5,7 @@ their drive. It makes smaller copies of your clips and checks each copy against 
 you can get the space back. It can also cut out a moment, shrink it enough to share (under 10 MB for Discord, say)
 and join several clips into one.
 
-Version 0.6.0. Windows only. Encoding on NVIDIA graphics cards has not been tested on real hardware yet.
+Version 0.7.0. Windows only. Encoding on NVIDIA graphics cards has not been tested on real hardware yet.
 
 ## Your clips are safe
 

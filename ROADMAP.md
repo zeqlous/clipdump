@@ -15,13 +15,11 @@ same core.
 | 0.5.0 | Source folders (output paths depend on the clip), redesigned app |
 | 0.5.1 | Smoother preview, no unasked scans, quality hint, timeline zoom, themes |
 | 0.6.0 | One library, four-step workflow, merging games, Undo, exclude |
+| 0.7.0 | Two areas (Storage optimization, Clip editing), Home and reopening, new timeline, app icon, a first `.exe` |
 
 Records are in `docs/history/` (0.5.1: `docs/v0.5.1-decisions.md`).
 
-## Now: v0.7, two areas and a better opening
-
-Design: `docs/ux/v0.7-proposal.md`; progress: `docs/v0.7-progress.md`. Built: Storage optimization and Clip editing as
-two areas, Home and reopening, an app icon and a first `.exe` for the author's own PCs (FFmpeg on PATH).
+The `.exe` of 0.7 is for the author's own PCs (FFmpeg on PATH); a public download comes with v0.8.
 
 **Decided: clip editing stays in this app.** Two apps would need the same core (encoding, checks, and the tag that
 keeps `compress` off edited clips) and two downloads, settings and releases. A second exe from this repo stays

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "clipdump"
-version = "0.6.0"
+version = "0.7.0"
 description = "Compress, verify, and organize large libraries of gameplay clips."
 readme = "README.md"
 requires-python = ">=3.12"
